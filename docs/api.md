@@ -310,7 +310,7 @@ All flags exist in Rust `NativeOptions` and Python `NativeOptions`. Search remai
 | Setting | Default | Contract |
 | --- | --- | --- |
 | rational_certification | true | Exact binary64-data rational witness reconstruction, up to 64 free continuous columns, 1024 rows, 20000 nonzeros, 8192-bit arithmetic and 64 attempts. Work is counted in exact limb operations: at most 8,000,000 per attempt and 64,000,000 per solve, so whether a candidate is certified does not depend on machine speed. The solve's time limit and cancellation are also polled between bounded arithmetic operations. A certificate proves existence of a rational feasible point; the returned numerical display point remains tolerance checked. |
-| reliability_branching | false | Probe unreliable directional pseudocosts at depth at most 8 on models with at most 1024 columns/rows and 20000 nonzeros. At most two candidates per call, 32 pivots per direction. Probe outcomes never prune. |
+| reliability_branching | false | Probe unreliable directional pseudocosts at depth at most 8 on models with at most 1024 columns/rows and 20000 nonzeros. At most two candidates per call, 32 pivots per direction. Probe outcomes prune only with `branch_probe_proofs` (see [proof search controls](#proof-search-controls)). |
 | reliability_threshold | 2 | Required optimal observations in each direction; valid 1..16. |
 | reliability_max_probes | 64 | Whole-search probe cap, 0..1024. Probes consume reported node/pivot/time budgets. |
 | feasibility_jump | false | One deterministic serial coordinate-jump feasibility-repair call at the root. Proposals use the existing acceptance and certification checks. |
@@ -328,6 +328,94 @@ Mixed deductions record a bounded node-local reason trail (source row, column, o
 
 All new optional policies are opt-in because effects vary by model. Exact rational certification is enabled by default, and can be disabled for matched ablations. Failure to reconstruct a witness never weakens acceptance, pruning or stopping thresholds. Decimal-looking data are interpreted as their exact supplied binary64 values; tolerance-feasible equality points may have no exact witness.
 
+## Exactly-one models and proof search
+
+These controls come from the GTOC12 44-asteroid scheduling work
+([summary and reports](gtoc12-44/README.md)). All of them are opt-in except
+`repair_integral_leaves`. The option set measured there is
+`benchmarks/gtoc12/profiles/suggestions.json`.
+
+### Exactly-one groups
+
+- `choice_mass_rounds` (0 to 16, default 0) separates root upper inequalities
+  for verified absolute differences of exactly-one choices.
+- `choice_route_passes` (maximum 12, default 0) improves an available start by
+  a bounded label search on recognized chains. Returned candidates pass the
+  original model checks before taking part in the main search.
+- `mixed_fix_trials` (maximum 128, default 0) caps certified binary-fixing
+  tests at shallow mixed-model nodes. The incumbent and certified dual box
+  bound determine every exclusion.
+- `choice_route_restarts` (1 to 6, default 1) varies the order of the bounded
+  route heuristic. Each order starts from the same input schedule, and the
+  checked candidate with the best objective is retained.
+- `mixed_root_rounds` (0 to 6, default 0) tests binary alternatives against
+  an exact incumbent and a conservative opposite-branch dual bound. A proven
+  fixing narrows the root domain and keeps a certified, original-coordinate
+  incumbent. Reoptimization uses the same solve budget.
+- `root_refit_sweeps` (0 to 32, default 0) rechecks the root's verified dual
+  bound when the certified incumbent improves. `root_refit_fraction` (default
+  0.05) is the minimum gain as a fraction of the initial root gap. Queued
+  nodes intersect their branches with each certified global reduction.
+- `choice_route_depth` and `choice_pair_depth` (0 to 256, default 0) limit
+  exact route support and conservative clock and mining-interval propagation
+  to nodes below the configured depth. At a depth of 1 only the root is
+  eligible.
+- `choice_order_presolve=True` uses exact clock precedence to derive a linear
+  mining bound. A strict order can also fix the corresponding sign binary
+  when its mining variable is nonnegative.
+- `choice_local_depth` (0 to 8, default 0) runs a bounded strengthened
+  relaxation below that depth. `choice_local_rounds` (1 to 3, default 1) caps
+  the number of mining-cut rounds per node. Only the verified side bound is
+  used by the tree.
+- `safe_node_pruning=True` checks a dual cutoff before accepting the
+  relaxation point at likely bound-pruned warm nodes.
+- `ordered_group_cuts=True` adds bounded root incompatibility cuts when the
+  matrix defines two continuous values from disjoint exactly-one binary rows
+  and compares those values. The cuts follow from the original equalities and
+  the comparison inequality. Set `mip_diagnostics=True` to inspect root and
+  search progress, including the first bound prune.
+- `grouped_heuristics=True` allows two bounded root neighborhoods around the
+  LP and current feasible start on eligible exactly-one models. Each checked
+  improvement can seed the main search. Restricted solves consume the
+  parent work budget and contribute candidates only.
+- With rational certification enabled, large witness attempts first propagate
+  exact row intervals after fixing the integer choices. Independent residual
+  blocks use the bounded dense reconstruction. Each successful witness is
+  checked against all original rows and bounds. Trace fields include
+  `diagnostics.rational_witness_outcome` and
+  `diagnostics.rational_witness_assignment`.
+
+### Proof search controls
+
+| Option | Default | Effect |
+|---|---:|---|
+| `branch_probe_actual_work` | false | Charges the pivots a scalable strong probe used, at least one per probe, instead of its whole pivot reservation. |
+| `branch_probe_pivot_share` | 0 | When positive, adds one probe pivot to the work budget per this many other pivots, up to 1024. It replaces the probe-count cap `reliability_max_probes` in scalable mode and requires `branch_probe_actual_work`. |
+| `branch_probe_proofs` | false | Keeps a probe's side bound when it is an outward-safe dual bound on the probed box, or infinite for a verified Farkas ray. Each child takes the larger of the parent bound and its side bound, and a side at or above the incumbent prunes that child. For a probed candidate that is not branched on, such a side fixes the variable at the node. A candidate with a pruned side is preferred for branching. |
+| `branch_probe_score` | false | Ranks unreliable probe candidates by pseudocost score instead of fractionality. |
+| `mixed_fix_depth` | 8 | Last depth for the mixed-model opposite-branch tests of `mixed_fix_trials`. Zero admits every depth. Pure-integer lattice models keep depth 8. |
+| `root_probe_limit` | 0 | Incumbent-opposite LP probes on binaries after root cuts, at most 4096, with 64 pivots per probe and 12 per probe on average. Needs a start that passes the exact incumbent check. A side is excluded only by a safe dual bound or a verified ray. |
+| `cutoff_pseudocosts` | false | Records a pseudocost observation, capped at the incumbent, when a warm node is pruned by a safe bound. |
+| `dual_cutoff_interval` | 0 | With a certified incumbent, every this many pivots of a warm node LP (at most 256), checks whether the dual objective has passed the incumbent. If so, an outward-safe bound from the current prices is computed on the node box; the LP stops only when that bound reaches the incumbent. |
+| `repair_integral_leaves` | true | When the rounded point of an integral node LP fails the checks, tries an exact witness and then a bounded LP with the integers fixed. A checked point becomes a candidate; if it does not close the leaf, the leaf is split on an unfixed integer column. A leaf that cannot be split keeps its bound, and the solve then cannot report `optimal` unless the incumbent reaches it. `false` restores the former `numerical_failure` stop. |
+| `root_cut_progress` | 0.001 | Relative root-bound improvement below which a separation round counts as stagnant; three stagnant rounds stop separation. |
+| `root_cut_gap` | 0 | With a certified start, skips generic root cuts once the root gap is at most this absolute value. |
+| `root_cut_delay` | 0 | Mining rounds (`choice_mass_rounds`) to run before the first generic GMI or MIR round. |
+| `choice_tree_cut_limit`, `choice_tree_cut_interval` | 0, 64 | Total mining inequalities appended to the tree LP at depth 4 and deeper, at most 256 and at most 8 per attempt, tried every interval nodes (8 to 4096). Queued bases get basic slacks for the new rows. |
+| `proof_conflict_limit` | 0 | Up to 256 short binary clauses, each proved by an outward-safe dual bound on the root box with the clause's binaries fixed. Nodes containing a clause are pruned; one open literal is fixed to its other value. |
+| `estimated_diving`, `dive_node_limit` | false, 0 | Dive into the child with the smaller pseudocost estimate, and return to the best-bound queue after this many consecutive dive nodes. |
+
+All pruning, fixing and clause rules use `safe_dual_bound_with_bounds` (see
+[conservative dual bounds](safe-dual-bounds.md)) on the box they exclude, or
+a verified Farkas ray. Floating-point LP values and reduced costs only rank
+candidates. Each excluded region's bound enters the reported best bound.
+
+Diagnostics: `diagnostics.dual_cutoff_prunes`,
+`diagnostics.probe_proof_prunes/fixings`, `diagnostics.conflict_learned/prunes/implications`,
+`diagnostics.choice_tree_cuts`, `diagnostics.root_probe_tests/fixed/pivots`,
+`diagnostics.root_small_gap_skips` and
+`diagnostics.leaf_repair_attempts/repaired/resplits/open`.
+`diagnostics.safe_node_prunes` counts the other warm-node bound prunes.
 
 ## Native 0.25 packing and parallel search
 

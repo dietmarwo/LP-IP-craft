@@ -256,13 +256,15 @@ that matter most:
 | `decompose`, `component_threads` | true, 16 | Independent components may run on up to 16 workers when `threads=1` |
 | `strong_branching`, `reliability_branching`, `root_cuts`, `root_separation`, `gmi_cuts`, `mir_cuts`, `root_heuristics`, `feasibility_jump`, `dual_presolve` | false | Opt-in; effects vary by model |
 | `packing_root`, `packing_neighborhoods`, `packing_cuts`, `scalable_branching`, `tree_threads` | off (false, 0 or 1) | Experimental packing and parallel-search modes |
+| Exactly-one and proof-search options (`choice_*`, `mixed_fix_*`, `mixed_root_rounds`, `root_refit_*`, `safe_node_pruning`, `branch_probe_*`, `dual_cutoff_interval`, `root_probe_limit`, `root_cut_*`, `proof_conflict_limit`, `estimated_diving`, `dive_node_limit`) | off | Opt-in; see [docs/api.md](docs/api.md#exactly-one-models-and-proof-search) and the measured profile `benchmarks/gtoc12/profiles/suggestions.json` |
+| `repair_integral_leaves` | true | A node LP whose rounded integral point fails the checks is repaired or split instead of ending the solve with `numerical_failure` |
 
 Change one option at a time and compare on held-out models under the same
 independent check. The README's 0.20–0.28 sections and
 [docs/api.md](docs/api.md) describe each mechanism and its measured gains and
 regressions. The "Deliberate limits" paragraph of docs/api.md predates several
 of these options (cuts, strong branching, MIP presolve, tree workers); its
-remaining limits, such as no basis import or export, still hold. Since 0.30.0 the general MIP search has optional gap stops. Since 0.31.0 two opt-in root mechanisms exist: `adaptive_root` and `integer_equality_presolve`. Since 0.32.0 root inference follows chains against the row order, and the opt-in `objective_cutoff_bounds` admits MIPs with missing bounds under a certified incumbent. Since 0.33.0 presolve reads integer data to the feasibility tolerance, so decimal coefficients no longer remove an integer point that the result check accepts; the search still certifies incumbents against the stored rows.
+remaining limits, such as no basis import or export, still hold. Since 0.30.0 the general MIP search has optional gap stops. Since 0.31.0 two opt-in root mechanisms exist: `adaptive_root` and `integer_equality_presolve`. Since 0.32.0 root inference follows chains against the row order, and the opt-in `objective_cutoff_bounds` admits MIPs with missing bounds under a certified incumbent. Since 0.33.0 presolve reads integer data to the feasibility tolerance, so decimal coefficients no longer remove an integer point that the result check accepts; the search still certifies incumbents against the stored rows. Unreleased: opt-in exactly-one and proof-search options, measured on generated GTOC12 44-asteroid clusters ([summary](docs/gtoc12-44/README.md)), and a rejected integral leaf no longer stops the solve.
 
 ### In process or as a job
 

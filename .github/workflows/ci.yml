@@ -110,3 +110,13 @@ jobs:
       - run: python benchmarks/gurobi-gap/validate_profiles.py exact > profiles-oracle.json
       - run: python benchmarks/gurobi-gap/validate_profiles.py scipy > profiles-random-oracle.json
       - run: python -m pytest -q benchmarks/gurobi-gap/test_reference.py
+      # The proof-search options: every rule forced on, and the 44-asteroid
+      # profile, against SciPy's MILP optimum and exhaustive tiny schedules.
+      - run: python benchmarks/gtoc12/validate_proofs.py --cases 120 > proof-options-oracle.json
+      - name: Exhaustive tiny GTOC12 schedules with the proof profiles
+        shell: bash
+        run: |
+          profile=$(cat benchmarks/gtoc12/profiles/suggestions.json)
+          python benchmarks/gtoc12/verify_native.py --cases 120 --options "$profile"
+          expanded=$(python -c 'import json,sys; p=json.load(open(sys.argv[1])); p.update(mir_cuts=True, root_probe_limit=128, choice_tree_cut_limit=64, choice_tree_cut_interval=8, proof_conflict_limit=64, estimated_diving=True, dive_node_limit=12, dual_cutoff_interval=1); print(json.dumps(p))' benchmarks/gtoc12/profiles/suggestions.json)
+          python benchmarks/gtoc12/verify_native.py --cases 120 --options "$expanded"

@@ -193,7 +193,13 @@ pub(crate) fn solve_observed(
             && !solver.settings.dual_presolve
             && !solver.settings.gmi_cuts
             && !solver.settings.mir_cuts
-            && !solver.settings.root_heuristics)
+            && !solver.settings.root_heuristics
+            && !solver.settings.grouped_heuristics
+            && !solver.settings.ordered_group_cuts
+            && solver.settings.choice_mass_rounds == 0
+            && !solver.settings.choice_order_presolve
+            && solver.settings.choice_route_passes == 0
+            && solver.settings.mixed_root_rounds == 0)
         || cancel.is_cancelled()
         || solver.settings.time_limit_seconds == Some(0.)
         || solver.settings.iteration_limit == Some(0)
@@ -308,11 +314,30 @@ pub(crate) fn solve_observed(
         }
     }
     let removed_rows = model.m() - reduced.model.m();
+    let ordered = if solver.settings.ordered_group_cuts && model.is_mip() {
+        let budget = Budget {
+            start: began,
+            settings: &solver.settings,
+            cancel,
+            pivots: 0,
+        };
+        let cuts = grouped::ordered_cuts(&reduced.model, options.tolerances.feasibility, &budget);
+        certified_cuts::append(&mut reduced.model, &cuts)?;
+        cuts.len()
+    } else {
+        0
+    };
     let policy = root_policy::Policy::choose(&reduced.model, &solver.settings);
     let advanced = policy.is_some()
         || solver.settings.gmi_cuts
         || solver.settings.mir_cuts
-        || solver.settings.root_heuristics;
+        || solver.settings.root_heuristics
+        || solver.settings.grouped_heuristics
+        || solver.settings.choice_mass_rounds > 0
+        || solver.settings.choice_order_presolve
+        || solver.settings.choice_route_passes > 0
+        || solver.settings.mixed_root_rounds > 0
+        || solver.settings.root_probe_limit > 0;
     let presolved_dimensions = solver.settings.mip_diagnostics.then(|| {
         [
             reduced.model.m(),
@@ -411,7 +436,9 @@ pub(crate) fn solve_observed(
         }
     }
     let before_cuts =
-        ((policy.is_some() || capped.is_some()) && start.is_some()).then(|| reduced.model.clone());
+        ((policy.is_some() || capped.is_some() || solver.settings.choice_order_presolve)
+            && start.is_some())
+        .then(|| reduced.model.clone());
     let mut advanced_stats = if advanced && model.is_mip() {
         let remaining;
         let cut_settings = if admission_work.0 > 0 {
@@ -429,6 +456,7 @@ pub(crate) fn solve_observed(
         };
         rootcuts::run(
             &mut reduced.model,
+            model,
             options,
             cut_settings,
             start,
@@ -457,7 +485,16 @@ pub(crate) fn solve_observed(
         return original_after_preprocessing(solver, model, options, start, cancel, began, pilot);
     }
 
-    if let Some(s) = start {
+    // An improving-domain reduction intentionally excludes a worse original
+    // start. Its certified replacement has already been checked on all rows.
+    let replacement_in_domain = advanced_stats.mixed_root.applied > 0
+        && child_start.is_some_and(|s| {
+            check::evaluate(model, &s.primal, &options.tolerances)
+                .is_ok_and(|e| e.feasible_candidate)
+                && check::evaluate(&reduced.model, &s.primal, &options.tolerances)
+                    .is_ok_and(|e| e.feasible_candidate)
+        });
+    if let Some(s) = start.filter(|_| !replacement_in_domain) {
         if check::evaluate(model, &s.primal, &options.tolerances)?.feasible_candidate
             && !check::evaluate(&reduced.model, &s.primal, &options.tolerances)?.feasible_candidate
         {
@@ -491,6 +528,13 @@ pub(crate) fn solve_observed(
     settings.gmi_cuts = false;
     settings.mir_cuts = false;
     settings.root_heuristics = false;
+    settings.grouped_heuristics = false;
+    settings.ordered_group_cuts = false;
+    settings.choice_mass_rounds = 0;
+    settings.choice_order_presolve = false;
+    settings.choice_route_passes = 0;
+    settings.mixed_root_rounds = 0;
+    settings.root_probe_limit = 0;
     if let Some(n) = &mut settings.node_limit {
         *n = n.saturating_sub(separation_nodes);
     }
@@ -545,7 +589,29 @@ pub(crate) fn solve_observed(
             presolve_stats.probe_tightened,
         ),
         ("gmi_cuts", advanced_stats.gmi),
+        ("root_small_gap_skips", advanced_stats.small_gap_skips),
         ("mir_cuts", advanced_stats.mir),
+        ("choice_mass_cuts", advanced_stats.choice_mass),
+        (
+            "choice_precedence_rows",
+            advanced_stats.choice_precedence_rows,
+        ),
+        (
+            "choice_precedence_signs",
+            advanced_stats.choice_precedence_signs,
+        ),
+        (
+            "choice_route_improvements",
+            advanced_stats.route_improvements,
+        ),
+        ("choice_route_work", advanced_stats.route_work as u64),
+        ("mixed_root_tests", advanced_stats.mixed_root.tests),
+        ("root_probe_tests", advanced_stats.root_probe.tests),
+        ("root_probe_fixed", advanced_stats.root_probe.fixed),
+        ("root_probe_pivots", advanced_stats.root_probe.pivots),
+        ("mixed_root_certified", advanced_stats.mixed_root.certified),
+        ("mixed_root_implied", advanced_stats.mixed_root.implied),
+        ("mixed_root_rounds", advanced_stats.mixed_root.applied),
         ("root_basis_reuses", advanced_stats.basis_reuses),
         ("root_cuts_pruned", advanced_stats.pruned),
         ("cut_exact_work", advanced_stats.exact_work),
@@ -561,6 +627,15 @@ pub(crate) fn solve_observed(
         ("root_heuristic_failures", advanced_stats.primal.failures),
         ("root_rens_nodes", advanced_stats.rens_nodes),
         ("root_rens_candidates", advanced_stats.rens_found),
+        (
+            "grouped_heuristic_attempts",
+            advanced_stats.grouped.attempts,
+        ),
+        ("grouped_heuristic_nodes", advanced_stats.grouped.nodes),
+        (
+            "grouped_heuristic_improvements",
+            advanced_stats.grouped.improvements,
+        ),
     ] {
         result
             .backend
@@ -665,6 +740,12 @@ pub(crate) fn solve_observed(
                 valid.to_string(),
             ));
         }
+    }
+    if solver.settings.ordered_group_cuts {
+        result
+            .backend
+            .effective_options
+            .push(("diagnostics.ordered_group_cuts".into(), ordered.to_string()));
     }
     for (key, value) in effective_options(&solver.settings) {
         if let Some(v) = result
@@ -828,7 +909,7 @@ fn original_after_preprocessing(
     Ok(r)
 }
 
-fn down(v: f64) -> f64 {
+pub(crate) fn down(v: f64) -> f64 {
     if v == 0. {
         -f64::from_bits(1)
     } else if v > 0. {
@@ -837,7 +918,7 @@ fn down(v: f64) -> f64 {
         f64::from_bits(v.to_bits() + 1)
     }
 }
-fn up(v: f64) -> f64 {
+pub(crate) fn up(v: f64) -> f64 {
     -down(-v)
 }
 pub(crate) fn quotient(a: f64, b: f64, lower: bool) -> Option<f64> {

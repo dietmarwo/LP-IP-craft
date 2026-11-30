@@ -41,8 +41,12 @@ pub(crate) struct SearchDiagnostics {
     events: Vec<Event>,
     dropped: u64,
     clock: Vec<(Milestone, Option<f64>)>,
+    improvements: Vec<(&'static str, Milestone)>,
+    improvements_dropped: u64,
+    pub witness_seconds: f64,
     first_candidate: Option<Milestone>,
     first_certified: Option<Milestone>,
+    first_bound_prune: Option<Milestone>,
     candidate: Option<f64>,
     certified: Option<f64>,
     global_bound: Option<f64>,
@@ -92,8 +96,12 @@ impl SearchDiagnostics {
             events: Vec::new(),
             dropped: 0,
             clock: Vec::new(),
+            improvements: Vec::new(),
+            improvements_dropped: 0,
+            witness_seconds: 0.,
             first_candidate: None,
             first_certified: None,
+            first_bound_prune: None,
             candidate: None,
             certified: None,
             global_bound: None,
@@ -155,6 +163,16 @@ impl SearchDiagnostics {
         self.max_depth = self.max_depth.max(depth);
         self.max_open = self.max_open.max(open);
     }
+    pub fn bound_prune(&mut self, inherited: bool, nodes: u64, pivots: u64) {
+        if inherited {
+            self.inherited_prunes += 1;
+        } else {
+            self.solved_prunes += 1;
+        }
+        if self.first_bound_prune.is_none() {
+            self.first_bound_prune = Some(self.at(nodes, pivots, self.candidate, self.certified));
+        }
+    }
     pub fn checkpoint(&mut self, nodes: u64, pivots: u64, bound: Option<f64>, open: usize) {
         let changed = self.global_bound != bound;
         self.global_bound = bound;
@@ -202,6 +220,13 @@ impl SearchDiagnostics {
             self.at(nodes, pivots, Some(objective), bound),
         );
     }
+    fn improvement(&mut self, source: &'static str, at: Milestone) {
+        if self.improvements.len() < 4096 {
+            self.improvements.push((source, at));
+        } else {
+            self.improvements_dropped += 1;
+        }
+    }
     pub fn candidate(
         &mut self,
         objective: f64,
@@ -220,6 +245,7 @@ impl SearchDiagnostics {
             self.candidate_improvements += 1;
             let at = self.at(nodes, pivots, Some(objective), proof);
             self.first_candidate.get_or_insert(at);
+            self.improvement(source, at);
             self.event("accepted_candidate", source, at);
         }
         if let Some(proof) = proof {
@@ -227,6 +253,9 @@ impl SearchDiagnostics {
             self.certified_improvements += 1;
             let at = self.at(nodes, pivots, Some(objective), Some(proof));
             self.first_certified.get_or_insert(at);
+            if !improves {
+                self.improvement(source, at);
+            }
             self.event("certified_incumbent", source, at);
         }
     }
@@ -251,9 +280,10 @@ impl SearchDiagnostics {
         write!(json, "\"root\":{{\"status\":\"{}\",\"lp_objective\":{},\"conservative_bound\":{},\"fractional_integers\":{},\"lp_pivots\":{},\"lp_seconds\":{}}},", self.root_status, number(self.root_objective), number(self.root_bound), self.root_fractional.map_or_else(|| "null".into(), |v| v.to_string()), self.root_pivots, self.root_seconds).unwrap();
         write!(
             json,
-            "\"first_accepted_candidate\":{},\"first_certified_incumbent\":{},",
+            "\"first_accepted_candidate\":{},\"first_certified_incumbent\":{},\"first_bound_prune\":{},",
             milestone(self.first_candidate),
-            milestone(self.first_certified)
+            milestone(self.first_certified),
+            milestone(self.first_bound_prune)
         )
         .unwrap();
         write!(json, "\"totals\":{{\"tree_nodes_visited\":{},\"max_depth\":{},\"max_open_nodes\":{},\"node_lp_solves\":{},\"node_lp_pivots\":{},\"node_lp_seconds\":{},\"other_lp_pivots\":{},\"inherited_bound_prunes\":{},\"solved_bound_prunes\":{},\"infeasible_node_lps\":{},\"integral_leaves\":{},\"heuristic_calls\":{},\"rounding_attempts\":{},\"accepted_candidates\":{},\"candidate_improvements\":{},\"certified_improvements\":{},\"original_check_rejections\":{}}},", self.tree_nodes, self.max_depth, self.max_open, self.node_lp_solves, self.node_lp_pivots, self.node_lp_seconds, result.iterations.saturating_sub(self.node_lp_pivots), self.inherited_prunes, self.solved_prunes, self.infeasible_lps, self.integral_leaves, self.heuristic_calls, self.rounding_attempts, self.accepted_candidates, self.candidate_improvements, self.certified_improvements, self.original_check_rejections).unwrap();
@@ -272,6 +302,23 @@ impl SearchDiagnostics {
                 json.push(',');
             }
             write!(json, "{{\"kind\":\"{}\",\"source\":\"{}\",\"elapsed_seconds\":{},\"nodes\":{},\"pivots\":{},\"tree_nodes_visited\":{},\"open_nodes\":{},\"depth\":{},\"objective\":{},\"certified_incumbent_bound\":{},\"global_bound\":{},{} }}", event.kind, event.source, event.at.seconds, event.at.nodes, event.at.pivots, event.tree_nodes, event.open_nodes, event.depth, number(Some(event.at.objective)), number(event.certified), number(event.global_bound), self.gap(event.certified, event.global_bound)).unwrap();
+        }
+        write!(
+            json,
+            "],\"witness_seconds\":{},\"incumbent_progress_dropped\":{},\"incumbent_progress\":[",
+            self.witness_seconds, self.improvements_dropped
+        )
+        .unwrap();
+        for (i, (source, at)) in self.improvements.iter().enumerate() {
+            if i > 0 {
+                json.push(',');
+            }
+            write!(
+                json,
+                "{{\"source\":\"{source}\",\"point\":{}}}",
+                milestone(Some(*at))
+            )
+            .unwrap();
         }
         json.push_str("],\"clock\":[");
         for (i, (at, bound)) in self.clock.iter().enumerate() {

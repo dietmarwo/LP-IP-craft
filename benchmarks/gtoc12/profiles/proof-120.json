@@ -1,0 +1,23 @@
+{
+  "branch_probe_candidates": 4,
+  "branch_probe_pivots": 64,
+  "branching_score": "product",
+  "choice_local_depth": 4,
+  "choice_local_rounds": 2,
+  "choice_mass_rounds": 5,
+  "choice_order_presolve": true,
+  "choice_pair_depth": 256,
+  "choice_route_depth": 256,
+  "choice_route_passes": 5,
+  "choice_route_restarts": 4,
+  "devex": true,
+  "mixed_fix_trials": 64,
+  "mixed_root_rounds": 3,
+  "ordered_group_cuts": true,
+  "pseudocost_min_step": 0.05,
+  "refactor_interval": 16,
+  "root_refit_fraction": 0.0,
+  "root_refit_sweeps": 2,
+  "safe_node_pruning": true,
+  "scalable_branching": true
+}
