@@ -6,6 +6,12 @@ pub(crate) struct Stats {
     pub nodes: u64,
     pub gmi: u64,
     pub mir: u64,
+    pub choice_mass: u64,
+    pub choice_precedence_rows: u64,
+    pub choice_precedence_signs: u64,
+    pub route_improvements: u64,
+    pub route_work: usize,
+    pub mixed_root: root_fix::Stats,
     pub covers: u64,
     pub lifted: u64,
     pub exact_work: u64,
@@ -19,6 +25,7 @@ pub(crate) struct Stats {
     /// RENS sub-MIP nodes, and whether it improved the root seed.
     pub rens_nodes: u64,
     pub rens_found: u64,
+    pub grouped: grouped::Stats,
     pub bound: Option<f64>,
     pub initial_objective: Option<f64>,
     pub stages: Vec<String>,
@@ -33,6 +40,7 @@ fn number(v: Option<f64>) -> String {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     model: &mut Model,
+    original: &Model,
     options: &Options,
     settings: &NativeOptions,
     start: Option<&WarmStart>,
@@ -56,6 +64,26 @@ pub(crate) fn run(
         stats.stop = "root_budget";
         return Ok(stats);
     }
+    let mut choice_mass = (settings.choice_mass_rounds > 0
+        || settings.choice_route_passes > 0
+        || settings.choice_order_presolve)
+        .then(|| choice_mass::Separator::new(model, &budget))
+        .filter(|s| !s.is_empty());
+    if let Some(separator) = choice_mass
+        .as_ref()
+        .filter(|_| settings.choice_order_presolve)
+    {
+        let (cuts, signs) = separator.precedence(model, &budget)?;
+        stats.choice_precedence_rows = cuts as u64;
+        stats.choice_precedence_signs = signs as u64;
+    }
+    if let Some(s) = choice_mass
+        .as_ref()
+        .filter(|_| settings.choice_route_passes > 0)
+    {
+        (stats.route_improvements, stats.route_work) =
+            choice_route::improve(model, &s.pairs, options, &budget, &mut stats.seed)?;
+    }
     let mut lp = match Lp::new(
         model,
         &vec![true; model.m()],
@@ -69,7 +97,7 @@ pub(crate) fn run(
         }
         Err(e) => return Err(e),
     };
-    let rounds = policy.map_or_else(
+    let generic_rounds = policy.map_or_else(
         || {
             if settings.gmi_cuts || settings.mir_cuts {
                 settings.mip_cut_rounds
@@ -79,6 +107,11 @@ pub(crate) fn run(
         },
         |p| p.rounds,
     );
+    let rounds = generic_rounds.max(if choice_mass.is_some() {
+        settings.choice_mass_rounds
+    } else {
+        0
+    });
     let mut stagnant = 0;
     let mut previous: Option<f64> = None;
     let mut families = policy.map_or([settings.gmi_cuts, settings.mir_cuts], |p| p.families);
@@ -216,8 +249,19 @@ pub(crate) fn run(
         } else {
             settings.cut_exact_work
         };
-        let (selected, cuts) =
-            certified_cuts::separate(model, &mut lp, &x, &budget, families, max_terms, work);
+        let (mut selected, cuts) = if round < generic_rounds {
+            certified_cuts::separate(model, &mut lp, &x, &budget, families, max_terms, work)
+        } else {
+            (Vec::new(), certified_cuts::Stats::default())
+        };
+        if let Some(separator) = choice_mass
+            .as_mut()
+            .filter(|_| round < settings.choice_mass_rounds)
+        {
+            let additional = separator.separate(&x, &budget);
+            stats.choice_mass += additional.len() as u64;
+            selected.extend(additional);
+        }
         // A family whose cuts were not selected this round is not separated
         // again; the other family then gets the whole work budget.
         for (active, family) in families.iter_mut().zip(["gmi", "mir"]) {
@@ -232,7 +276,7 @@ pub(crate) fn run(
         stats.gmi += selected.iter().filter(|c| c.family == "gmi").count() as u64;
         stats.mir += selected.iter().filter(|c| c.family == "mir").count() as u64;
         certified_cuts::append(model, &selected)?;
-        if settings.root_separation {
+        if settings.root_separation && (round < generic_rounds || choice_mass.is_none()) {
             let c = cuts::separate(model, &x, settings.cover_lifting, cancel)?;
             stats.covers += c.added as u64;
             stats.lifted += c.lifted as u64;
@@ -241,7 +285,7 @@ pub(crate) fn run(
             stats.stop = "no_selected_cut";
             break;
         }
-        match lp.extend_rows(model) {
+        match lp.extend_rows(model, old_rows) {
             Ok(extended) => lp = extended,
             Err(_) if policy.is_some() => {
                 // Any appended inequalities passed the same validity checks
@@ -254,15 +298,100 @@ pub(crate) fn run(
         stats.basis_reuses += 1;
     }
     if let Some((rows, x)) = last {
-        if rows == model.m() && rows > cuts_from {
+        if rows == model.m() && settings.mixed_root_rounds > 0 && budget.stop().is_none() {
+            if let Some(seed) = stats.seed.as_ref() {
+                if let Some(upper) = certified_start(original, seed, &budget) {
+                    for _ in 0..settings.mixed_root_rounds.min(6) {
+                        if budget.stop().is_some()
+                            || settings.node_limit.is_some_and(|n| stats.nodes >= n)
+                        {
+                            break;
+                        }
+                        let duals = lp.duals(model);
+                        let Some(bounds) = root_fix::narrow(
+                            model,
+                            seed,
+                            upper,
+                            &duals,
+                            &budget,
+                            &mut stats.mixed_root,
+                        )?
+                        else {
+                            break;
+                        };
+                        if seed
+                            .iter()
+                            .enumerate()
+                            .any(|(j, &v)| v < bounds.lower[j] || v > bounds.upper[j])
+                        {
+                            break;
+                        }
+                        let mut data = model.data().clone();
+                        data.variables = bounds;
+                        let next = Model::new(data)?;
+                        lp.set_bounds(&next.variables().lower, &next.variables().upper)?;
+                        *model = next;
+                        stats.mixed_root.applied += 1;
+                        stats.nodes += 1;
+                        let started = Instant::now();
+                        if lp.solve(&mut budget, false)? != Status::Optimal {
+                            break;
+                        }
+                        let duals = lp.duals(model);
+                        let bound = safe_dual_bound_with_bounds(
+                            model,
+                            model.variables(),
+                            &duals.row_duals,
+                        )?
+                        .bound;
+                        if let Some(b) = bound {
+                            let clipped = oriented(model, oriented(model, b).min(upper));
+                            stats.bound = Some(stats.bound.map_or(clipped, |old| {
+                                oriented(model, oriented(model, old).max(oriented(model, clipped)))
+                            }));
+                        }
+                        stats.stages.push(format!(
+                            "{{\"stage\":\"mixed_root_fix\",\"bound\":{},\"elapsed_seconds\":{},\"seconds\":{},\"pivots\":{}}}",
+                            number(bound), began.elapsed().as_secs_f64(),
+                            started.elapsed().as_secs_f64(), budget.pivots
+                        ));
+                    }
+                }
+            }
+        }
+        if rows == model.m() && rows > cuts_from && choice_mass.is_none() {
             stats.pruned = prune_slack(model, cuts_from, &x)?;
         }
         if settings.root_heuristics && budget.stop().is_none() {
             rens(model, &x, options, &mut budget, began, &mut stats, pilot)?;
         }
+        if settings.grouped_heuristics {
+            stats.grouped = grouped::improve(
+                model,
+                &x,
+                options,
+                &mut budget,
+                began,
+                &mut stats.nodes,
+                &mut stats.seed,
+            )?;
+        }
     }
     stats.pivots = budget.pivots;
     Ok(stats)
+}
+fn certified_start(model: &Model, seed: &[f64], budget: &Budget<'_>) -> Option<f64> {
+    incumbent::upper(model, seed).or_else(|| {
+        budget
+            .settings
+            .rational_certification
+            .then(|| {
+                witness::upper(model, seed, budget, witness::ATTEMPT_WORK)
+                    .0
+                    .map(|w| w.upper)
+            })
+            .flatten()
+    })
 }
 /// RENS: the sub-MIP of `model` in which every integer column that is
 /// integral at the root optimum `x` is fixed and every other one is

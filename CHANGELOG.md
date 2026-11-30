@@ -13,6 +13,33 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in exactly-one chain support, clock precedence and shallow verified
+  mining cuts tighten mixed-model proof domains. The serial tree can recheck
+  its root dual after a certified incumbent improvement and certify likely
+  cutoffs before accepting a warm node's relaxation point.
+- Opt-in mined-mass upper inequalities for verified absolute differences of
+  one-hot choices. The Python and Rust native options also expose bounded
+  incumbent improvements on recognized choice chains and conservative
+  reduced-cost fixing on mixed models.
+
+- Optional certified binary fixings at the root preserve the improving
+  incumbent during conversion. The route heuristic can repeat its bounded
+  local searches in several deterministic route orders.
+- Native MIP options `ordered_group_cuts` and `grouped_heuristics` enable
+  root cuts for comparisons between exactly-one choices and bounded LP-guided
+  sub-MIP neighborhoods. Both are available in the Rust and Python solvers.
+- MIP trace includes the first incumbent-bound prune and the last rational
+  witness outcome.
+
+### Fixed
+
+- Incumbent certification resolves exact singleton row intervals after fixing
+  the integers, then handles independent continuous blocks. This can certify
+  feasible points with more than 64 free continuous columns while retaining the
+  exact original-model checks and work limits.
+
 ### Changed
 
 - The optimization-jobs pin moves from `2bfa8e4` to `ded566f` (optimization-jobs main after #50) in `Cargo.toml` and `Cargo.lock`; only the optimization-jobs entries change. Between the two revisions only the guide behind `get_guide` changed: it names fcmaes-core 0.5, lp-ip-craft 0.33 and sqp-craft 0.21. The job crates are still 0.5.0, and the envelope, worker protocol and result contract are unchanged. `ai-context.md` name the new revision.

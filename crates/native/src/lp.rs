@@ -1687,14 +1687,22 @@ impl Lp {
     /// The LP of `model`, which must extend this LP's model by appended rows:
     /// the combinatorial basis and nonbasic states are kept, the new rows'
     /// logicals become basic, and the enlarged factorization is rebuilt.
-    pub fn extend_rows(&self, model: &Model) -> Result<Self> {
+    pub fn extend_rows(&self, model: &Model, old_rows: usize) -> Result<Self> {
+        if old_rows > model.m() || self.rows.iter().any(|&i| i >= old_rows) {
+            return Err(Error::Backend("basis row mapping changed".into()));
+        }
+        let mut keep_rows = vec![true; model.m()];
+        keep_rows[..old_rows].fill(false);
+        for &i in &self.rows {
+            keep_rows[i] = true;
+        }
         let mut keep = vec![false; model.n()];
         for &j in &self.cols {
             keep[j] = true;
         }
-        let mut next = Self::new(model, &vec![true; model.m()], &keep, self.controls)?;
-        if self.rows.iter().copied().ne(0..self.m) || next.n != self.n || next.m < self.m {
-            return Err(Error::Backend("root basis row mapping changed".into()));
+        let mut next = Self::new(model, &keep_rows, &keep, self.controls)?;
+        if next.cols != self.cols || !next.rows.starts_with(&self.rows) {
+            return Err(Error::Backend("basis row mapping changed".into()));
         }
         next.basic[..self.m].copy_from_slice(&self.basic);
         next.state[..self.n + self.m].copy_from_slice(&self.state);

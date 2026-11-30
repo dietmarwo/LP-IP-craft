@@ -328,6 +328,57 @@ Mixed deductions record a bounded node-local reason trail (source row, column, o
 
 All new optional policies are opt-in because effects vary by model. Exact rational certification is enabled by default, and can be disabled for matched ablations. Failure to reconstruct a witness never weakens acceptance, pruning or stopping thresholds. Decimal-looking data are interpreted as their exact supplied binary64 values; tolerance-feasible equality points may have no exact witness.
 
+### Exactly-one groups
+
+- `choice_mass_rounds` (0 to 16, default 0) separates root upper inequalities
+  for verified absolute differences of exactly-one choices.
+- `choice_route_passes` (maximum 12, default 0) improves an available start by
+  a bounded label search on recognized chains. Returned candidates pass the
+  original model checks before taking part in the main search.
+- `mixed_fix_trials` (maximum 128, default 0) caps certified binary-fixing
+  tests at shallow mixed-model nodes. The incumbent and certified dual box
+  bound determine every exclusion.
+- `choice_route_restarts` (1 to 6, default 1) varies the order of the bounded
+  route heuristic. Each order starts from the same input schedule, and the
+  checked candidate with the best objective is retained.
+- `mixed_root_rounds` (0 to 6, default 0) tests binary alternatives against
+  an exact incumbent and a conservative opposite-branch dual bound. A proven
+  fixing narrows the root domain and keeps a certified, original-coordinate
+  incumbent. Reoptimization uses the same solve budget.
+- `root_refit_sweeps` (0 to 32, default 0) rechecks the root's verified dual
+  bound when the certified incumbent improves. `root_refit_fraction` (default
+  0.05) is the minimum gain as a fraction of the initial root gap. Queued
+  nodes intersect their branches with each certified global reduction.
+- `choice_route_depth` and `choice_pair_depth` (0 to 256, default 0) limit
+  exact route support and conservative clock and mining-interval propagation
+  to nodes below the configured depth. At a depth of 1 only the root is
+  eligible.
+- `choice_order_presolve=True` uses exact clock precedence to derive a linear
+  mining bound. A strict order can also fix the corresponding sign binary
+  when its mining variable is nonnegative.
+- `choice_local_depth` (0 to 8, default 0) runs a bounded strengthened
+  relaxation below that depth. `choice_local_rounds` (1 to 3, default 1) caps
+  the number of mining-cut rounds per node. Only the verified side bound is
+  used by the tree.
+- `safe_node_pruning=True` checks a dual cutoff before accepting the
+  relaxation point at likely bound-pruned warm nodes.
+- `ordered_group_cuts=True` adds bounded root incompatibility cuts when the
+  matrix defines two continuous values from disjoint exactly-one binary rows
+  and compares those values. The cuts follow from the original equalities and
+  the comparison inequality. Set `mip_diagnostics=True` to inspect root and
+  search progress, including the first bound prune.
+- `grouped_heuristics=True` allows two bounded root neighborhoods around the
+  LP and current feasible start on eligible exactly-one models. Each checked
+  improvement can seed the main search. Restricted solves consume the
+  parent work budget and contribute candidates only.
+- With rational certification enabled, large witness attempts first propagate
+  exact row intervals after fixing the integer choices. Independent residual
+  blocks use the bounded dense reconstruction. Each successful witness is
+  checked against all original rows and bounds. Trace fields include
+  `diagnostics.rational_witness_outcome` and
+  `diagnostics.rational_witness_assignment`.
+
+
 
 ## Native 0.25 packing and parallel search
 

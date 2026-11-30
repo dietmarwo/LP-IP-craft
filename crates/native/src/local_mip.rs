@@ -742,7 +742,10 @@ mod tests {
                 .backend
                 .effective_options
                 .into_iter()
-                .filter(|(key, _)| key.contains("local"))
+                .filter(|(key, _)| {
+                    key.starts_with("local_mip_")
+                        || key.starts_with("diagnostics.root_local_search.")
+                })
                 .collect::<Vec<_>>()
         };
         // Zero effort: Feasibility Jump alone, no setup and no report.
