@@ -11,6 +11,8 @@ mod choice_mass;
 mod choice_route;
 mod components;
 mod cuts;
+#[cfg(feature = "decision-capture")]
+mod decision_capture;
 mod dense;
 mod diagnostics;
 mod dyadic;
@@ -1641,6 +1643,8 @@ impl NativeSolver {
         // can delay the first incumbent. Strengthen only the returned bound
         // on these models, preserving the original branching and fixing.
         let tree_lattice = lattice && model.kinds().iter().all(|k| k.is_integral());
+        #[cfg(feature = "decision-capture")]
+        decision_capture::search_header(model, original_model, lattice, tree_lattice);
         let mut counters = Counters::default();
         let mut jump_stats = jump::Stats::default();
         if model.is_mip() {
@@ -1963,6 +1967,8 @@ impl NativeSolver {
                 counters.cold_solves += 1;
             }
             let node_bounds = &node_box.bounds;
+            #[cfg(feature = "decision-capture")]
+            decision_capture::begin_node();
             let (mut s, mut cutoff) = if warm
                 && settings.dual_cutoff_interval > 0
                 && pool.upper.is_finite()
@@ -1996,6 +2002,21 @@ impl NativeSolver {
                                     node_dual_bound(model, node_bounds, &duals, tree_lattice)?;
                                 checked_bound = Some(bound);
                                 cutoff = bound.filter(|&b| b >= pool.upper);
+                                #[cfg(feature = "decision-capture")]
+                                if let Some(b) = cutoff {
+                                    decision_capture::push(decision_capture::Proof {
+                                        source: "after_optimum",
+                                        j: None,
+                                        side: None,
+                                        value: None,
+                                        sequence: None,
+                                        lower: node_bounds.lower.clone(),
+                                        upper: node_bounds.upper.clone(),
+                                        bound: b,
+                                        raw: node_dual_bound(model, node_bounds, &duals, false)?,
+                                        row_duals: duals.row_duals.clone(),
+                                    });
+                                }
                             }
                         }
                         if cutoff.is_some() {
@@ -2087,6 +2108,30 @@ impl NativeSolver {
                 if let Some(trace) = &mut pool.trace {
                     trace.bound_prune(false, result.nodes, budget.pivots);
                 }
+                #[cfg(feature = "decision-capture")]
+                if decision_capture::enabled() {
+                    let path = if simplex_cutoff {
+                        "in_simplex"
+                    } else {
+                        "after_optimum"
+                    };
+                    decision_capture::write(
+                        "cutoff",
+                        format!(
+                            "\"path\":\"{path}\",\"lattice\":{tree_lattice},\"bound\":{},{},\"proofs\":{}",
+                            decision_capture::hex(bound),
+                            decision_capture::context(
+                                result.nodes,
+                                node.depth,
+                                node_bounds,
+                                pool.upper,
+                                pool.certified.as_ref().map(|(x, _)| x.as_slice()),
+                                model,
+                            ),
+                            decision_capture::pending_json(|p| p.source == path),
+                        ),
+                    );
+                }
                 closed_bound = closed_bound.min(bound);
                 counters.pruned_nodes += 1;
                 if simplex_cutoff {
@@ -2166,6 +2211,8 @@ impl NativeSolver {
                 Some(bound) => bound,
                 None => node_dual_bound(model, node_bounds, &duals, tree_lattice)?,
             };
+            #[cfg(feature = "decision-capture")]
+            let lp_bound = bound;
             if !model.is_mip() {
                 result.evaluation = Some(check::evaluate(model, &x, &options.tolerances)?);
                 if let Some(trace) = &mut pool.pilot {
@@ -2329,6 +2376,28 @@ impl NativeSolver {
                 break;
             }
             if bound.is_some_and(|b| b >= pool.upper) {
+                #[cfg(feature = "decision-capture")]
+                if decision_capture::enabled() {
+                    let b = bound.unwrap();
+                    decision_capture::write(
+                        "cutoff",
+                        format!(
+                            "\"path\":\"after_lp\",\"lattice\":{tree_lattice},\"bound\":{},{},\"proofs\":[{{\"source\":\"after_lp\",\"box\":{},\"bound\":{},\"row_duals\":{}}}]",
+                            decision_capture::hex(b),
+                            decision_capture::context(
+                                result.nodes,
+                                node.depth,
+                                node_bounds,
+                                pool.upper,
+                                pool.certified.as_ref().map(|(x, _)| x.as_slice()),
+                                model,
+                            ),
+                            decision_capture::boxed(node_bounds),
+                            decision_capture::hex(lp_bound.unwrap_or(f64::NEG_INFINITY)),
+                            decision_capture::floats(&duals.row_duals),
+                        ),
+                    );
+                }
                 if settings.proof_conflict_limit > 0 && result.nodes % 16 == 0 {
                     conflicts.learn(model, &root, node_bounds, &duals, pool.upper, &budget)?;
                 }
@@ -2488,6 +2557,8 @@ impl NativeSolver {
                     Vec::new()
                 };
                 let mut child_parent = node.branch.clone();
+                #[cfg(feature = "decision-capture")]
+                let rc_applied = fixes.len();
                 if !fixes.is_empty() {
                     closed_bound = closed_bound.min(pool.upper);
                     counters.reduced_cost_fixings += fixes.len() as u64;
@@ -2522,6 +2593,47 @@ impl NativeSolver {
                         }));
                     }
                 }
+                #[cfg(feature = "decision-capture")]
+                let applied = {
+                    let mut chain = Vec::new();
+                    let mut current = child_parent.clone();
+                    while let Some(b) = current {
+                        if node.branch.as_ref().is_some_and(|nb| Arc::ptr_eq(nb, &b)) {
+                            break;
+                        }
+                        chain.push(format!(
+                            "{{\"j\":{},\"lower\":{},\"upper\":{}}}",
+                            b.j,
+                            decision_capture::hex(b.lower),
+                            decision_capture::hex(b.upper)
+                        ));
+                        current = b.parent.clone();
+                    }
+                    chain.reverse();
+                    format!("[{}]", chain.join(","))
+                };
+                #[cfg(feature = "decision-capture")]
+                if decision_capture::enabled() && applied != "[]" {
+                    let upper = pool.upper;
+                    decision_capture::write(
+                        "fixings",
+                        format!(
+                            "\"reduced_cost_count\":{rc_applied},\"applied\":{applied},{},\"proofs\":{}",
+                            decision_capture::context(
+                                result.nodes,
+                                node.depth,
+                                node_bounds,
+                                pool.upper,
+                                pool.certified.as_ref().map(|(x, _)| x.as_slice()),
+                                model,
+                            ),
+                            decision_capture::pending_json(|p| {
+                                p.source == "reduced_cost"
+                                    || (p.source == "probe" && p.bound >= upper)
+                            }),
+                        ),
+                    );
+                }
                 let sides = probe_bounds
                     .iter()
                     .find(|(k, _)| *k == j)
@@ -2534,6 +2646,33 @@ impl NativeSolver {
                         (a, b) => a.or(b),
                     };
                     if let Some(b) = child_bound.filter(|&b| b >= pool.upper) {
+                        #[cfg(feature = "decision-capture")]
+                        if decision_capture::enabled() {
+                            let side = if up { "up" } else { "down" };
+                            decision_capture::write(
+                                "probe_prune",
+                                format!(
+                                    "\"j\":{j},\"side\":\"{side}\",\"child_lower\":{},\"child_upper\":{},\"applied\":{applied},\"bound\":{},\"node_bound\":{},{},\"proofs\":{}",
+                                    decision_capture::hex(lower),
+                                    decision_capture::hex(upper),
+                                    decision_capture::hex(b),
+                                    bound.map_or_else(|| "null".into(), decision_capture::hex),
+                                    decision_capture::context(
+                                        result.nodes,
+                                        node.depth,
+                                        node_bounds,
+                                        pool.upper,
+                                        pool.certified.as_ref().map(|(x, _)| x.as_slice()),
+                                        model,
+                                    ),
+                                    decision_capture::pending_json(|p| {
+                                        p.source == "probe"
+                                            && p.j == Some(j)
+                                            && p.side == Some(side)
+                                    }),
+                                ),
+                            );
+                        }
                         closed_bound = closed_bound.min(b);
                         counters.probe_proof_prunes += 1;
                         return None;
@@ -3081,6 +3220,19 @@ fn reduced_cost_fixes(
             report.bound.map(|v| oriented(model, v))
         };
         if proof.is_some_and(|b| b >= upper) {
+            #[cfg(feature = "decision-capture")]
+            decision_capture::push(decision_capture::Proof {
+                source: "reduced_cost",
+                j: Some(j),
+                side: Some(if value == lo { "lower" } else { "upper" }),
+                value: Some(value),
+                sequence: Some(fixes.len()),
+                lower: opposite.lower.clone(),
+                upper: opposite.upper.clone(),
+                bound: proof.unwrap(),
+                raw: None,
+                row_duals: duals.row_duals.clone(),
+            });
             opposite.lower[j] = value;
             opposite.upper[j] = value;
             fixes.push((j, value));
@@ -3274,6 +3426,8 @@ fn strong_branch(
             *nodes += 1;
             counters.strong_probes += 1;
             if let Some(probe_box) = &mut box_for_proof {
+                #[cfg(feature = "decision-capture")]
+                let probe_duals = lp.duals(model).row_duals;
                 sides[d] = match status.as_ref() {
                     Ok(Status::Optimal) => {
                         probe_box.lower[j] = lo;
@@ -3286,6 +3440,24 @@ fn strong_branch(
                     Ok(Status::Infeasible) if lp.infeasibility_verified() => Some(f64::INFINITY),
                     _ => None,
                 };
+                #[cfg(feature = "decision-capture")]
+                if let Some(b) = sides[d] {
+                    let (mut lower, mut upper) = (bounds.lower.clone(), bounds.upper.clone());
+                    lower[j] = lo;
+                    upper[j] = hi;
+                    decision_capture::push(decision_capture::Proof {
+                        source: "probe",
+                        j: Some(j),
+                        side: Some(if up { "up" } else { "down" }),
+                        value: None,
+                        sequence: None,
+                        lower,
+                        upper,
+                        bound: b,
+                        raw: None,
+                        row_duals: probe_duals,
+                    });
+                }
             }
             if status.as_ref().is_ok_and(|s| *s == Status::Optimal) {
                 let point = lp.point();

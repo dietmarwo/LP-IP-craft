@@ -757,7 +757,10 @@ schemas and examples (against the binary only when `LP_IP_JOB_WORKER` is set)
 and the MPS converter. CI also checks the numerical crates with Rust 1.85
 (excluding the job worker) and the job worker with Rust 1.88, and runs family
 benchmark smoke runs, the dependency audit and the SciPy oracle validations
-(`examples/validate_*.py`, with `scipy` installed). Pass `--fcmaes`, `--sqp`
+(`examples/validate_*.py`, with `scipy` installed), and rechecks the
+committed exact SCIP verdicts on single search decisions
+(`benchmarks/exact-decisions/verify.py report --check`; capturing new
+decisions needs the `decision-capture` feature). Pass `--fcmaes`, `--sqp`
 (and `--lp-ip`) executables to `test_integration.py` to test a mixed node;
 optimization-jobs' CI does that with all three workers.
 

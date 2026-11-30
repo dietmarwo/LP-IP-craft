@@ -16,6 +16,10 @@ crate-type = ["cdylib"]
 test = false
 doctest = false
 
+[features]
+# Development only: writes search decisions to LPIP_DECISION_FILE.
+decision-capture = ["lp-ip-craft-native/decision-capture"]
+
 [dependencies]
 lp-ip-craft = { path = "../core" }
 pyo3 = { version = "0.30.1", features = ["abi3-py310"] }

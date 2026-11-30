@@ -1,0 +1,20 @@
+{
+ "source": "scipy 1.18.1 milp (HiGHS), mip_rel_gap 0; integers are rounded by capture.py",
+ "objective": -4.90909090909091,
+ "x": [
+  -0.0,
+  1.0,
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  1.0,
+  -0.0,
+  -0.0,
+  1.0,
+  0.0,
+  0.0,
+  2.909090909090909,
+  0.0
+ ]
+}

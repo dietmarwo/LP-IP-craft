@@ -33,6 +33,7 @@ is 0.611, but the p90 is 1.738: four seeds take 1.7 to 2.1 times as long.
 | [SUGGESTIONS.md](SUGGESTIONS.md) | Code comparison with HiGHS and suggestions S1–S15 that followed, as delivered |
 | [RESULTS.md](RESULTS.md) | Implementation of S1–S15 and the fresh cohort 70001–70030, as delivered |
 | [REVIEW.md](REVIEW.md) | Review of the code and of the results before merging |
+| [exact-decisions](../../benchmarks/exact-decisions/README.md) | Exact SCIP checks of single fixings and prunes taken under the 44-asteroid profile, on small frozen models |
 
 The raw journals are not committed; see [EVIDENCE.md](../EVIDENCE.md#gtoc12-44-asteroid-evidence).
 The options are documented in

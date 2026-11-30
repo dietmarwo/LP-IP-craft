@@ -19,6 +19,8 @@ parallel-bench = []
 kernel-profile = []
 basis-replay = ["kernel-profile"]
 local-mip-bench = []
+# Writes search decisions to LPIP_DECISION_FILE for exact external checks.
+decision-capture = []
 
 [dependencies]
 lp-ip-craft = { path = "../core", version = "0.34.0" }

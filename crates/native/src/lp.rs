@@ -1829,6 +1829,8 @@ impl Lp {
         }
         let report =
             lp_ip_craft::safe_dual_bound_with_bounds(cutoff.model, cutoff.bounds, &row_duals)?;
+        #[cfg(feature = "decision-capture")]
+        let raw = report.bound.map(|b| crate::oriented(cutoff.model, b));
         cutoff.verified = report
             .bound
             .map(|b| crate::oriented(cutoff.model, b))
@@ -1840,6 +1842,21 @@ impl Lp {
                 }
             })
             .filter(|&b| b >= cutoff.upper);
+        #[cfg(feature = "decision-capture")]
+        if let Some(b) = cutoff.verified {
+            crate::decision_capture::push(crate::decision_capture::Proof {
+                source: "in_simplex",
+                j: None,
+                side: None,
+                value: None,
+                sequence: None,
+                lower: cutoff.bounds.lower.clone(),
+                upper: cutoff.bounds.upper.clone(),
+                bound: b,
+                raw: raw.filter(|&r| r != b),
+                row_duals,
+            });
+        }
         Ok(cutoff.verified.is_some())
     }
 
