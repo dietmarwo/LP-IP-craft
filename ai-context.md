@@ -78,8 +78,11 @@ Toolchains:
 - The job layer is Linux only.
 
 The [application target card](docs/target-card.md) is intentionally
-incomplete: it awaits a GTOC-based integer application. Do not claim
-application-level performance, and do not fill the card with toy examples.
+incomplete: it awaits a GTOC-based integer application with real data. Do not
+claim application-level performance, and do not fill the card with toy
+examples. The [GTOC12 fixed-route benchmark](docs/gtoc12-44/BENCHMARK.md)
+measures generated 44-asteroid clusters with a tuned option profile; quote it
+with that scope.
 The README's dated version banners describe what each release added; the
 option tables in [docs/api.md](docs/api.md) and `NativeOptions` itself are the
 current reference.

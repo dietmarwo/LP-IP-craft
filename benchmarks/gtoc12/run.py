@@ -93,6 +93,49 @@ def highs(matrix, start, args, values):
             info.simplex_iteration_count, elapsed, solver.version(), settings, {}, before-importing)
 
 
+def gurobi(matrix, start, args, values):
+    """The arm of the Gurobi comparison. It adds the rows in equality, lower
+    and upper batches, as in the original benchmark adapter. Optional; needs
+    gurobipy (its size-limited license covers the 44-asteroid models)."""
+    import numpy as np
+    import gurobipy as gp
+
+    importing = perf_counter()
+    settings = dict(Threads=1, Seed=0, TimeLimit=args.seconds, MIPGap=0.,
+                    MIPGapAbs=args.gap/matrix.score_scale, IntFeasTol=1e-7, FeasibilityTol=1e-7)
+    settings.update(values)
+    with gp.Env(empty=True) as env:
+        env.setParam('OutputFlag', 0)
+        if args.trace:
+            env.setParam('LogFile', args.trace)
+        env.start()
+        with gp.Model(env=env) as solver:
+            for k, v in settings.items():
+                solver.setParam(k, v)
+            x = solver.addMVar(len(matrix.c), lb=matrix.lb, ub=matrix.ub, obj=matrix.c,
+                               vtype=np.where(matrix.binary, 'B', np.where(matrix.integer, 'I', 'C')))
+            eq = matrix.rowlo == matrix.rowhi
+            for sense, rows, rhs in [('=', eq, matrix.rowlo),
+                                     ('>', ~eq & np.isfinite(matrix.rowlo), matrix.rowlo),
+                                     ('<', ~eq & np.isfinite(matrix.rowhi), matrix.rowhi)]:
+                if rows.any():
+                    solver.addMConstr(matrix.A[rows], x, sense, rhs[rows])
+            if start is not None:
+                x.Start = start
+            solver.update()
+            before = perf_counter()
+            solver.optimize()
+            elapsed = perf_counter()-before
+            labels = {gp.GRB.OPTIMAL: 'optimal', gp.GRB.INFEASIBLE: 'infeasible',
+                      gp.GRB.TIME_LIMIT: 'time_limit', gp.GRB.NUMERIC: 'numerical_failure'}
+            status = labels.get(solver.Status, str(solver.Status))
+            point = x.X if solver.SolCount else None
+            bound = solver.ObjBound if solver.SolCount or status == 'optimal' else None
+            version = '.'.join(map(str, gp.gurobi.version()))
+            return (status, point, bound, int(solver.NodeCount), int(solver.IterCount), elapsed,
+                    version, settings, {}, before-importing)
+
+
 def worker(args):
     import numpy as np
 
@@ -136,7 +179,7 @@ def worker(args):
                     start_seconds=start_seconds, shared_mining=shared)
     if args.report_prepared:
         print(json.dumps(dict(prepared=True, **metadata), allow_nan=False), flush=True)
-    solve = highs if args.arm=='highs' else native
+    solve = {'highs': highs, 'gurobi': gurobi}.get(args.arm, native)
     with redirect_stdout(sys.stderr):
         status,x,bound,nodes,pivots,seconds,version,settings,stats,import_seconds = solve(
             matrix,start,args,json.loads(args.options))

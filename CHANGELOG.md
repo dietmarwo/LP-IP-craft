@@ -51,6 +51,11 @@ such as (#5) are pull requests.
   44-asteroid profile and with every proof option on.
 - MIP trace includes the first incumbent-bound prune and the last rational
   witness outcome.
+- [GTOC12 fixed-route refinement](docs/gtoc12-44/BENCHMARK.md), a new
+  documentation page: the 44-asteroid result against HiGHS 1.16.0 and Gurobi
+  14.0.0, how the refinement fits after global search, and an independent
+  rerun. The gtoc12 harness gains a `gurobi` arm, and its summary pairs the
+  candidate with every other arm.
 
 ### Changed
 

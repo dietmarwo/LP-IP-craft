@@ -59,11 +59,14 @@ def summarize(records):
                                        optimal_repetitions=sum(r['optimal_repetitions'] for r in rs),
                                        repetitions=sum(r['repetitions'] for r in rs),
                                        penalized_time=mean(r['penalized_time'] for r in rs))
-        if {'candidate','highs'}<=set(arms):
+        # Pair the candidate with every other arm (highs, gurobi, prior, ...).
+        for reference in [arm for arm in arms if arm != 'candidate' and 'candidate' in arms]:
             paired = []
             missed = []
             for c in cases:
-                cand,ref = (c['results'][arm] for arm in ['candidate','highs'])
+                if reference not in c['results'] or 'candidate' not in c['results']:
+                    continue
+                cand,ref = c['results']['candidate'],c['results'][reference]
                 if cand['majority'] and ref['majority']:
                     paired.append(cand['optimal_time']/ref['optimal_time'])
                 if ref['majority'] and not cand['majority']:
@@ -75,7 +78,7 @@ def summarize(records):
                 metrics.update(median_ratio=median(paired),
                                p90_ratio=quantiles(paired,n=10,method='inclusive')[-1] if len(paired)>1 else paired[0],
                                bootstrap_median_95=[boot[49],boot[1949]])
-            result['candidate_vs_highs'] = metrics
+            result[f'candidate_vs_{reference}'] = metrics
         output[size] = result
     return output
 
