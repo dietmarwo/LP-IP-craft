@@ -1,0 +1,1541 @@
+{
+ "scip": "SCIP version 10.1.0 [precision: 8 byte] [memory: block] [mode: optimized] [LP solver: SoPlex 8.1.0] [GitHash: c8e5737]",
+ "time_limit": 1800,
+ "results": {
+  "0828fed604a268709f63": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.024,
+   "exact_mode": true,
+   "primal": "109/36",
+   "dual": "109/36",
+   "status": "optimal",
+   "x": {
+    "12": "1",
+    "7": "1",
+    "4": "1",
+    "1": "1",
+    "15": "19/9"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "109/36",
+     "109/36"
+    ],
+    "size": 2100,
+    "completed": false
+   }
+  },
+  "0c91f0756f829e1b0c43": {
+   "model": "C",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.03,
+   "exact_mode": true,
+   "primal": "-301/8",
+   "dual": "-301/8",
+   "status": "optimal",
+   "x": {
+    "15": "1",
+    "11": "1",
+    "6": "1",
+    "2": "1",
+    "16": "1",
+    "17": "11/2",
+    "18": "7/3"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-301/8",
+     "-301/8"
+    ],
+    "size": 4910,
+    "completed": true
+   }
+  },
+  "0ff9d35b137a35c90e9a": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.024,
+   "exact_mode": true,
+   "primal": "109/36",
+   "dual": "109/36",
+   "status": "optimal",
+   "x": {
+    "12": "1",
+    "7": "1",
+    "4": "1",
+    "1": "1",
+    "15": "19/9"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "109/36",
+     "109/36"
+    ],
+    "size": 1734,
+    "completed": false
+   }
+  },
+  "172e0256f6aeebf800c8": {
+   "model": "A",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.022,
+   "exact_mode": true,
+   "primal": "1",
+   "dual": "1",
+   "status": "optimal",
+   "x": {
+    "7": "1",
+    "4": "1",
+    "1": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "1",
+     "1"
+    ],
+    "size": 4404,
+    "completed": true
+   }
+  },
+  "17304d3eb0247a1cf64e": {
+   "model": "D",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.021,
+   "exact_mode": true,
+   "primal": "2",
+   "dual": "2",
+   "status": "optimal",
+   "x": {
+    "10": "1",
+    "8": "1",
+    "4": "1",
+    "2": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "2",
+     "2"
+    ],
+    "size": 2936,
+    "completed": true
+   }
+  },
+  "184c9077666ba07fa448": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.02,
+   "exact_mode": true,
+   "primal": "-29/12",
+   "dual": "-29/12",
+   "status": "optimal",
+   "x": {
+    "13": "1",
+    "8": "1",
+    "4": "1",
+    "1": "1",
+    "15": "1/3"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-29/12",
+     "-29/12"
+    ],
+    "size": 2642,
+    "completed": false
+   }
+  },
+  "1b8f88a8089ed3e6f5cb": {
+   "model": "A",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.032,
+   "exact_mode": true,
+   "primal": "-54/11",
+   "dual": "-54/11",
+   "status": "optimal",
+   "x": {
+    "9": "1",
+    "6": "1",
+    "1": "1",
+    "12": "32/11"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-54/11",
+     "-54/11"
+    ],
+    "size": 6217,
+    "completed": true
+   }
+  },
+  "239f4933fe93e691da19": {
+   "model": "B",
+   "scip_status": "problem is solved [infeasible]",
+   "seconds": 0.013,
+   "exact_mode": true,
+   "status": "infeasible",
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "infeas",
+     null,
+     null
+    ],
+    "size": 1890,
+    "completed": false
+   }
+  },
+  "2d7057f5870623d9d5d1": {
+   "model": "B",
+   "scip_status": "problem is solved [infeasible]",
+   "seconds": 0.02,
+   "exact_mode": true,
+   "status": "infeasible",
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "infeas",
+     null,
+     null
+    ],
+    "size": 2990,
+    "completed": false
+   }
+  },
+  "31a1e77cc820ca9ae960": {
+   "model": "D",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.013,
+   "exact_mode": true,
+   "primal": "2",
+   "dual": "2",
+   "status": "optimal",
+   "x": {
+    "10": "1",
+    "8": "1",
+    "4": "1",
+    "2": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "2",
+     "2"
+    ],
+    "size": 972,
+    "completed": false
+   }
+  },
+  "336ee690aaac7bacac30": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.036,
+   "exact_mode": true,
+   "primal": "-17/36",
+   "dual": "-17/36",
+   "status": "optimal",
+   "x": {
+    "12": "1",
+    "7": "1",
+    "5": "1",
+    "1": "1",
+    "15": "19/9",
+    "16": "11/9"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-17/36",
+     "-17/36"
+    ],
+    "size": 2654,
+    "completed": false
+   }
+  },
+  "35f5e8d06020480edd1c": {
+   "model": "D",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.015,
+   "exact_mode": true,
+   "primal": "9",
+   "dual": "9",
+   "status": "optimal",
+   "x": {
+    "11": "1",
+    "7": "1",
+    "5": "1",
+    "1": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "9",
+     "9"
+    ],
+    "size": 2019,
+    "completed": false
+   }
+  },
+  "3a6bd4dbbbe75de6fa47": {
+   "model": "D",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.022,
+   "exact_mode": true,
+   "primal": "10",
+   "dual": "10",
+   "status": "optimal",
+   "x": {
+    "10": "1",
+    "9": "1",
+    "5": "1",
+    "2": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "10",
+     "10"
+    ],
+    "size": 1861,
+    "completed": false
+   }
+  },
+  "50e6e29b8f5c4c4c9f4d": {
+   "model": "D",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.019,
+   "exact_mode": true,
+   "primal": "6",
+   "dual": "6",
+   "status": "optimal",
+   "x": {
+    "11": "1",
+    "8": "1",
+    "4": "1",
+    "1": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "6",
+     "6"
+    ],
+    "size": 2229,
+    "completed": false
+   }
+  },
+  "53bbd590f07e035215c3": {
+   "model": "B",
+   "scip_status": "problem is solved [infeasible]",
+   "seconds": 0.013,
+   "exact_mode": true,
+   "status": "infeasible",
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "infeas",
+     null,
+     null
+    ],
+    "size": 1898,
+    "completed": false
+   }
+  },
+  "5671bc87ee2d0493c829": {
+   "model": "C",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.027,
+   "exact_mode": true,
+   "primal": "-289/8",
+   "dual": "-289/8",
+   "status": "optimal",
+   "x": {
+    "15": "1",
+    "8": "1",
+    "6": "1",
+    "2": "1",
+    "16": "2",
+    "17": "11/2",
+    "18": "7/4"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-289/8",
+     "-289/8"
+    ],
+    "size": 4483,
+    "completed": true
+   }
+  },
+  "5b9ba84b8878b9e199d9": {
+   "model": "A",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.014,
+   "exact_mode": true,
+   "primal": "-30/11",
+   "dual": "-30/11",
+   "status": "optimal",
+   "x": {
+    "8": "1",
+    "6": "1",
+    "3": "1",
+    "12": "8/11"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-30/11",
+     "-30/11"
+    ],
+    "size": 4003,
+    "completed": false
+   }
+  },
+  "5b9bb431da52d5ed39cc": {
+   "model": "B",
+   "scip_status": "problem is solved [infeasible]",
+   "seconds": 0.022,
+   "exact_mode": true,
+   "status": "infeasible",
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "infeas",
+     null,
+     null
+    ],
+    "size": 1609,
+    "completed": false
+   }
+  },
+  "5bb2d6947fe1c0433c7a": {
+   "model": "D",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.014,
+   "exact_mode": true,
+   "primal": "10",
+   "dual": "10",
+   "status": "optimal",
+   "x": {
+    "10": "1",
+    "9": "1",
+    "5": "1",
+    "2": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "10",
+     "10"
+    ],
+    "size": 1748,
+    "completed": false
+   }
+  },
+  "5e7cf607b6260eaf572a": {
+   "model": "B",
+   "scip_status": "problem is solved [infeasible]",
+   "seconds": 0.013,
+   "exact_mode": true,
+   "status": "infeasible",
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "infeas",
+     null,
+     null
+    ],
+    "size": 1287,
+    "completed": false
+   }
+  },
+  "5fd6ef15fd7b094b58de": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.025,
+   "exact_mode": true,
+   "primal": "-17/36",
+   "dual": "-17/36",
+   "status": "optimal",
+   "x": {
+    "12": "1",
+    "7": "1",
+    "5": "1",
+    "1": "1",
+    "15": "19/9",
+    "16": "11/9"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-17/36",
+     "-17/36"
+    ],
+    "size": 2655,
+    "completed": false
+   }
+  },
+  "613832c609427f306b26": {
+   "model": "C",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.025,
+   "exact_mode": true,
+   "primal": "-301/8",
+   "dual": "-301/8",
+   "status": "optimal",
+   "x": {
+    "15": "1",
+    "11": "1",
+    "6": "1",
+    "2": "1",
+    "16": "1",
+    "17": "11/2",
+    "18": "7/3"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-301/8",
+     "-301/8"
+    ],
+    "size": 3837,
+    "completed": true
+   }
+  },
+  "66f23053e785f498602d": {
+   "model": "D",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.022,
+   "exact_mode": true,
+   "primal": "8",
+   "dual": "8",
+   "status": "optimal",
+   "x": {
+    "10": "1",
+    "7": "1",
+    "3": "1",
+    "2": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "8",
+     "8"
+    ],
+    "size": 1383,
+    "completed": false
+   }
+  },
+  "74b902cf783f2c0acd3a": {
+   "model": "D",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.013,
+   "exact_mode": true,
+   "primal": "5",
+   "dual": "5",
+   "status": "optimal",
+   "x": {
+    "10": "1",
+    "7": "1",
+    "5": "1",
+    "2": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "5",
+     "5"
+    ],
+    "size": 1249,
+    "completed": false
+   }
+  },
+  "75d29bbfba1686dd84b8": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.015,
+   "exact_mode": true,
+   "primal": "113/22",
+   "dual": "113/22",
+   "status": "optimal",
+   "x": {
+    "10": "1",
+    "7": "1",
+    "5": "1",
+    "0": "1",
+    "16": "7/11"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "113/22",
+     "113/22"
+    ],
+    "size": 3410,
+    "completed": false
+   }
+  },
+  "78490763dde53f3828a7": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.014,
+   "exact_mode": true,
+   "primal": "55/12",
+   "dual": "55/12",
+   "status": "optimal",
+   "x": {
+    "12": "1",
+    "8": "1",
+    "4": "1",
+    "1": "1",
+    "15": "1/3"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "55/12",
+     "55/12"
+    ],
+    "size": 2716,
+    "completed": false
+   }
+  },
+  "7b98e8fe84d4f4b87a44": {
+   "model": "A",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.029,
+   "exact_mode": true,
+   "primal": "12/11",
+   "dual": "12/11",
+   "status": "optimal",
+   "x": {
+    "9": "1",
+    "5": "1",
+    "1": "1",
+    "12": "32/11"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "12/11",
+     "12/11"
+    ],
+    "size": 6855,
+    "completed": true
+   }
+  },
+  "7d631ae7d984d941372e": {
+   "model": "A",
+   "scip_status": "problem is solved [infeasible]",
+   "seconds": 0.014,
+   "exact_mode": true,
+   "status": "infeasible",
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "infeas",
+     null,
+     null
+    ],
+    "size": 1148,
+    "completed": false
+   }
+  },
+  "7ec37d5e56be0f68294e": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.025,
+   "exact_mode": true,
+   "primal": "-17/36",
+   "dual": "-17/36",
+   "status": "optimal",
+   "x": {
+    "12": "1",
+    "7": "1",
+    "5": "1",
+    "1": "1",
+    "15": "19/9",
+    "16": "11/9"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-17/36",
+     "-17/36"
+    ],
+    "size": 2470,
+    "completed": false
+   }
+  },
+  "838f52b7121a79cb82e3": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.014,
+   "exact_mode": true,
+   "primal": "-17/12",
+   "dual": "-17/12",
+   "status": "optimal",
+   "x": {
+    "11": "1",
+    "8": "1",
+    "4": "1",
+    "1": "1",
+    "15": "1/3"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-17/12",
+     "-17/12"
+    ],
+    "size": 2581,
+    "completed": false
+   }
+  },
+  "84f02f8d5520c1b2800e": {
+   "model": "D",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.014,
+   "exact_mode": true,
+   "primal": "5",
+   "dual": "5",
+   "status": "optimal",
+   "x": {
+    "10": "1",
+    "7": "1",
+    "5": "1",
+    "2": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "5",
+     "5"
+    ],
+    "size": 1110,
+    "completed": false
+   }
+  },
+  "852682849bc80950f6cc": {
+   "model": "D",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.023,
+   "exact_mode": true,
+   "primal": "2",
+   "dual": "2",
+   "status": "optimal",
+   "x": {
+    "10": "1",
+    "8": "1",
+    "4": "1",
+    "2": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "2",
+     "2"
+    ],
+    "size": 3134,
+    "completed": true
+   }
+  },
+  "8ac5ac2b008b2533599e": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.039,
+   "exact_mode": true,
+   "primal": "-29/12",
+   "dual": "-29/12",
+   "status": "optimal",
+   "x": {
+    "13": "1",
+    "8": "1",
+    "4": "1",
+    "1": "1",
+    "15": "1/3"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-29/12",
+     "-29/12"
+    ],
+    "size": 18733,
+    "completed": true
+   }
+  },
+  "8e0fadd22a4b9833afb5": {
+   "model": "D",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.014,
+   "exact_mode": true,
+   "primal": "8",
+   "dual": "8",
+   "status": "optimal",
+   "x": {
+    "10": "1",
+    "7": "1",
+    "3": "1",
+    "2": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "8",
+     "8"
+    ],
+    "size": 1242,
+    "completed": false
+   }
+  },
+  "90813defeaae7b8c7ead": {
+   "model": "C",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.032,
+   "exact_mode": true,
+   "primal": "-309/8",
+   "dual": "-309/8",
+   "status": "optimal",
+   "x": {
+    "15": "1",
+    "8": "1",
+    "6": "1",
+    "2": "1",
+    "16": "1",
+    "17": "11/2",
+    "18": "7/3"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-309/8",
+     "-309/8"
+    ],
+    "size": 14902,
+    "completed": true
+   }
+  },
+  "993324976508dcf2cf6d": {
+   "model": "A",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.014,
+   "exact_mode": true,
+   "primal": "1",
+   "dual": "1",
+   "status": "optimal",
+   "x": {
+    "7": "1",
+    "6": "1",
+    "1": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "1",
+     "1"
+    ],
+    "size": 1629,
+    "completed": false
+   }
+  },
+  "99ab9f9ac64ade1bfa3b": {
+   "model": "D",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.022,
+   "exact_mode": true,
+   "primal": "8",
+   "dual": "8",
+   "status": "optimal",
+   "x": {
+    "12": "1",
+    "8": "1",
+    "4": "1",
+    "2": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "8",
+     "8"
+    ],
+    "size": 1718,
+    "completed": false
+   }
+  },
+  "a37c91deb6f12786dbcc": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.023,
+   "exact_mode": true,
+   "primal": "7/2",
+   "dual": "7/2",
+   "status": "optimal",
+   "x": {
+    "10": "1",
+    "7": "1",
+    "5": "1",
+    "1": "1",
+    "16": "11/9"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "7/2",
+     "7/2"
+    ],
+    "size": 5033,
+    "completed": false
+   }
+  },
+  "aab59dd34e3789f156bc": {
+   "model": "A",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.029,
+   "exact_mode": true,
+   "primal": "-21/11",
+   "dual": "-21/11",
+   "status": "optimal",
+   "x": {
+    "9": "1",
+    "6": "1",
+    "2": "1",
+    "12": "32/11"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-21/11",
+     "-21/11"
+    ],
+    "size": 3239,
+    "completed": false
+   }
+  },
+  "ac1ae312f0ce6a259b30": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.013,
+   "exact_mode": true,
+   "primal": "-1",
+   "dual": "-1",
+   "status": "optimal",
+   "x": {
+    "13": "1",
+    "8": "1",
+    "4": "1",
+    "1": "1",
+    "14": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-1",
+     "-1"
+    ],
+    "size": 2753,
+    "completed": false
+   }
+  },
+  "acee18bfcf116aad1962": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.042,
+   "exact_mode": true,
+   "primal": "-17/36",
+   "dual": "-17/36",
+   "status": "optimal",
+   "x": {
+    "12": "1",
+    "7": "1",
+    "5": "1",
+    "1": "1",
+    "15": "19/9",
+    "16": "11/9"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-17/36",
+     "-17/36"
+    ],
+    "size": 2471,
+    "completed": false
+   }
+  },
+  "af7b9ea6e941f4f8c2a4": {
+   "model": "C",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.015,
+   "exact_mode": true,
+   "primal": "-2647/88",
+   "dual": "-2647/88",
+   "status": "optimal",
+   "x": {
+    "15": "1",
+    "9": "1",
+    "6": "1",
+    "2": "1",
+    "17": "11/2",
+    "18": "10/11"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-2647/88",
+     "-2647/88"
+    ],
+    "size": 2996,
+    "completed": false
+   }
+  },
+  "b40791caa593ee96ba47": {
+   "model": "B",
+   "scip_status": "problem is solved [infeasible]",
+   "seconds": 0.013,
+   "exact_mode": true,
+   "status": "infeasible",
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "infeas",
+     null,
+     null
+    ],
+    "size": 1286,
+    "completed": false
+   }
+  },
+  "b452dc45b8b4823859a8": {
+   "model": "A",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.014,
+   "exact_mode": true,
+   "primal": "2",
+   "dual": "2",
+   "status": "optimal",
+   "x": {
+    "10": "1",
+    "7": "1",
+    "6": "1",
+    "1": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "2",
+     "2"
+    ],
+    "size": 1863,
+    "completed": false
+   }
+  },
+  "bc1c5a61b4e9daf1263b": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.014,
+   "exact_mode": true,
+   "primal": "-29/12",
+   "dual": "-29/12",
+   "status": "optimal",
+   "x": {
+    "13": "1",
+    "8": "1",
+    "4": "1",
+    "1": "1",
+    "15": "1/3"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-29/12",
+     "-29/12"
+    ],
+    "size": 4983,
+    "completed": false
+   }
+  },
+  "bc45e654b18895aa47e1": {
+   "model": "B",
+   "scip_status": "problem is solved [infeasible]",
+   "seconds": 0.022,
+   "exact_mode": true,
+   "status": "infeasible",
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "infeas",
+     null,
+     null
+    ],
+    "size": 1747,
+    "completed": false
+   }
+  },
+  "be15939c781c52236e21": {
+   "model": "D",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.021,
+   "exact_mode": true,
+   "primal": "2",
+   "dual": "2",
+   "status": "optimal",
+   "x": {
+    "11": "1",
+    "7": "1",
+    "6": "1",
+    "2": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "2",
+     "2"
+    ],
+    "size": 971,
+    "completed": false
+   }
+  },
+  "c03c785458ee9dc3158f": {
+   "model": "C",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.015,
+   "exact_mode": true,
+   "primal": "-289/8",
+   "dual": "-289/8",
+   "status": "optimal",
+   "x": {
+    "15": "1",
+    "8": "1",
+    "6": "1",
+    "2": "1",
+    "16": "2",
+    "17": "11/2",
+    "18": "7/4"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-289/8",
+     "-289/8"
+    ],
+    "size": 2438,
+    "completed": false
+   }
+  },
+  "cc873a3ec1f3155cc214": {
+   "model": "B",
+   "scip_status": "problem is solved [infeasible]",
+   "seconds": 0.019,
+   "exact_mode": true,
+   "status": "infeasible",
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "infeas",
+     null,
+     null
+    ],
+    "size": 2991,
+    "completed": false
+   }
+  },
+  "cccfa44b60970558b7df": {
+   "model": "A",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.014,
+   "exact_mode": true,
+   "primal": "-31/11",
+   "dual": "-31/11",
+   "status": "optimal",
+   "x": {
+    "7": "1",
+    "6": "1",
+    "0": "1",
+    "13": "12/11"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-31/11",
+     "-31/11"
+    ],
+    "size": 2923,
+    "completed": false
+   }
+  },
+  "cf7fdfd89e4d6dbb0d09": {
+   "model": "D",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.016,
+   "exact_mode": true,
+   "primal": "11",
+   "dual": "11",
+   "status": "optimal",
+   "x": {
+    "12": "1",
+    "7": "1",
+    "5": "1",
+    "2": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "11",
+     "11"
+    ],
+    "size": 1820,
+    "completed": false
+   }
+  },
+  "d87ffc1e18b7d05dcae1": {
+   "model": "C",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.028,
+   "exact_mode": true,
+   "primal": "-261/8",
+   "dual": "-261/8",
+   "status": "optimal",
+   "x": {
+    "15": "1",
+    "8": "1",
+    "6": "1",
+    "0": "1",
+    "16": "1",
+    "17": "11/2",
+    "18": "7/3"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-261/8",
+     "-261/8"
+    ],
+    "size": 5010,
+    "completed": false
+   }
+  },
+  "e3cb5573df5592565462": {
+   "model": "A",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.013,
+   "exact_mode": true,
+   "primal": "-41/11",
+   "dual": "-41/11",
+   "status": "optimal",
+   "x": {
+    "8": "1",
+    "6": "1",
+    "1": "1",
+    "12": "8/11"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-41/11",
+     "-41/11"
+    ],
+    "size": 2074,
+    "completed": false
+   }
+  },
+  "e65442976987181a71a6": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.03,
+   "exact_mode": true,
+   "primal": "-17/12",
+   "dual": "-17/12",
+   "status": "optimal",
+   "x": {
+    "11": "1",
+    "8": "1",
+    "4": "1",
+    "1": "1",
+    "14": "1",
+    "15": "1/3"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-17/12",
+     "-17/12"
+    ],
+    "size": 12683,
+    "completed": true
+   }
+  },
+  "e6c3ac85eb0a7a9aff03": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.026,
+   "exact_mode": true,
+   "primal": "2",
+   "dual": "2",
+   "status": "optimal",
+   "x": {
+    "13": "1",
+    "7": "1",
+    "4": "1",
+    "2": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "2",
+     "2"
+    ],
+    "size": 3443,
+    "completed": false
+   }
+  },
+  "e9c29cd60662c9a648cb": {
+   "model": "B",
+   "scip_status": "problem is solved [infeasible]",
+   "seconds": 0.013,
+   "exact_mode": true,
+   "status": "infeasible",
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "infeas",
+     null,
+     null
+    ],
+    "size": 1286,
+    "completed": false
+   }
+  },
+  "eb18499afe1e4fae742c": {
+   "model": "C",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.027,
+   "exact_mode": true,
+   "primal": "-301/8",
+   "dual": "-301/8",
+   "status": "optimal",
+   "x": {
+    "15": "1",
+    "11": "1",
+    "6": "1",
+    "2": "1",
+    "16": "1",
+    "17": "11/2",
+    "18": "7/3"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-301/8",
+     "-301/8"
+    ],
+    "size": 3757,
+    "completed": true
+   }
+  },
+  "ebb80015a5beaeeee8b3": {
+   "model": "A",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.014,
+   "exact_mode": true,
+   "primal": "1",
+   "dual": "1",
+   "status": "optimal",
+   "x": {
+    "7": "1",
+    "6": "1",
+    "1": "1"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "1",
+     "1"
+    ],
+    "size": 1366,
+    "completed": false
+   }
+  },
+  "ee130a0f8d7e8c20bab7": {
+   "model": "C",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.021,
+   "exact_mode": true,
+   "primal": "-7757/216",
+   "dual": "-7757/216",
+   "status": "optimal",
+   "x": {
+    "15": "1",
+    "10": "1",
+    "6": "1",
+    "2": "1",
+    "17": "11/2",
+    "18": "7/3",
+    "20": "13/27"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-7757/216",
+     "-7757/216"
+    ],
+    "size": 2389,
+    "completed": false
+   }
+  },
+  "f14c42bc9b10e24857dc": {
+   "model": "C",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.022,
+   "exact_mode": true,
+   "primal": "-197/8",
+   "dual": "-197/8",
+   "status": "optimal",
+   "x": {
+    "15": "1",
+    "11": "1",
+    "4": "1",
+    "2": "1",
+    "17": "11/2",
+    "18": "2"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-197/8",
+     "-197/8"
+    ],
+    "size": 5068,
+    "completed": true
+   }
+  },
+  "f1f721f5030c88552d57": {
+   "model": "B",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.024,
+   "exact_mode": true,
+   "primal": "91/12",
+   "dual": "91/12",
+   "status": "optimal",
+   "x": {
+    "12": "1",
+    "7": "1",
+    "4": "1",
+    "2": "1",
+    "15": "1/3"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "91/12",
+     "91/12"
+    ],
+    "size": 2827,
+    "completed": false
+   }
+  },
+  "f940e796eece42c6ecac": {
+   "model": "C",
+   "scip_status": "problem is solved [optimal solution found]",
+   "seconds": 0.021,
+   "exact_mode": true,
+   "primal": "-277/8",
+   "dual": "-277/8",
+   "status": "optimal",
+   "x": {
+    "15": "1",
+    "8": "1",
+    "6": "1",
+    "3": "1",
+    "17": "11/2",
+    "18": "2"
+   },
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "range",
+     "-277/8",
+     "-277/8"
+    ],
+    "size": 3048,
+    "completed": false
+   }
+  },
+  "fed3dc37261d37c86ecf": {
+   "model": "B",
+   "scip_status": "problem is solved [infeasible]",
+   "seconds": 0.018,
+   "exact_mode": true,
+   "status": "infeasible",
+   "certificate": {
+    "result": "verified",
+    "claim": [
+     "infeas",
+     null,
+     null
+    ],
+    "size": 1611,
+    "completed": false
+   }
+  }
+ }
+}

@@ -13,6 +13,26 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+### Added
+
+- Exact checks of single search decisions
+  ([`benchmarks/exact-decisions`](benchmarks/exact-decisions/README.md)).
+  - **Scope.** 51 decisions from nine solves of four small frozen models:
+    reduced-cost fixings, probe fixings, children pruned by probe bounds,
+    in-simplex and after-optimum cutoffs, and lattice prunes.
+  - **Method.** Each discarded region is solved with exact SCIP 10.1.0
+    (SoPlex 8.1.0). Each result has a VIPR certificate that `viprchk`
+    accepts.
+  - **Result.** All 51 decisions are sound: 4 tie the incumbent and 9
+    regions have no feasible point. Two control regions are refuted, and
+    tampered records fail the structural check.
+  - **In CI.** The committed results are rechecked, without SCIP.
+- `decision-capture`, a development feature of `lp-ip-craft-native`, also
+  forwarded by the Python crate. With `LPIP_DECISION_FILE` set, it writes one
+  JSON line per decision, including the box each proof covered. Normal
+  builds, the published packages and the job worker do not include it. CI
+  lints it and runs a capture test.
+
 ## [0.34.0] - 2026-11-30
 
 ### Added

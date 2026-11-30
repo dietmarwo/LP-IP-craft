@@ -257,3 +257,10 @@ of the pull request that merged this work. The plan, both logs and the
 suggestions are committed under `docs/gtoc12-44/`. With the journals of
 `runs/blind`, the review recomputed every figure of the delivered results
 table; see [gtoc12-44/REVIEW.md](gtoc12-44/REVIEW.md).
+
+The exact checks of single decisions taken under these options are
+committed in full under
+[`benchmarks/exact-decisions`](../benchmarks/exact-decisions/README.md).
+They cover the four frozen models, the captured decision records, SCIP's
+exact results with their VIPR certificate checks, and the verdicts. CI
+rechecks the verdicts from the committed files.

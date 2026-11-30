@@ -1,0 +1,18 @@
+{
+ "purpose": "Exact SCIP build that produced fixtures/regions.json; see build.sh",
+ "sources": {
+  "scip": {"tag": "v10.1.0", "commit": "c8e5737a847219d2811f7dfbd7cc6aa5b96df684"},
+  "soplex": {"tag": "v8.1.0", "commit": "a00610534e044f35aa298059eb963312336c4c9c"},
+  "papilo": {"tag": "v3.0.2", "commit": "3f1ba692ee0adf94f7da7fafb8c86cc829adaf79"},
+  "vipr": {"tag": null, "commit": "99eec197a49b2bd9ad33c1f4c7afabe93caa6511"}
+ },
+ "scip_version_line": "SCIP version 10.1.0 [precision: 8 byte] [memory: block] [mode: optimized] [LP solver: SoPlex 8.1.0] [GitHash: c8e5737]",
+ "exact_lp_solver": "SoPlex 8.1.0",
+ "libraries": {"GMP": "6.3.0", "MPFR": "4.2.1", "Boost": "1.83.0", "TBB": "2021.11.0 (PaPILO only)"},
+ "platform": "Ubuntu 24.04.5 LTS, x86_64, gcc 13.3.0",
+ "run_settings": {
+  "solve": ["exact/enable = TRUE (before reading)", "limits/time = 1800", "presolving/milp/threads = 1"],
+  "certificate": ["exact/enable = TRUE", "certificate/filename", "presolving emphasis off", "separating emphasis off"]
+ },
+ "licenses": "SCIP, SoPlex, PaPILO: Apache-2.0. VIPR: see its repository. GMP and MPFR: LGPL. None of these is linked into LP-IP-craft."
+}

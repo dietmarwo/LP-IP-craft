@@ -21,6 +21,10 @@ jobs:
           cargo run -p lp-ip-craft-native --release --example family_benchmark --locked -- network 512
           cargo run -p lp-ip-craft-native --release --example family_benchmark --locked -- selection 32 warm
           cargo run -p lp-ip-craft-native --release --example family_benchmark --locked -- selection 32 cold dantzig
+      - name: Decision capture (development feature behind the exact SCIP checks)
+        run: |
+          cargo clippy -p lp-ip-craft-native --all-targets --locked --features decision-capture -- -D warnings
+          cargo test -p lp-ip-craft-native --locked --features decision-capture --test decision_capture
       - name: Numerical dependency audit
         shell: bash
         run: |
@@ -113,6 +117,9 @@ jobs:
       # The proof-search options: every rule forced on, and the 44-asteroid
       # profile, against SciPy's MILP optimum and exhaustive tiny schedules.
       - run: python benchmarks/gtoc12/validate_proofs.py --cases 120 > proof-options-oracle.json
+      # Recorded fixings and prunes against committed exact SCIP results: the
+      # structural checks, verdicts, controls and tampered records (no SCIP).
+      - run: python benchmarks/exact-decisions/verify.py report --check > exact-decisions.json
       - name: Exhaustive tiny GTOC12 schedules with the proof profiles
         shell: bash
         run: |
