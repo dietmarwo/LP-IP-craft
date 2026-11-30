@@ -328,6 +328,23 @@ Mixed deductions record a bounded node-local reason trail (source row, column, o
 
 All new optional policies are opt-in because effects vary by model. Exact rational certification is enabled by default, and can be disabled for matched ablations. Failure to reconstruct a witness never weakens acceptance, pruning or stopping thresholds. Decimal-looking data are interpreted as their exact supplied binary64 values; tolerance-feasible equality points may have no exact witness.
 
+### Proof search controls
+
+| Option | Default | Effect |
+|---|---:|---|
+| `branch_probe_actual_work` | false | Charges pivots that a scalable strong probe used, with a minimum of one unit for initialization. |
+| `branch_probe_pivot_share` | 0 | When positive, adds one probe-work unit per this many other pivots. This replaces the total probe-count cap in scalable mode and requires actual-work accounting. |
+| `branch_probe_proofs`, `branch_probe_score` | false | Keep independently verified child bounds and rays, and rank unreliable probe candidates by pseudocost. Either can be enabled separately. |
+| `mixed_fix_depth` | 8 | Last depth at which to test mixed-model opposite branches under `mixed_fix_trials`. Zero allows all depths. |
+| `root_probe_limit` | 0 | Number of incumbent-opposite LP trials after root cuts, up to 4096. Each uses a capped pivot budget and the solver deadline. |
+| `cutoff_pseudocosts` | false | Adds the capped lower-bound gain from verified warm cutoffs. |
+| `dual_cutoff_interval` | 0 | Checks a likely warm LP cutoff after multiples of this many pivots, up to 256. Requires a certified incumbent. |
+| `repair_integral_leaves` | true | Retries a rejected rounded leaf with exact witness recovery and a bounded fixed-assignment LP. If the leaf still cannot be closed, it splits an integer domain or retains its unresolved bound. |
+| `root_cut_progress`, `root_cut_gap`, `root_cut_delay` | 0.001, 0, 0 | Set root-separation progress threshold, a certified absolute-gap guard, and a delay before generic cuts. The delay counts completed mining rounds. |
+| `choice_tree_cut_limit`, `choice_tree_cut_interval` | 0, 64 | Limit persistent global mining inequalities added below the shallow tree. Old bases acquire basic slacks for the appended rows. |
+| `proof_conflict_limit` | 0 | Stores up to this many short binary clauses rechecked with the outward-safe dual bound on a root box. |
+| `estimated_diving`, `dive_node_limit` | false, 0 | Allow choosing the lower-estimated-gain child and returning to the best-bound queue after a bounded dive. |
+
 ### Exactly-one groups
 
 - `choice_mass_rounds` (0 to 16, default 0) separates root upper inequalities

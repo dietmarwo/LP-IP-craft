@@ -336,7 +336,8 @@ pub(crate) fn solve_observed(
         || solver.settings.choice_mass_rounds > 0
         || solver.settings.choice_order_presolve
         || solver.settings.choice_route_passes > 0
-        || solver.settings.mixed_root_rounds > 0;
+        || solver.settings.mixed_root_rounds > 0
+        || solver.settings.root_probe_limit > 0;
     let presolved_dimensions = solver.settings.mip_diagnostics.then(|| {
         [
             reduced.model.m(),
@@ -533,6 +534,7 @@ pub(crate) fn solve_observed(
     settings.choice_order_presolve = false;
     settings.choice_route_passes = 0;
     settings.mixed_root_rounds = 0;
+    settings.root_probe_limit = 0;
     if let Some(n) = &mut settings.node_limit {
         *n = n.saturating_sub(separation_nodes);
     }
@@ -587,6 +589,7 @@ pub(crate) fn solve_observed(
             presolve_stats.probe_tightened,
         ),
         ("gmi_cuts", advanced_stats.gmi),
+        ("root_small_gap_skips", advanced_stats.small_gap_skips),
         ("mir_cuts", advanced_stats.mir),
         ("choice_mass_cuts", advanced_stats.choice_mass),
         (
@@ -603,6 +606,9 @@ pub(crate) fn solve_observed(
         ),
         ("choice_route_work", advanced_stats.route_work as u64),
         ("mixed_root_tests", advanced_stats.mixed_root.tests),
+        ("root_probe_tests", advanced_stats.root_probe.tests),
+        ("root_probe_fixed", advanced_stats.root_probe.fixed),
+        ("root_probe_pivots", advanced_stats.root_probe.pivots),
         ("mixed_root_certified", advanced_stats.mixed_root.certified),
         ("mixed_root_implied", advanced_stats.mixed_root.implied),
         ("mixed_root_rounds", advanced_stats.mixed_root.applied),

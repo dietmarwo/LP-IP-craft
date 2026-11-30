@@ -90,6 +90,13 @@ pub(crate) struct Basis {
     weight: Vec<f64>,
 }
 
+impl Basis {
+    pub fn bytes(&self) -> usize {
+        self.state.len() * std::mem::size_of::<State>()
+            + self.basic.len() * (std::mem::size_of::<usize>() + std::mem::size_of::<f64>())
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Candidate {
     j: usize,
@@ -105,6 +112,18 @@ enum Outcome {
     Restart,
     Stopped(Status),
     Failure,
+}
+
+/// The LP's prices and approximate objective are only screening hints.
+/// The cutoff is verified on the current, original-coordinate box.
+struct Cutoff<'a> {
+    model: &'a Model,
+    bounds: &'a lp_ip_craft::Bounds,
+    upper: f64,
+    constant: f64,
+    interval: u64,
+    lattice: bool,
+    verified: Option<f64>,
 }
 
 pub(crate) struct Lp {
@@ -541,6 +560,21 @@ impl Lp {
 
     /// Reinstates a snapshot; the next solve refactorizes it.
     pub fn restore(&mut self, basis: &Basis) {
+        if basis.basic.len() < self.m {
+            let mut extended = Basis {
+                id: basis.id,
+                basic: basis.basic.clone(),
+                state: basis.state.clone(),
+                weight: basis.weight.clone(),
+            };
+            extended
+                .basic
+                .extend((self.n + basis.basic.len())..(self.n + self.m));
+            extended.state.resize(self.n + self.m, State::Basic);
+            extended.weight.resize(self.m, 1.);
+            self.restore(&extended);
+            return;
+        }
         if self.matches(basis) {
             return;
         }
@@ -1501,7 +1535,12 @@ impl Lp {
         let _ = (event, iterations);
     }
 
-    fn phase_two(&mut self, budget: &mut Budget<'_>, iterations: &mut u64) -> Result<Outcome> {
+    fn phase_two(
+        &mut self,
+        budget: &mut Budget<'_>,
+        iterations: &mut u64,
+        mut cutoff: Option<&mut Cutoff<'_>>,
+    ) -> Result<Outcome> {
         let mut streak = 0;
         loop {
             if let Some(s) = budget.stop() {
@@ -1523,6 +1562,15 @@ impl Lp {
             let Some(r) = self.choose_row() else {
                 return Ok(Outcome::Optimal);
             };
+            if *iterations > 0
+                && let Some(cutoff) = cutoff.as_deref_mut()
+                && *iterations % cutoff.interval == 0
+                && self.crosses_cutoff(cutoff)?
+            {
+                // Only this internal caller sees GapLimit together with its
+                // verified bound. The MIP tree processes it as a closed node.
+                return Ok(Outcome::Stopped(Status::GapLimit));
+            }
             let p = self.basic[r];
             let to_upper = self.x[p] > self.upper[p];
             let target = if to_upper {
@@ -1595,7 +1643,7 @@ impl Lp {
         }
         self.compute_primal();
         let before = *iterations;
-        let mut outcome = self.phase_two(budget, iterations)?;
+        let mut outcome = self.phase_two(budget, iterations, None)?;
         self.stats.phase_one_pivots += *iterations - before;
         self.trace("phase1_auxiliary_finished", *iterations);
         // Optimality for perturbed costs cannot establish dual infeasibility
@@ -1631,7 +1679,7 @@ impl Lp {
         self.perturbed = false;
         self.compute_dual();
         self.trace("classify_enter", *iterations);
-        let status = self.optimize(budget, iterations, false)?;
+        let status = self.optimize(budget, iterations, false, None)?;
         self.trace("classify_finished", *iterations);
         self.cost0 = costs;
         self.cost.clone_from(&self.cost0);
@@ -1709,12 +1757,97 @@ impl Lp {
         next.weight[..self.m].copy_from_slice(&self.weight);
         next.primal_stale = true;
         next.dual_stale = true;
+        next.next_id = self.next_id;
+        next.stats = self.stats;
         Ok(next)
     }
     /// Solves the LP from the current basis. `Optimal` is declared only with
     /// primal and dual values recomputed from scratch and feasible; with
     /// `fresh_optimum` (cold solves), also on a fresh factorization.
     pub fn solve(&mut self, budget: &mut Budget<'_>, fresh_optimum: bool) -> Result<Status> {
+        self.solve_with_limit(budget, fresh_optimum, None)
+    }
+
+    pub fn solve_verified_cutoff(
+        &mut self,
+        budget: &mut Budget<'_>,
+        model: &Model,
+        bounds: &lp_ip_craft::Bounds,
+        upper: f64,
+        lattice: bool,
+    ) -> Result<(Status, Option<f64>)> {
+        let constant = self.sign
+            * (model.objective_offset()
+                + self
+                    .col_of
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &col)| col == NIL)
+                    .map(|(j, _)| self.fixed[j] * model.objective()[j])
+                    .sum::<f64>());
+        let mut cutoff = Cutoff {
+            model,
+            bounds,
+            upper,
+            constant,
+            interval: budget.settings.dual_cutoff_interval,
+            lattice,
+            verified: None,
+        };
+        let status = self.solve_with_limit(budget, false, Some(&mut cutoff))?;
+        Ok((status, cutoff.verified))
+    }
+
+    fn crosses_cutoff(&mut self, cutoff: &mut Cutoff<'_>) -> Result<bool> {
+        let estimate = cutoff.constant
+            + self.cost_scale
+                * self.cost0[..self.n]
+                    .iter()
+                    .zip(&self.x)
+                    .map(|(c, x)| c * x)
+                    .sum::<f64>();
+        if estimate < cutoff.upper - 1e-7 * (1. + cutoff.upper.abs()) {
+            return Ok(false);
+        }
+        let mut prices: Vec<_> = self.basic.iter().map(|&j| self.cost0[j]).collect();
+        self.lu
+            .as_mut()
+            .expect("factorized basis")
+            .btran(&mut prices);
+        let mut row_duals = vec![0.; cutoff.model.m()];
+        for (k, &i) in self.rows.iter().enumerate() {
+            let price = prices[k];
+            if (price > 0. && self.lower[self.n + k].is_finite())
+                || (price < 0. && self.upper[self.n + k].is_finite())
+            {
+                row_duals[i] = self.sign * self.cost_scale * self.row_scale[k] * price;
+            }
+        }
+        if row_duals.iter().any(|v| !v.is_finite()) {
+            return Ok(false);
+        }
+        let report =
+            lp_ip_craft::safe_dual_bound_with_bounds(cutoff.model, cutoff.bounds, &row_duals)?;
+        cutoff.verified = report
+            .bound
+            .map(|b| crate::oriented(cutoff.model, b))
+            .map(|b| {
+                if cutoff.lattice {
+                    crate::incumbent::lattice_ceil(b)
+                } else {
+                    b
+                }
+            })
+            .filter(|&b| b >= cutoff.upper);
+        Ok(cutoff.verified.is_some())
+    }
+
+    fn solve_with_limit(
+        &mut self,
+        budget: &mut Budget<'_>,
+        fresh_optimum: bool,
+        cutoff: Option<&mut Cutoff<'_>>,
+    ) -> Result<Status> {
         self.ray = None;
         self.basis_id = None;
         if let Some(s) = budget.stop() {
@@ -1732,7 +1865,7 @@ impl Lp {
         }
         let mut iterations = 0u64;
         self.fresh_optimum = fresh_optimum;
-        self.optimize(budget, &mut iterations, true)
+        self.optimize(budget, &mut iterations, true, cutoff)
     }
 
     /// Restartable driver: dual phase 1 when needed, phase 2, and the final
@@ -1743,6 +1876,7 @@ impl Lp {
         budget: &mut Budget<'_>,
         iterations: &mut u64,
         classify: bool,
+        mut cutoff: Option<&mut Cutoff<'_>>,
     ) -> Result<Status> {
         let mut fresh = self.fresh_optimum;
         // Useful pivots may require many cost cleanups/refactorizations. Bound
@@ -1786,7 +1920,7 @@ impl Lp {
                     Some(s) => return Ok(s),
                 }
             }
-            match self.phase_two(budget, iterations)? {
+            match self.phase_two(budget, iterations, cutoff.as_deref_mut())? {
                 Outcome::Optimal => {
                     self.unperturb();
                     if fresh && self.lu().updates() > 0 && self.refactor()? {

@@ -77,3 +77,8 @@ Use `python benchmarks/gtoc12/freeze.py CORPUS --44-proof` to recreate the
 Previous blind cases have the `previous-blind` group and are available for
 development. The attached run profile, source and input hashes, and the
 numbered plans in the benchmark archive describe the proof comparison.
+
+Use `python benchmarks/gtoc12/freeze.py CORPUS --44-suggestions` to
+recreate the 141-case manifest for the suggestions review. The 70001–70030
+block is the fresh evaluation cohort. The archive supplies the reviewed
+options, comparison settings and verification reports.

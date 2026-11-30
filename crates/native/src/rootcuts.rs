@@ -5,6 +5,7 @@ pub(crate) struct Stats {
     pub pivots: u64,
     pub nodes: u64,
     pub gmi: u64,
+    pub small_gap_skips: u64,
     pub mir: u64,
     pub choice_mass: u64,
     pub choice_precedence_rows: u64,
@@ -12,6 +13,7 @@ pub(crate) struct Stats {
     pub route_improvements: u64,
     pub route_work: usize,
     pub mixed_root: root_fix::Stats,
+    pub root_probe: root_fix::ProbeStats,
     pub covers: u64,
     pub lifted: u64,
     pub exact_work: u64,
@@ -107,7 +109,20 @@ pub(crate) fn run(
         },
         |p| p.rounds,
     );
-    let rounds = generic_rounds.max(if choice_mass.is_some() {
+    let delay = if choice_mass.is_some() && generic_rounds > 0 {
+        settings.root_cut_delay.min(settings.choice_mass_rounds)
+    } else {
+        0
+    };
+    let cut_upper = (settings.root_cut_gap > 0.)
+        .then(|| {
+            stats
+                .seed
+                .as_deref()
+                .and_then(|seed| certified_start(original, seed, &budget))
+        })
+        .flatten();
+    let rounds = (generic_rounds + delay).max(if choice_mass.is_some() {
         settings.choice_mass_rounds
     } else {
         0
@@ -165,7 +180,7 @@ pub(crate) fn run(
         stats.stages.push(format!("{{\"round\":{round},\"status\":\"optimal\",\"bound\":{},\"objective\":{objective},\"seconds\":{},\"elapsed_seconds\":{},\"rows\":{},\"pivots\":{}}}",number(bound),t.elapsed().as_secs_f64(),began.elapsed().as_secs_f64(),model.m(),budget.pivots));
         if let Some(old) = previous {
             let improvement = (objective - old).abs();
-            if improvement < 0.001 * (1.0f64 + f64::abs(old)) {
+            if improvement < settings.root_cut_progress * (1.0f64 + f64::abs(old)) {
                 stagnant += 1;
             } else {
                 stagnant = 0;
@@ -249,7 +264,17 @@ pub(crate) fn run(
         } else {
             settings.cut_exact_work
         };
-        let (mut selected, cuts) = if round < generic_rounds {
+        let generic = round >= delay && round - delay < generic_rounds;
+        if generic
+            && cut_upper.zip(bound).is_some_and(|(upper, bound)| {
+                (upper - oriented(model, bound)).max(0.) <= settings.root_cut_gap
+            })
+            && families.iter().any(|&x| x)
+        {
+            families.fill(false);
+            stats.small_gap_skips += 1;
+        }
+        let (mut selected, cuts) = if generic {
             certified_cuts::separate(model, &mut lp, &x, &budget, families, max_terms, work)
         } else {
             (Vec::new(), certified_cuts::Stats::default())
@@ -264,8 +289,10 @@ pub(crate) fn run(
         }
         // A family whose cuts were not selected this round is not separated
         // again; the other family then gets the whole work budget.
-        for (active, family) in families.iter_mut().zip(["gmi", "mir"]) {
-            *active &= selected.iter().any(|c| c.family == family);
+        if generic {
+            for (active, family) in families.iter_mut().zip(["gmi", "mir"]) {
+                *active &= selected.iter().any(|c| c.family == family);
+            }
         }
         stats.exact_work += cuts.work;
         stats.gmi_work += cuts.gmi_work;
@@ -282,6 +309,9 @@ pub(crate) fn run(
             stats.lifted += c.lifted as u64;
         }
         if model.m() == old_rows {
+            if round < delay {
+                continue;
+            }
             stats.stop = "no_selected_cut";
             break;
         }
@@ -358,6 +388,26 @@ pub(crate) fn run(
                     }
                 }
             }
+        }
+        if rows == model.m()
+            && settings.root_probe_limit > 0
+            && budget.stop().is_none()
+            && let Some(seed) = stats.seed.as_ref()
+            && let Some(upper) = certified_start(original, seed, &budget)
+            && let Some(bounds) = root_fix::probe(
+                model,
+                &mut lp,
+                seed,
+                upper,
+                &mut stats.nodes,
+                &mut budget,
+                &mut stats.root_probe,
+            )?
+        {
+            let mut data = model.data().clone();
+            data.variables = bounds;
+            *model = Model::new(data)?;
+            stats.mixed_root.applied += 1;
         }
         if rows == model.m() && rows > cuts_from && choice_mass.is_none() {
             stats.pruned = prune_slack(model, cuts_from, &x)?;

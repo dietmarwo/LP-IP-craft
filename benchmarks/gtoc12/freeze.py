@@ -12,6 +12,7 @@ DEVELOPMENT = (12, 37, 83, 101, 151, 211)
 QUALIFICATION = tuple(range(2001, 2011))
 BLIND = tuple(range(50001, 50031))
 PROOF_BLIND = tuple(range(60001, 60031))
+REVIEW_BLIND = tuple(range(70001, 70031))
 HOLDOUT = (1009, 1013, 1019, 1021, 1031, 1033, 1039, 1049, 1051, 1061)
 
 
@@ -34,15 +35,17 @@ def hashes(matrix, start):
     return data.hexdigest(), None if start is None else sha(np.asarray(start,dtype='<f8').tobytes())
 
 
-def freeze(path, followup=False, proof=False):
+def freeze(path, followup=False, proof=False, review=False):
     path.mkdir(parents=True,exist_ok=True)
     records = {}
     for size in PRESETS:
         seeds = DEVELOPMENT+HOLDOUT if size in ('large','cluster44') else DEVELOPMENT[:3]
-        if size == 'cluster44' and (followup or proof):
+        if size == 'cluster44' and (followup or proof or review):
             seeds += QUALIFICATION + BLIND
-            if proof:
+            if proof or review:
                 seeds += PROOF_BLIND
+            if review:
+                seeds += REVIEW_BLIND
         for seed in seeds:
             case = generate(size,seed)
             name = case['name']
@@ -51,8 +54,9 @@ def freeze(path, followup=False, proof=False):
             m = build(case,'pruned')
             matrix_hash,start_hash = hashes(m,minimum_fuel_start(case,m))
             group = (
-                'blind' if seed in PROOF_BLIND else
-                ('previous-blind' if proof else 'blind') if seed in BLIND else
+                'blind' if seed in REVIEW_BLIND else
+                ('prior-blind' if review else 'blind') if seed in PROOF_BLIND else
+                ('previous-blind' if proof or review else 'blind') if seed in BLIND else
                 'qualification' if seed in QUALIFICATION else
                 'holdout' if seed in HOLDOUT else 'development'
             )
@@ -61,4 +65,5 @@ def freeze(path, followup=False, proof=False):
 
 
 if __name__ == '__main__':
-    freeze(Path(sys.argv[1]), followup="--44-followup" in sys.argv[2:], proof="--44-proof" in sys.argv[2:])
+    freeze(Path(sys.argv[1]), followup="--44-followup" in sys.argv[2:],
+           proof="--44-proof" in sys.argv[2:], review="--44-suggestions" in sys.argv[2:])

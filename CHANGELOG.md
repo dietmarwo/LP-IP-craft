@@ -15,6 +15,14 @@ such as (#5) are pull requests.
 
 ### Added
 
+- Opt-in pivot-metered strong branching, reusable probe proofs, mixed
+  reduced-cost fixing at arbitrary depths, and verified dual-simplex cutoffs.
+  The solver repairs rejected integral leaves and preserves the remaining
+  domain when repair cannot establish a finish.
+- Opt-in incumbent-opposite root LP probing, persistent mining separation,
+  and short, verified cutoff clauses. Root cut progress and dive limits can
+  be configured from Rust and Python.
+
 - Opt-in exactly-one chain support, clock precedence and shallow verified
   mining cuts tighten mixed-model proof domains. The serial tree can recheck
   its root dual after a certified incumbent improvement and certify likely

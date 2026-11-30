@@ -40,6 +40,7 @@ pub mod parallel_bench;
 mod presolve;
 mod primal;
 pub mod profile;
+mod proof_conflicts;
 mod propagate;
 mod rational;
 #[cfg(feature = "basis-replay")]
@@ -148,6 +149,40 @@ pub struct NativeOptions {
     /// Maximum opposite-branch certificates at a shallow mixed MIP node.
     /// Zero preserves the baseline reduced-cost fixing policy.
     pub mixed_fix_trials: usize,
+    /// Maximum stored binary clauses proved from dual cutoffs.
+    pub proof_conflict_limit: usize,
+    /// Search-node interval between global mining separation attempts.
+    pub choice_tree_cut_interval: u64,
+    /// Total global mining cuts separated below the shallow tree.
+    pub choice_tree_cut_limit: usize,
+    /// Rank strong-branch candidates using their pseudocosts.
+    pub branch_probe_score: bool,
+    /// Keep verified child bounds and infeasibility proofs from strong branching.
+    pub branch_probe_proofs: bool,
+    /// Maximum incumbent-opposite LP probes after root separation.
+    pub root_probe_limit: usize,
+    /// Return to the best-bound queue after this many consecutive dive nodes.
+    pub dive_node_limit: usize,
+    /// Prefer the child with the smaller estimated directional gain.
+    pub estimated_diving: bool,
+    /// Repair rejected rounded leaves or preserve their remaining search domains.
+    pub repair_integral_leaves: bool,
+    /// Check a likely verified cutoff after this many warm simplex pivots. Zero disables it.
+    pub dual_cutoff_interval: u64,
+    /// Number of mining rounds before the first generic separation round.
+    pub root_cut_delay: usize,
+    /// Skip generic root cuts when the certified absolute gap is at most this value.
+    pub root_cut_gap: f64,
+    /// Relative improvement that resets the root separation stagnation counter.
+    pub root_cut_progress: f64,
+    /// Record a direction observation when a warm LP produces a safe cutoff.
+    pub cutoff_pseudocosts: bool,
+    /// Add one probe pivot per this many other pivots. Replaces the maximum probe count when positive.
+    pub branch_probe_pivot_share: u64,
+    /// Charge spent probe pivots rather than their reservation.
+    pub branch_probe_actual_work: bool,
+    /// Last depth for mixed reduced-cost fixing. Zero admits every depth.
+    pub mixed_fix_depth: usize,
     /// Root reoptimization rounds after incumbent-preserving mixed fixings.
     pub mixed_root_rounds: usize,
     /// Revisit the root dual when the content of the certified incumbent improves.
@@ -356,6 +391,23 @@ impl Default for NativeOptions {
             reliability_max_probes: 64,
             reduced_cost_fixing: true,
             mixed_fix_trials: 0,
+            proof_conflict_limit: 0,
+            choice_tree_cut_interval: 64,
+            choice_tree_cut_limit: 0,
+            branch_probe_score: false,
+            branch_probe_proofs: false,
+            root_probe_limit: 0,
+            dive_node_limit: 0,
+            estimated_diving: false,
+            repair_integral_leaves: true,
+            dual_cutoff_interval: 0,
+            root_cut_delay: 0,
+            root_cut_gap: 0.,
+            root_cut_progress: 0.001,
+            cutoff_pseudocosts: false,
+            branch_probe_pivot_share: 0,
+            branch_probe_actual_work: false,
+            mixed_fix_depth: 8,
             mixed_root_rounds: 0,
             root_refit_sweeps: 0,
             root_refit_fraction: 0.05,
@@ -474,6 +526,28 @@ impl NativeOptions {
             (
                 self.root_refit_sweeps <= 32 && (0. ..=1.).contains(&self.root_refit_fraction),
                 "root_refit_sweeps must be at most 32 and root_refit_fraction must be in [0, 1]",
+            ),
+            (
+                self.choice_tree_cut_limit <= 256
+                    && (8..=4096).contains(&self.choice_tree_cut_interval)
+                    && self.proof_conflict_limit <= 256,
+                "tree cut and conflict limits must be at most 256 and tree cut interval in 8..=4096",
+            ),
+            (
+                self.root_probe_limit <= 4096 && self.dual_cutoff_interval <= 256,
+                "root_probe_limit must be at most 4096 and dual_cutoff_interval at most 256",
+            ),
+            (
+                self.branch_probe_pivot_share <= 1024
+                    && (self.branch_probe_pivot_share == 0 || self.branch_probe_actual_work),
+                "branch_probe_pivot_share must be at most 1024 and requires branch_probe_actual_work",
+            ),
+            (
+                (0. ..=1.).contains(&self.root_cut_progress)
+                    && self.root_cut_gap.is_finite()
+                    && self.root_cut_gap >= 0.
+                    && self.root_cut_delay <= 16,
+                "invalid root cut progress, gap, or starting round",
             ),
             (
                 self.mixed_fix_trials <= 128 && self.mixed_root_rounds <= 6,
@@ -1366,6 +1440,7 @@ struct NodeBox {
     bounds: Bounds,
     changed: Vec<usize>,
     path: Vec<(usize, f64, f64)>,
+    previous: Vec<usize>,
 }
 impl NodeBox {
     /// Moves to `branch`, updating the LP bounds of every touched variable.
@@ -1380,13 +1455,14 @@ impl NodeBox {
             self.path.push((b.j, b.lower, b.upper));
             at = b.parent.as_deref();
         }
-        let previous = std::mem::take(&mut self.changed);
+        std::mem::swap(&mut self.previous, &mut self.changed);
+        self.changed.clear();
         for &(j, l, u) in self.path.iter().rev() {
             self.bounds.lower[j] = self.bounds.lower[j].max(l);
             self.bounds.upper[j] = self.bounds.upper[j].min(u);
             self.changed.push(j);
         }
-        for &j in previous.iter().chain(&self.changed) {
+        for &j in self.previous.iter().chain(&self.changed) {
             // Update every consistent touched column, even when this path
             // conflicts with the global improving domain.
             if self.bounds.lower[j] <= self.bounds.upper[j] {
@@ -1432,6 +1508,14 @@ struct Counters {
     choice_local_cuts: u64,
     choice_local_prunes: u64,
     safe_node_prunes: u64,
+    dual_cutoff_prunes: u64,
+    probe_proof_prunes: u64,
+    probe_proof_fixings: u64,
+    choice_tree_cuts: usize,
+    leaf_repair_attempts: u64,
+    leaf_repaired: u64,
+    leaf_resplits: u64,
+    leaf_open: u64,
     branch_events: Vec<String>,
 }
 
@@ -1595,12 +1679,17 @@ impl NativeSolver {
             && ((supported_choice_arithmetic && settings.choice_pair_depth > 0)
                 || settings.choice_local_depth > 0))
             .then(|| choice_mass::Separator::new(model, &budget));
+        let mut tree_model = None::<Model>;
+        let mut tree_separator = (model.is_mip() && settings.choice_tree_cut_limit > 0)
+            .then(|| choice_mass::Separator::new(model, &budget));
+        let mut conflicts = proof_conflicts::Pool::default();
         let mut root = std::borrow::Cow::Borrowed(model.variables());
         let mut root_refit = None::<RootRefit>;
         let mut node_box = NodeBox {
             bounds: root.as_ref().clone(),
             changed: Vec::new(),
             path: Vec::new(),
+            previous: Vec::new(),
         };
         let mut open = std::collections::BinaryHeap::new();
         let (mut serial, mut snapshot_bytes) = (0u64, 0usize);
@@ -1611,6 +1700,9 @@ impl NativeSolver {
             basis: None,
             origin: None,
         });
+        let probe_structure = settings
+            .scalable_branching
+            .then(|| branching_structure(model));
         let mut pseudocosts = Pseudocosts::new(model.n());
         pseudocosts.min_step = settings.pseudocost_min_step;
         let mut certifier = Certifier {
@@ -1625,13 +1717,16 @@ impl NativeSolver {
             witness_outcome: witness::Outcome::NotAttempted,
             witness_assignment: None,
         };
-        let keep = presolve::kept_rows(model, &root, settings);
+        let mut keep = presolve::kept_rows(model, &root, settings);
         let mut closed_bound = f64::INFINITY;
         let mut all_bounds = true;
+        let mut unresolved_leaf = f64::INFINITY;
+        let mut consecutive_dive = 0usize;
         let mut status = Status::Optimal;
         let mut lp: Option<Lp> = None;
         let (mut removed_rows, mut removed_columns) = (0usize, 0usize);
         loop {
+            let model = tree_model.as_ref().unwrap_or(model);
             if let Some(trace) = &mut pool.trace {
                 trace.checkpoint(
                     result.nodes,
@@ -1647,11 +1742,15 @@ impl NativeSolver {
                 );
             }
             let mut node = match dive.take() {
-                Some(node) => node,
+                Some(node) => {
+                    consecutive_dive += 1;
+                    node
+                }
                 None => match open.pop() {
                     Some(Open { node, .. }) => {
-                        if node.basis.is_some() {
-                            snapshot_bytes -= lp.as_ref().map_or(0, Lp::snapshot_bytes);
+                        consecutive_dive = 0;
+                        if let Some(basis) = &node.basis {
+                            snapshot_bytes -= basis.bytes();
                         }
                         node
                     }
@@ -1811,6 +1910,17 @@ impl NativeSolver {
             {
                 feasible = domain.apply(&mut node_box.bounds, &mut node_box.changed, &budget);
             }
+            if feasible && settings.proof_conflict_limit > 0 {
+                let prior = node_box.changed.len();
+                feasible = conflicts.apply(
+                    &mut node_box.bounds,
+                    &mut node_box.changed,
+                    &mut closed_bound,
+                );
+                if feasible && node_box.changed.len() != prior {
+                    feasible = domain.apply(&mut node_box.bounds, &mut node_box.changed, &budget);
+                }
+            }
             if !feasible {
                 counters.propagated_infeasible += 1;
                 if node.depth == 0 {
@@ -1847,10 +1957,17 @@ impl NativeSolver {
                 counters.cold_solves += 1;
             }
             let node_bounds = &node_box.bounds;
-            let mut s = lp.solve(&mut budget, !warm)?;
+            let (mut s, mut cutoff) = if warm
+                && settings.dual_cutoff_interval > 0
+                && pool.upper.is_finite()
+            {
+                lp.solve_verified_cutoff(&mut budget, model, node_bounds, pool.upper, tree_lattice)?
+            } else {
+                (lp.solve(&mut budget, !warm)?, None)
+            };
+            let simplex_cutoff = cutoff.is_some();
             let mut checked_solution = None;
             let mut checked_bound = None;
-            let mut cutoff = None;
             if warm && budget.stop().is_none() {
                 let retry = match s {
                     Status::Optimal => {
@@ -1943,6 +2060,39 @@ impl NativeSolver {
                     }
                 }
             }
+            let checks = Instant::now();
+            if let Some(bound) = cutoff {
+                if settings.proof_conflict_limit > 0 && result.nodes % 16 == 0 {
+                    conflicts.learn(
+                        model,
+                        &root,
+                        node_bounds,
+                        &lp.duals(model),
+                        pool.upper,
+                        &budget,
+                    )?;
+                }
+                if settings.cutoff_pseudocosts
+                    && let Some(origin) = node.origin
+                {
+                    pseudocosts.record(
+                        origin,
+                        bound.min(pool.upper) - oriented(model, model.objective_offset()),
+                    );
+                }
+                if let Some(trace) = &mut pool.trace {
+                    trace.bound_prune(false, result.nodes, budget.pivots);
+                }
+                closed_bound = closed_bound.min(bound);
+                counters.pruned_nodes += 1;
+                if simplex_cutoff {
+                    counters.dual_cutoff_prunes += 1;
+                } else {
+                    counters.safe_node_prunes += 1;
+                }
+                result.backend.check_seconds += checks.elapsed().as_secs_f64();
+                continue;
+            }
             if s == Status::Infeasible {
                 if model.is_mip() && result.nodes == 1 {
                     status = if result.candidate.is_some() {
@@ -1993,17 +2143,6 @@ impl NativeSolver {
                     },
                 });
                 break;
-            }
-            let checks = Instant::now();
-            if let Some(bound) = cutoff {
-                if let Some(trace) = &mut pool.trace {
-                    trace.bound_prune(false, result.nodes, budget.pivots);
-                }
-                closed_bound = closed_bound.min(bound);
-                counters.pruned_nodes += 1;
-                counters.safe_node_prunes += 1;
-                result.backend.check_seconds += checks.elapsed().as_secs_f64();
-                continue;
             }
             let checked = checked_solution.is_some();
             let (x, duals) = checked_solution.unwrap_or_else(|| (lp.point(), lp.duals(model)));
@@ -2189,6 +2328,9 @@ impl NativeSolver {
                 break;
             }
             if bound.is_some_and(|b| b >= pool.upper) {
+                if settings.proof_conflict_limit > 0 && result.nodes % 16 == 0 {
+                    conflicts.learn(model, &root, node_bounds, &duals, pool.upper, &budget)?;
+                }
                 if let Some(trace) = &mut pool.trace {
                     trace.bound_prune(false, result.nodes, budget.pivots);
                 }
@@ -2197,11 +2339,41 @@ impl NativeSolver {
                 result.backend.check_seconds += checks.elapsed().as_secs_f64();
                 continue;
             }
+            if branch.is_some()
+                && node.depth >= 4
+                && counters.choice_tree_cuts < settings.choice_tree_cut_limit
+                && result.nodes % settings.choice_tree_cut_interval == 0
+                && budget.stop().is_none()
+                && let Some(separator) = &mut tree_separator
+            {
+                let mut cuts = separator.separate(&x, &budget);
+                cuts.truncate((settings.choice_tree_cut_limit - counters.choice_tree_cuts).min(8));
+                if !cuts.is_empty() {
+                    let mut extended = model.clone();
+                    certified_cuts::append(&mut extended, &cuts)?;
+                    if let Ok(mut added) = lp.extend_rows(&extended, model.m()) {
+                        added.set_bounds(&node_bounds.lower, &node_bounds.upper)?;
+                        *lp = added;
+                        keep.resize(extended.m(), true);
+                        if let Some(refit) = &mut root_refit {
+                            refit.duals.row_duals.resize(extended.m(), 0.);
+                        }
+                        counters.choice_tree_cuts += cuts.len();
+                        certifier.lp = None;
+                        node.basis = None;
+                        node.bound = bound;
+                        dive = Some(node);
+                        tree_model = Some(extended);
+                        continue;
+                    }
+                }
+            }
             let mut probe_seconds = 0.;
+            let mut probe_bounds = Vec::new();
             let branch = if branch.is_some()
                 && (((settings.reliability_branching || settings.scalable_branching)
                     && node.depth <= 8
-                    && counters.strong_probes < settings.reliability_max_probes)
+                    && probe_count_available(settings, &counters))
                     || (node.depth == 0 && settings.strong_branching))
                 && settings.node_reoptimization
                 && (if settings.scalable_branching {
@@ -2223,10 +2395,23 @@ impl NativeSolver {
                     &mut budget,
                     &mut result.nodes,
                     &mut counters,
+                    probe_structure.as_deref(),
+                    &mut probe_bounds,
                 )?;
                 probe_seconds = probe_started.elapsed().as_secs_f64();
                 result.backend.solve_seconds += probe_seconds;
-                chosen.or(branch)
+                probe_bounds
+                    .iter()
+                    .max_by_key(|(_, sides)| {
+                        sides
+                            .iter()
+                            .filter(|b| b.is_some_and(|v| v >= pool.upper))
+                            .count()
+                    })
+                    .filter(|(_, sides)| sides.iter().any(|b| b.is_some_and(|v| v >= pool.upper)))
+                    .map(|(j, _)| *j)
+                    .or(chosen)
+                    .or(branch)
             } else {
                 branch
             };
@@ -2276,7 +2461,15 @@ impl NativeSolver {
                 } else {
                     settings.mixed_fix_trials.min(128)
                 };
-                let fixes = if settings.reduced_cost_fixing && limit > 0 && node.depth <= 8 {
+                let fix_depth = if tree_lattice {
+                    8
+                } else {
+                    settings.mixed_fix_depth
+                };
+                let fixes = if settings.reduced_cost_fixing
+                    && limit > 0
+                    && (fix_depth == 0 || node.depth <= fix_depth)
+                {
                     let (fixes, tests) = reduced_cost_fixes(
                         model,
                         node_bounds,
@@ -2306,9 +2499,44 @@ impl NativeSolver {
                         }));
                     }
                 }
+                for &(k, sides) in probe_bounds.iter().filter(|(k, _)| *k != j) {
+                    let [down, up] = sides;
+                    if let Some(b) = down.filter(|&b| b >= pool.upper) {
+                        closed_bound = closed_bound.min(b);
+                        counters.probe_proof_fixings += 1;
+                        child_parent = Some(Arc::new(Branch {
+                            parent: child_parent,
+                            j: k,
+                            lower: x[k].ceil(),
+                            upper: node_bounds.upper[k],
+                        }));
+                    } else if let Some(b) = up.filter(|&b| b >= pool.upper) {
+                        closed_bound = closed_bound.min(b);
+                        counters.probe_proof_fixings += 1;
+                        child_parent = Some(Arc::new(Branch {
+                            parent: child_parent,
+                            j: k,
+                            lower: node_bounds.lower[k],
+                            upper: x[k].floor(),
+                        }));
+                    }
+                }
+                let sides = probe_bounds
+                    .iter()
+                    .find(|(k, _)| *k == j)
+                    .map_or([None; 2], |(_, v)| *v);
                 let (l, u) = (node_bounds.lower[j], node_bounds.upper[j]);
                 let (floor, ceil) = (x[j].floor(), x[j].ceil());
-                let child = |lower: f64, upper: f64, up: bool| {
+                let mut child = |lower: f64, upper: f64, up: bool| {
+                    let child_bound = match (bound, sides[usize::from(up)]) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a, b) => a.or(b),
+                    };
+                    if let Some(b) = child_bound.filter(|&b| b >= pool.upper) {
+                        closed_bound = closed_bound.min(b);
+                        counters.probe_proof_prunes += 1;
+                        return None;
+                    }
                     (lower <= upper).then(|| Node {
                         branch: Some(Arc::new(Branch {
                             parent: child_parent.clone(),
@@ -2317,7 +2545,7 @@ impl NativeSolver {
                             upper,
                         })),
                         depth: node.depth + 1,
-                        bound,
+                        bound: child_bound,
                         basis: None,
                         origin: Some(Origin {
                             j,
@@ -2328,7 +2556,13 @@ impl NativeSolver {
                     })
                 };
                 let (down, up) = (child(l, u.min(floor), false), child(l.max(ceil), u, true));
-                let prefer_up = x[j] - floor >= 0.5;
+                let prefer_up = if settings.estimated_diving {
+                    let up_gain = pseudocosts.estimate(j, true) * (ceil - x[j]);
+                    let down_gain = pseudocosts.estimate(j, false) * (x[j] - floor);
+                    up_gain < down_gain || (up_gain == down_gain && x[j] - floor >= 0.5)
+                } else {
+                    x[j] - floor >= 0.5
+                };
                 // Dive into the child nearer to the LP value, which starts
                 // from the unchanged factorized basis; the other waits.
                 let (next, other) = if prefer_up { (up, down) } else { (down, up) };
@@ -2342,12 +2576,24 @@ impl NativeSolver {
                     }
                     serial += 1;
                     open.push(Open {
-                        key: bound.unwrap_or(f64::NEG_INFINITY),
+                        key: other.bound.unwrap_or(f64::NEG_INFINITY),
                         serial,
                         node: other,
                     });
                 }
-                dive = next;
+                if settings.dive_node_limit > 0
+                    && consecutive_dive >= settings.dive_node_limit
+                    && let Some(next) = next
+                {
+                    serial += 1;
+                    open.push(Open {
+                        key: next.bound.unwrap_or(f64::NEG_INFINITY),
+                        serial,
+                        node: next,
+                    });
+                } else {
+                    dive = next;
+                }
             } else {
                 pool.pivots = budget.pivots;
                 if let Some(trace) = &mut pool.trace {
@@ -2367,9 +2613,92 @@ impl NativeSolver {
                     &mut pool,
                     "integral_leaf",
                 )? {
-                    status = Status::NumericalFailure;
-                    all_bounds = false;
-                    break;
+                    if !settings.repair_integral_leaves {
+                        status = Status::NumericalFailure;
+                        all_bounds = false;
+                        break;
+                    }
+                    let mut assignment = lp.point();
+                    for (j, value) in assignment.iter_mut().enumerate() {
+                        if model.kinds()[j].is_integral() {
+                            *value = value.round();
+                        }
+                    }
+                    counters.leaf_repair_attempts += 1;
+                    let repaired = if budget.stop().is_none() {
+                        repair_leaf(
+                            model,
+                            pool.original_model,
+                            node_bounds,
+                            &assignment,
+                            &keep,
+                            options,
+                            &mut budget,
+                        )?
+                    } else {
+                        None
+                    };
+                    if let Some(point) = repaired
+                        && bound.is_some_and(|b| {
+                            let objective = oriented(
+                                model,
+                                model.objective_offset()
+                                    + model
+                                        .objective()
+                                        .iter()
+                                        .zip(&point)
+                                        .map(|(c, v)| c * v)
+                                        .sum::<f64>(),
+                            );
+                            objective - b <= settings.dual_tolerance * (1. + objective.abs())
+                        })
+                        && consider(
+                            model,
+                            point,
+                            options,
+                            &mut result,
+                            &mut pool,
+                            "repaired_leaf",
+                        )?
+                    {
+                        counters.leaf_repaired += 1;
+                    } else if let Some((j, split)) =
+                        integral_resplit(model, node_bounds, &assignment)
+                    {
+                        let child = |lower: f64, upper: f64| Node {
+                            bound,
+                            branch: Some(Arc::new(Branch {
+                                parent: node.branch.clone(),
+                                j,
+                                lower,
+                                upper,
+                            })),
+                            depth: node.depth + 1,
+                            basis: None,
+                            origin: None,
+                        };
+                        let down = child(node_bounds.lower[j], split);
+                        let up = child(split + 1., node_bounds.upper[j]);
+                        serial += 1;
+                        open.push(Open {
+                            key: bound.unwrap_or(f64::NEG_INFINITY),
+                            serial,
+                            node: down,
+                        });
+                        dive = Some(up);
+                        counters.leaf_resplits += 1;
+                        continue;
+                    } else {
+                        let residual = bound.unwrap_or(f64::NEG_INFINITY);
+                        unresolved_leaf = unresolved_leaf.min(residual);
+                        if let Some(b) = bound {
+                            closed_bound = closed_bound.min(b);
+                        } else {
+                            all_bounds = false;
+                        }
+                        counters.leaf_open += 1;
+                        continue;
+                    }
                 }
                 pool.rounding_trials_left = 0;
                 certify(
@@ -2392,6 +2721,9 @@ impl NativeSolver {
                 (checks.elapsed().as_secs_f64() - probe_seconds).max(0.);
         }
         if model.is_mip() {
+            if status == Status::Optimal && unresolved_leaf < pool.upper {
+                status = Status::NumericalFailure;
+            }
             for o in open.iter().map(|o| &o.node).chain(dive.as_ref()) {
                 if let Some(b) = o.bound {
                     closed_bound = closed_bound.min(b);
@@ -2429,6 +2761,7 @@ impl NativeSolver {
                 }
             }
         }
+        let model = tree_model.as_ref().unwrap_or(model);
         let stats = lp.as_ref().map(|lp| lp.stats).unwrap_or_default();
         result.backend.effective_options.extend(
             [
@@ -2493,6 +2826,17 @@ impl NativeSolver {
                 ("choice_local_cuts", counters.choice_local_cuts),
                 ("choice_local_prunes", counters.choice_local_prunes),
                 ("safe_node_prunes", counters.safe_node_prunes),
+                ("dual_cutoff_prunes", counters.dual_cutoff_prunes),
+                ("probe_proof_prunes", counters.probe_proof_prunes),
+                ("probe_proof_fixings", counters.probe_proof_fixings),
+                ("choice_tree_cuts", counters.choice_tree_cuts as u64),
+                ("conflict_learned", conflicts.learned),
+                ("conflict_prunes", conflicts.prunes),
+                ("conflict_implications", conflicts.implications),
+                ("leaf_repair_attempts", counters.leaf_repair_attempts),
+                ("leaf_repaired", counters.leaf_repaired),
+                ("leaf_resplits", counters.leaf_resplits),
+                ("leaf_open", counters.leaf_open),
                 ("certification_solves", certifier.lp_attempts),
                 ("rational_witness_attempts", certifier.witness_attempts),
                 ("rational_witness_successes", certifier.witness_successes),
@@ -2542,6 +2886,89 @@ impl NativeSolver {
             .is_some_and(|t| result.backend.total_seconds > t);
         Ok(result)
     }
+}
+
+fn repair_leaf(
+    model: &Model,
+    original: &Model,
+    bounds: &Bounds,
+    assignment: &[f64],
+    kept_rows: &[bool],
+    options: &Options,
+    budget: &mut Budget<'_>,
+) -> Result<Option<Vec<f64>>> {
+    let valid = |x: &[f64]| -> Result<bool> {
+        let tolerance = options.tolerances.feasibility;
+        Ok(x.iter()
+            .enumerate()
+            .all(|(j, &v)| bounds.lower[j] - tolerance <= v && v <= bounds.upper[j] + tolerance)
+            && check::evaluate(model, x, &options.tolerances)?.feasible_candidate
+            && check::evaluate(original, x, &options.tolerances)?.feasible_candidate)
+    };
+    if budget.settings.rational_certification
+        && let (Some(witness), _, _) =
+            witness::upper(model, assignment, budget, witness::ATTEMPT_WORK)
+        && valid(&witness.point)?
+    {
+        return Ok(Some(witness.point));
+    }
+    if budget.stop().is_some() {
+        return Ok(None);
+    }
+    let mut fixed = bounds.clone();
+    for (j, &value) in assignment
+        .iter()
+        .enumerate()
+        .filter(|(j, _)| model.kinds()[*j].is_integral())
+    {
+        if value < fixed.lower[j] || value > fixed.upper[j] {
+            return Ok(None);
+        }
+        fixed.lower[j] = value;
+        fixed.upper[j] = value;
+    }
+    let settings = NativeOptions {
+        iteration_limit: Some(
+            budget
+                .settings
+                .iteration_limit
+                .unwrap_or(u64::MAX)
+                .min(budget.pivots.saturating_add(384)),
+        ),
+        ..budget.settings.clone()
+    };
+    let mut attempt = Budget {
+        settings: &settings,
+        ..*budget
+    };
+    let columns = presolve::kept_columns(model, model.variables(), &settings);
+    let mut lp = Lp::new(
+        model,
+        kept_rows,
+        &columns,
+        controls(model, options, &settings),
+    )?;
+    lp.set_bounds(&fixed.lower, &fixed.upper)?;
+    let solved = lp.solve(&mut attempt, true)?;
+    budget.pivots = attempt.pivots;
+    if solved == Status::Optimal {
+        let point = lp.point();
+        if valid(&point)? {
+            return Ok(Some(point));
+        }
+    }
+    Ok(None)
+}
+
+fn integral_resplit(model: &Model, bounds: &Bounds, point: &[f64]) -> Option<(usize, f64)> {
+    point.iter().enumerate().find_map(|(j, &v)| {
+        if !model.kinds()[j].is_integral() || bounds.lower[j] == bounds.upper[j] {
+            None
+        } else {
+            let split = if v < bounds.upper[j] { v } else { v - 1. };
+            (bounds.lower[j] <= split && split + 1. <= bounds.upper[j]).then_some((j, split))
+        }
+    })
 }
 
 fn node_dual_bound(
@@ -2671,6 +3098,38 @@ fn eligible_strong_branching(model: &Model) -> bool {
             == 2
 }
 
+fn branching_structure(model: &Model) -> Vec<f64> {
+    let mut structure = vec![0.; model.n()];
+    let a = model.matrix();
+    for range in a.pattern.indptr.windows(2) {
+        let degree = (range[1] - range[0]).max(1) as f64;
+        for &j in &a.pattern.indices[range[0]..range[1]] {
+            structure[j] += 1. / degree;
+        }
+    }
+    structure
+}
+
+fn probe_count_available(settings: &NativeOptions, counters: &Counters) -> bool {
+    (settings.scalable_branching && settings.branch_probe_pivot_share > 0)
+        || counters.strong_probes < settings.reliability_max_probes
+}
+
+fn probe_work_available(model: &Model, budget: &Budget<'_>, counters: &Counters) -> (u64, u64) {
+    let unit = (model.nnz() + model.n() + model.m()).max(1) as u64;
+    let settings = budget.settings;
+    let extra = budget
+        .pivots
+        .saturating_sub(counters.strong_pivots)
+        .checked_div(settings.branch_probe_pivot_share)
+        .unwrap_or(0);
+    let left = settings
+        .branch_probe_work
+        .saturating_add(extra.saturating_mul(unit))
+        .saturating_sub(counters.strong_work);
+    (settings.branch_probe_pivots.min(left / unit), unit)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn strong_branch(
     model: &Model,
@@ -2683,6 +3142,8 @@ fn strong_branch(
     budget: &mut Budget<'_>,
     nodes: &mut u64,
     counters: &mut Counters,
+    structure: Option<&[f64]>,
+    proofs: &mut Vec<(usize, [Option<f64>; 2])>,
 ) -> Result<Option<usize>> {
     let reliable = budget.settings.reliability_branching || budget.settings.scalable_branching;
     let eligible = |j: usize| {
@@ -2694,16 +3155,22 @@ fn strong_branch(
                     .any(|&n| n < budget.settings.reliability_threshold))
     };
     let mut candidates = Vec::new();
-    if budget.settings.scalable_branching {
-        let mut structure = vec![0.; model.n()];
-        let a = model.matrix();
-        for range in a.pattern.indptr.windows(2) {
-            let degree = (range[1] - range[0]).max(1) as f64;
-            for &j in &a.pattern.indices[range[0]..range[1]] {
-                structure[j] += 1. / degree;
+    if let Some(structure) = structure {
+        let score = |j: usize| {
+            let fraction = (x[j] - x[j].round()).abs();
+            if budget.settings.branch_probe_score && pseudocosts.known() {
+                let down = x[j] - x[j].floor();
+                let a = pseudocosts.estimate(j, false) * down;
+                let b = pseudocosts.estimate(j, true) * (1. - down);
+                if budget.settings.branching_score == "product" {
+                    (a * b).sqrt()
+                } else {
+                    0.8 * a.min(b) + 0.2 * a.max(b)
+                }
+            } else {
+                fraction * (1. + structure[j])
             }
-        }
-        let score = |j: usize| (x[j] - x[j].round()).abs() * (1. + structure[j]);
+        };
         for j in (0..model.n()).filter(|&j| eligible(j)) {
             let at = candidates
                 .iter()
@@ -2732,12 +3199,14 @@ fn strong_branch(
     let basis = lp.snapshot();
     let mut best = None;
     let mut best_score = -1.;
+    let mut box_for_proof = budget.settings.branch_probe_proofs.then(|| bounds.clone());
     for j in candidates {
+        let mut sides = [None; 2];
         let mut gains = [0.; 2];
         let mut complete = true;
         for (d, gain) in gains.iter_mut().enumerate() {
             if budget.stop().is_some()
-                || (reliable && counters.strong_probes >= budget.settings.reliability_max_probes)
+                || (reliable && !probe_count_available(budget.settings, counters))
                 || budget.settings.node_limit.is_some_and(|cap| *nodes >= cap)
             {
                 complete = false;
@@ -2753,22 +3222,19 @@ fn strong_branch(
                 complete = false;
                 break;
             }
-            let probe_cap = if budget.settings.scalable_branching {
-                let unit = (model.nnz() + model.n() + model.m()).max(1) as u64;
-                let left = budget
-                    .settings
-                    .branch_probe_work
-                    .saturating_sub(counters.strong_work);
-                let cap = budget.settings.branch_probe_pivots.min(left / unit);
+            let (probe_cap, unit) = if budget.settings.scalable_branching {
+                let (cap, unit) = probe_work_available(model, budget, counters);
                 if cap == 0 {
                     counters.strong_work_exits += 1;
                     complete = false;
                     break;
                 }
-                counters.strong_work += cap * unit;
-                cap
+                if !budget.settings.branch_probe_actual_work {
+                    counters.strong_work += cap * unit;
+                }
+                (cap, unit)
             } else {
-                32
+                (32, 0)
             };
             lp.set_bound(j, lo, hi)?;
             let mut settings = budget.settings.clone();
@@ -2785,10 +3251,29 @@ fn strong_branch(
                 pivots: budget.pivots,
             };
             let status = lp.solve(&mut probe, false);
-            counters.strong_pivots += probe.pivots - budget.pivots;
+            let spent = probe.pivots - budget.pivots;
+            counters.strong_pivots += spent;
+            if budget.settings.branch_probe_actual_work {
+                // A probe still constructs and checks a basis when it pivots zero times.
+                counters.strong_work = counters.strong_work.saturating_add(spent.max(1) * unit);
+            }
             budget.pivots = probe.pivots;
             *nodes += 1;
             counters.strong_probes += 1;
+            if let Some(probe_box) = &mut box_for_proof {
+                sides[d] = match status.as_ref() {
+                    Ok(Status::Optimal) => {
+                        probe_box.lower[j] = lo;
+                        probe_box.upper[j] = hi;
+                        let value = node_dual_bound(model, probe_box, &lp.duals(model), false)?;
+                        probe_box.lower[j] = bounds.lower[j];
+                        probe_box.upper[j] = bounds.upper[j];
+                        value
+                    }
+                    Ok(Status::Infeasible) if lp.infeasibility_verified() => Some(f64::INFINITY),
+                    _ => None,
+                };
+            }
             if status.as_ref().is_ok_and(|s| *s == Status::Optimal) {
                 let point = lp.point();
                 let value = oriented(
@@ -2817,12 +3302,15 @@ fn strong_branch(
             } else {
                 complete = false;
             }
-            // Restore bounds and basis even on a failed/limited probe. Its
-            // status is a branching hint only, never a pruning certificate.
+            // Restore bounds and basis even after a failed or limited probe.
+            // Only independent bounds and verified rays enter the proof array.
             lp.set_bound(j, bounds.lower[j], bounds.upper[j])?;
             lp.restore(&basis);
             // Numerical probe failures do not fail the main search.
             let _ = status;
+        }
+        if sides.iter().any(Option::is_some) {
+            proofs.push((j, sides));
         }
         if complete {
             let score = gains[0].max(1e-6) * gains[1].max(1e-6);
@@ -3058,6 +3546,35 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
         ),
         ("reduced_cost_fixing", s.reduced_cost_fixing.to_string()),
         ("mixed_fix_trials", s.mixed_fix_trials.to_string()),
+        ("proof_conflict_limit", s.proof_conflict_limit.to_string()),
+        (
+            "choice_tree_cut_interval",
+            s.choice_tree_cut_interval.to_string(),
+        ),
+        ("choice_tree_cut_limit", s.choice_tree_cut_limit.to_string()),
+        ("branch_probe_score", s.branch_probe_score.to_string()),
+        ("branch_probe_proofs", s.branch_probe_proofs.to_string()),
+        ("root_probe_limit", s.root_probe_limit.to_string()),
+        ("dive_node_limit", s.dive_node_limit.to_string()),
+        ("estimated_diving", s.estimated_diving.to_string()),
+        (
+            "repair_integral_leaves",
+            s.repair_integral_leaves.to_string(),
+        ),
+        ("dual_cutoff_interval", s.dual_cutoff_interval.to_string()),
+        ("root_cut_delay", s.root_cut_delay.to_string()),
+        ("root_cut_gap", s.root_cut_gap.to_string()),
+        ("root_cut_progress", s.root_cut_progress.to_string()),
+        ("cutoff_pseudocosts", s.cutoff_pseudocosts.to_string()),
+        (
+            "branch_probe_pivot_share",
+            s.branch_probe_pivot_share.to_string(),
+        ),
+        (
+            "branch_probe_actual_work",
+            s.branch_probe_actual_work.to_string(),
+        ),
+        ("mixed_fix_depth", s.mixed_fix_depth.to_string()),
         ("mixed_root_rounds", s.mixed_root_rounds.to_string()),
         ("root_refit_sweeps", s.root_refit_sweeps.to_string()),
         ("root_refit_fraction", s.root_refit_fraction.to_string()),
