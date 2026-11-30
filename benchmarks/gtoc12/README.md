@@ -78,7 +78,27 @@ Previous blind cases have the `previous-blind` group and are available for
 development. The attached run profile, source and input hashes, and the
 numbered plans in the benchmark archive describe the proof comparison.
 
+## Proof-search options
+
 Use `python benchmarks/gtoc12/freeze.py CORPUS --44-suggestions` to
-recreate the 141-case manifest for the suggestions review. The 70001–70030
-block is the fresh evaluation cohort. The archive supplies the reviewed
-options, comparison settings and verification reports.
+recreate the 141-case manifest of the proof-search follow-up. The
+70001–70030 block is its fresh evaluation cohort; the 60001–60030 block
+becomes `prior-blind`. The measured option sets are in `profiles/`:
+`proof-120.json` is the profile of the 120-cycle campaign and
+`suggestions.json` the one of the follow-up. The results and their review
+are in [docs/gtoc12-44](../../docs/gtoc12-44/README.md).
+
+```sh
+python benchmarks/gtoc12/freeze.py /tmp/gtoc12-review --44-suggestions
+settings=$(python -c 'import json; print(json.dumps({"candidate": json.load(open("benchmarks/gtoc12/profiles/suggestions.json"))}))')
+python benchmarks/gtoc12/run.py campaign /tmp/gtoc12-review /tmp/gtoc12-review-runs \
+  --group blind --sizes cluster44 --repeat 5 --seconds 15 \
+  --arms candidate= highs= --arm-options "$settings"
+python benchmarks/gtoc12/summarize.py /tmp/gtoc12-review-runs
+```
+
+Two checks need no HiGHS: `verify_native.py --options "$(cat
+benchmarks/gtoc12/profiles/suggestions.json)"` compares a profile with
+exhaustive tiny schedules, and `validate_proofs.py` compares the proof
+options, all forced on and as the 44-asteroid profile, with SciPy's MILP on
+random exactly-one models. CI runs both.
