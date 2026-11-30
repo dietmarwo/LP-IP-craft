@@ -13,6 +13,8 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-11-30
+
 ### Added
 
 - Native options for exactly-one scheduling models, from the GTOC12
@@ -69,7 +71,17 @@ such as (#5) are pull requests.
   `repair_integral_leaves=False` for the former behavior. Other default
   solves are unchanged: the 18 recorded tutorial summaries differ only by
   the new option and counter names.
-- The optimization-jobs pin moves from `2bfa8e4` to `ded566f` (optimization-jobs main after #50) in `Cargo.toml` and `Cargo.lock`; only the optimization-jobs entries change. Between the two revisions only the guide behind `get_guide` changed: it names fcmaes-core 0.5, lp-ip-craft 0.33 and sqp-craft 0.21. The job crates are still 0.5.0, and the envelope, worker protocol and result contract are unchanged. `ai-context.md` name the new revision.
+- The optimization-jobs pin moves from `2bfa8e4` to `9c1427e` (tag `v0.6.0`;
+  the job crates are 0.6.0) in `Cargo.toml` and `Cargo.lock`, by way of
+  `ded566f` (#59). `Cargo.lock` changes only in the optimization-jobs entries
+  and the three crates the runner now uses for signed uploads (`base64`,
+  `hmac`, `subtle`). `optimization-mcp` gains the 0.6.0 MCP extensions:
+  three skills, output schemas for `put_input`, `get_job` and `wait_job`, the
+  `view_result` app and an opt-in Files upload (`--files-endpoint`). The
+  guide behind `get_guide` names fcmaes-core 0.5, lp-ip-craft 0.33 and
+  sqp-craft 0.21. Worker `describe` reports `job_api_version` 0.6.0; the
+  envelope, worker protocol and result contract are unchanged, and the shared
+  job tests pass against this worker. `ai-context.md` names the new revision.
 
 ### Fixed
 

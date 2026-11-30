@@ -53,6 +53,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -171,6 +177,7 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer",
  "crypto-common",
+ "subtle",
 ]
 
 [[package]]
@@ -233,6 +240,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "hmac"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+dependencies = [
+ "digest",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -258,11 +274,11 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "lp-ip-craft"
-version = "0.33.0"
+version = "0.34.0"
 
 [[package]]
 name = "lp-ip-craft-native"
-version = "0.33.0"
+version = "0.34.0"
 dependencies = [
  "lp-ip-craft",
  "rayon",
@@ -270,7 +286,7 @@ dependencies = [
 
 [[package]]
 name = "lp-ip-craft-python"
-version = "0.33.0"
+version = "0.34.0"
 dependencies = [
  "lp-ip-craft",
  "lp-ip-craft-native",
@@ -279,7 +295,7 @@ dependencies = [
 
 [[package]]
 name = "lp-ip-job-worker"
-version = "0.33.0"
+version = "0.34.0"
 dependencies = [
  "lp-ip-craft",
  "lp-ip-craft-native",
@@ -309,8 +325,8 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "optimization-job-api"
-version = "0.5.0"
-source = "git+https://github.com/dietmarwo/optimization-jobs?rev=ded566f6505efedbf3f2b55fac67e3ae79474616#ded566f6505efedbf3f2b55fac67e3ae79474616"
+version = "0.6.0"
+source = "git+https://github.com/dietmarwo/optimization-jobs?rev=9c1427ee70f2973c9ce2eaae74f9afd9b4d220d3#9c1427ee70f2973c9ce2eaae74f9afd9b4d220d3"
 dependencies = [
  "fs2",
  "libc",
@@ -321,11 +337,13 @@ dependencies = [
 
 [[package]]
 name = "optimization-runner"
-version = "0.5.0"
-source = "git+https://github.com/dietmarwo/optimization-jobs?rev=ded566f6505efedbf3f2b55fac67e3ae79474616#ded566f6505efedbf3f2b55fac67e3ae79474616"
+version = "0.6.0"
+source = "git+https://github.com/dietmarwo/optimization-jobs?rev=9c1427ee70f2973c9ce2eaae74f9afd9b4d220d3#9c1427ee70f2973c9ce2eaae74f9afd9b4d220d3"
 dependencies = [
+ "base64",
  "clap",
  "fs2",
+ "hmac",
  "libc",
  "optimization-job-api",
  "serde",
@@ -513,6 +531,12 @@ name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+
+[[package]]
+name = "subtle"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "syn"

@@ -328,7 +328,7 @@ Mixed deductions record a bounded node-local reason trail (source row, column, o
 
 All new optional policies are opt-in because effects vary by model. Exact rational certification is enabled by default, and can be disabled for matched ablations. Failure to reconstruct a witness never weakens acceptance, pruning or stopping thresholds. Decimal-looking data are interpreted as their exact supplied binary64 values; tolerance-feasible equality points may have no exact witness.
 
-## Exactly-one models and proof search
+## Exactly-one models and proof search (since 0.34.0)
 
 These controls come from the GTOC12 44-asteroid scheduling work
 ([summary and reports](gtoc12-44/README.md)). All of them are opt-in except

@@ -125,7 +125,7 @@ point, so these shared improvements cannot explain a difference between
 solvers.
 
 The changes below are inside LP-IP-craft and are documented as options in
-[the API reference](../api.md#exactly-one-models-and-proof-search). The
+[the API reference](../api.md#exactly-one-models-and-proof-search-since-0340). The
 measurements come from development runs that varied single settings or small
 groups of them. Each comparison has its own baseline, so the gains do not
 add up.
