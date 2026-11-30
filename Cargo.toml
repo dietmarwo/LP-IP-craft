@@ -12,8 +12,8 @@ publish = false
 [workspace.dependencies]
 # The shared job API (envelope, result contract, worker SDK, runner) lives in
 # github.com/dietmarwo/optimization-jobs; change the revision there first.
-optimization-job-api = { git = "https://github.com/dietmarwo/optimization-jobs", rev = "ded566f6505efedbf3f2b55fac67e3ae79474616" }
-optimization-runner = { git = "https://github.com/dietmarwo/optimization-jobs", rev = "ded566f6505efedbf3f2b55fac67e3ae79474616" }
+optimization-job-api = { git = "https://github.com/dietmarwo/optimization-jobs", rev = "9c1427ee70f2973c9ce2eaae74f9afd9b4d220d3" }
+optimization-runner = { git = "https://github.com/dietmarwo/optimization-jobs", rev = "9c1427ee70f2973c9ce2eaae74f9afd9b4d220d3" }
 
 [profile.release]
 codegen-units = 1

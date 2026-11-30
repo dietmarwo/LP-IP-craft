@@ -11,7 +11,7 @@ server (#18), and bounds and gaps published only for the point an outcome
 shows (#19); #20 moved the pin to `6a42472` and the release preparation to
 `423cd87`, which add worker-declared artifacts and paged artifact reads
 (`get_artifact` with `offset` and `limit` also pages through the `results`
-journal of a running job); the pin is now `ded566f` (optimization-jobs main after #50; the guide behind `get_guide` names the releases of 27 November 2026, and the other shared files equal those of the 0.5.0 release merge `2bfa8e4`: command jobs may declare a JSON-lines progress file, read with `jobs progress` while they run; job and worker protocols are as in 0.4.0); 0.4.0 adds
+journal of a running job); the pin is now `9c1427e` (tag `v0.6.0`: `optimization-mcp` adds skills, output schemas for `put_input`, `get_job` and `wait_job`, the `view_result` app and an opt-in Files upload; the guide behind `get_guide` names the releases of 27 November 2026; 0.5.0 let command jobs declare a JSON-lines progress file, read with `jobs progress` while they run; job and worker protocols are as in 0.4.0); 0.4.0 adds
 `node capabilities`, `jobs execution JOB_ID`, opt-in trusted local command
 jobs with verified binary file transfer, and explicitly placed jobs on SSH
 nodes, all through the CLI; `37b30e4` (tag `v0.3.0`)
@@ -63,7 +63,7 @@ version before relying on it ([RELEASING.md](RELEASING.md)); the worker
 stays source-only. For Rust, the
 job worker or changes after the latest release, use a checkout
 of https://github.com/dietmarwo/LP-IP-craft. The workspace version is 0.34.0;
-the shared job crates are 0.5.0. Profile names such as `lp-ip.solve/1` are protocol
+the shared job crates are 0.6.0. Profile names such as `lp-ip.solve/1` are protocol
 identifiers, independent of either.
 
 Toolchains:
