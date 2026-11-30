@@ -1,0 +1,20 @@
+# Plan for 120 iterations on generated 44-asteroid clusters
+
+The previous LP-IP-craft profile solved 116 of 150 blind runs at 15 seconds. HiGHS 1.16.0 solved 137. Native was 3.7× faster by the paired median on the 23 seeds both regularly solved. Development starts with seeds 50004, 50007, 50008, 50010 and 50017. Four of those five still reached the limit with a verified optimum supplied as the start. These cases measure progress on the remaining upper bound independently of the time needed to find a schedule.
+
+| Cycles | Work | Evidence and decision |
+|---:|---|---|
+| 1–10 | Replay the hard instances, including exact-start diagnostics. Read the pinned HiGHS MIP search, separation and domain propagation code. Measure effects of turning those mechanisms down. | Establish which gaps are driven by node work, node count or incumbent quality. |
+| 11–34 | Test improving-incumbent proof using a cached root dual and branch proofs over choices nobody can afford to take. Bring new bounds into existing node boxes. | Require safe bound arithmetic, preservation of the incumbent and a measurable improvement in proof progress. |
+| 35–62 | Test stronger ordering and mining relaxations. Profile cut count, root cost and safe bounds. Remove experiments that add overhead on easy instances. | Compare a fixed node budget first. Repeat the leading variants under the 15-second wall-clock contract. |
+| 63–90 | Test targeted search and incumbent policies where the replay indicates a benefit. Run negative controls and case mixes selected from the prior cycle. | Report improvement in checked scores separately from proof. Preserve easy 44-asteroid and 16-asteroid coverage. |
+| 91–110 | Confirm the preferred changes with broader panels and matched baselines. Lock one profile after confirming that incremental gains survive representative cases. | Promote based on checked optimal completions, penalized time and observed tail behavior. |
+| 111–120 | Run the frozen profile against HiGHS on seeds 60001–60030 and complete the regression and packaging audits. | Compare 150 runs per solver, five repeats per seed, one thread, 15 seconds. Score against the original mission model and audit the returned bounds. |
+
+Start each numbered cycle with a written hypothesis informed by completed measurements. Record its command or settings, selected cases, solver limits, checked incumbents, proof progress and the decision that feeds the next plan. Fixed-node tests compare proof work and use a wall limit as a guard. Wall time and coverage determine the release result. The early measurements may change the order or scope of later experiments, with the change recorded in the cycle log.
+
+The primary comparison uses the same pruned CSR, minimum-fuel feasible start, objective, tolerance and single-thread contract for both solvers. Keep alternative formulations, optimum-start diagnostics and HiGHS parameter ablations out of the primary aggregate. Freeze input, matrix and start hashes for the new 30-seed panel before measuring any candidate. Inspect neither its solver performance nor its case characteristics while selecting the profile. Record wall and pipeline time, checked optimal status, nodes, simplex iterations and bound residual. Keep all timeouts in coverage and PAR-2. Report median and p90 paired time ratios only across jointly majority-solved seeds, with their denominator.
+
+Target parity with HiGHS in verified optimal runs and majority-solved seeds, a minimum of 20 joint majority-solved seeds, median ratio at most 1, p90 ratio at most 1.5, and native PAR-2 at most HiGHS. Use the mission-level replay and the solver's original-coordinate checks for every returned schedule. Validate new proof rules against exact small oracles. Review the regression suite and the 16-asteroid control before delivery. Report partial results and unmet gates with their actual counts.
+
+The final ZIP will include an incremental patch against the preceding 44-asteroid release, a cumulative patch against the original LP-IP-craft base, this plan, the final log, numbered iteration plans and results, reproducible settings, frozen hashes and run records.

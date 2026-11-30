@@ -224,3 +224,36 @@ With the models of `evidence/inputs`,
 `results/integrated/fixed-work.jsonl`; the
 [review](performance-thirty/REVIEW.md) has the same comparison at four times
 the node budget.
+
+## GTOC12 44-asteroid evidence
+
+The raw records of the [44-asteroid work](gtoc12-44/README.md) are not
+committed. They ship in two delivery archives:
+
+- `LP-IP-craft-44-120-patch.zip`, 13,977,241 bytes,
+  SHA-256 `a2acbf43c85ee9877d40016a4fb5c41db45978797f46c610b507b904ceeabfd4`
+- `LP-IP-craft-44-suggestions-patch.zip`, 10,577,507 bytes,
+  SHA-256 `28f765f5d550aaf63b54b2f5d4c10a98ddccc14272829b133fd999e67cc3020b`
+
+[`evidence-gtoc12-44-120.sha256`](evidence-gtoc12-44-120.sha256) and
+[`evidence-gtoc12-44-suggestions.sha256`](evidence-gtoc12-44-suggestions.sha256)
+are the archives' own `SHA256SUMS` (1,110 and 261 files); check a copy with
+`sha256sum -c` from the extracted directory. All entries matched at import.
+
+| Archive | Directory | Files | Contents |
+| --- | --- | ---: | --- |
+| 120-cycle | cycles, runs/001–120 | 120, 801 | the plan and measured result of each cycle and their journals, including the blind runs on seeds 60001–60030 |
+| 120-cycle | corpus, profiles, harness | 112, 6, 11 | frozen inputs with matrix and start hashes, option sets, campaign scripts |
+| 120-cycle | evidence | 54 | audits, qualification, tests and build fingerprints |
+| suggestions | runs | 50 | development, extended, proof, meter, recovery, portfolio and regression journals, and the 450 matched runs on seeds 70001–70030 (`runs/blind`) |
+| suggestions | corpus, profiles, harness | 142, 9, 13 | the 141-case manifest and its inputs, option sets, scripts |
+| suggestions | evidence | 42 | selection, exact replay, qualification, tests and patch checks |
+
+Each archive's `patches/` holds its full patch against `a29cec9`, the
+incremental patch and the patch of the preceding revision. The 120-cycle
+patch (`preceding-release.patch` of the second archive, tree `8435b11`) and
+the follow-up (`incremental.patch`, tree `fb1e607`) are the first two commits
+of the pull request that merged this work. The plan, both logs and the
+suggestions are committed under `docs/gtoc12-44/`. With the journals of
+`runs/blind`, the review recomputed every figure of the delivered results
+table; see [gtoc12-44/REVIEW.md](gtoc12-44/REVIEW.md).

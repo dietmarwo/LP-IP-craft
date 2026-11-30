@@ -15,31 +15,56 @@ such as (#5) are pull requests.
 
 ### Added
 
-- Opt-in pivot-metered strong branching, reusable probe proofs, mixed
-  reduced-cost fixing at arbitrary depths, and verified dual-simplex cutoffs.
-  The solver repairs rejected integral leaves and preserves the remaining
-  domain when repair cannot establish a finish.
-- Opt-in incumbent-opposite root LP probing, persistent mining separation,
-  and short, verified cutoff clauses. Root cut progress and dive limits can
-  be configured from Rust and Python.
-
-- Opt-in exactly-one chain support, clock precedence and shallow verified
-  mining cuts tighten mixed-model proof domains. The serial tree can recheck
-  its root dual after a certified incumbent improvement and certify likely
-  cutoffs before accepting a warm node's relaxation point.
-- Opt-in mined-mass upper inequalities for verified absolute differences of
-  one-hot choices. The Python and Rust native options also expose bounded
-  incumbent improvements on recognized choice chains and conservative
-  reduced-cost fixing on mixed models.
-
-- Optional certified binary fixings at the root preserve the improving
-  incumbent during conversion. The route heuristic can repeat its bounded
-  local searches in several deterministic route orders.
-- Native MIP options `ordered_group_cuts` and `grouped_heuristics` enable
-  root cuts for comparisons between exactly-one choices and bounded LP-guided
-  sub-MIP neighborhoods. Both are available in the Rust and Python solvers.
+- Native options for exactly-one scheduling models, from the GTOC12
+  44-asteroid work ([summary and reports](docs/gtoc12-44/README.md)). They
+  recognize exactly-one choice rows with the continuous values they select
+  and add root incompatibility and mined-mass cuts (`ordered_group_cuts`,
+  `choice_mass_rounds`, `choice_order_presolve`), route and mining
+  propagation (`choice_route_depth`, `choice_pair_depth`), shallow mining
+  separation (`choice_local_depth`, `choice_local_rounds`), bounded route and
+  neighborhood heuristics (`choice_route_passes`, `choice_route_restarts`,
+  `grouped_heuristics`), incumbent-preserving binary fixings at the root and
+  in shallow mixed nodes (`mixed_root_rounds`, `mixed_fix_trials`), root
+  dual rechecks after an incumbent improvement (`root_refit_sweeps`,
+  `root_refit_fraction`) and safe cutoffs before a warm node's point is
+  accepted (`safe_node_pruning`). All are off by default.
+- Proof-search options, all off by default: strong branching metered by the
+  pivots probes use (`branch_probe_actual_work`, `branch_probe_pivot_share`),
+  probe bounds as proofs and probe ranking by pseudocost
+  (`branch_probe_proofs`, `branch_probe_score`), mixed reduced-cost fixing
+  at any depth (`mixed_fix_depth`), pseudocosts from cutoff nodes
+  (`cutoff_pseudocosts`), an incumbent cutoff inside the dual simplex
+  (`dual_cutoff_interval`), incumbent-opposite root LP probes
+  (`root_probe_limit`), root separation controls (`root_cut_progress`,
+  `root_cut_gap`, `root_cut_delay`), mining cuts in the tree
+  (`choice_tree_cut_limit`, `choice_tree_cut_interval`), cutoff clauses
+  (`proof_conflict_limit`) and bounded or estimate-led dives
+  (`estimated_diving`, `dive_node_limit`). Every exclusion uses an
+  outward-safe dual bound or a verified Farkas ray. With the option set in
+  `benchmarks/gtoc12/profiles/suggestions.json` on 30 fresh 44-asteroid
+  clusters, five runs each at 15 s: 150 of 150 verified optima, against 145
+  for HiGHS 1.16.0 and for the previous profile; PAR-2 1.02 s against
+  9.13 s and 2.51 s.
+- `benchmarks/gtoc12/validate_proofs.py` checks the proof options against
+  SciPy's MILP on random exactly-one models from a feasible and from an
+  optimal start. CI runs it and the exhaustive tiny-schedule oracle with the
+  44-asteroid profile and with every proof option on.
 - MIP trace includes the first incumbent-bound prune and the last rational
   witness outcome.
+
+### Changed
+
+- A node LP whose rounded integral point fails the acceptance checks no
+  longer ends the MIP solve with `numerical_failure`
+  (`repair_integral_leaves`, default true). The solver tries an exact witness
+  and a bounded LP with the integers fixed; a checked point becomes a
+  candidate. A leaf that this does not close is split on an unfixed integer
+  column, and one that cannot be split keeps its bound, so the solve reports
+  `numerical_failure` only if the incumbent does not reach that bound. Set
+  `repair_integral_leaves=False` for the former behavior. Other default
+  solves are unchanged: the 18 recorded tutorial summaries differ only by
+  the new option and counter names.
+- The optimization-jobs pin moves from `2bfa8e4` to `ded566f` (optimization-jobs main after #50) in `Cargo.toml` and `Cargo.lock`; only the optimization-jobs entries change. Between the two revisions only the guide behind `get_guide` changed: it names fcmaes-core 0.5, lp-ip-craft 0.33 and sqp-craft 0.21. The job crates are still 0.5.0, and the envelope, worker protocol and result contract are unchanged. `ai-context.md` name the new revision.
 
 ### Fixed
 
@@ -47,10 +72,6 @@ such as (#5) are pull requests.
   the integers, then handles independent continuous blocks. This can certify
   feasible points with more than 64 free continuous columns while retaining the
   exact original-model checks and work limits.
-
-### Changed
-
-- The optimization-jobs pin moves from `2bfa8e4` to `ded566f` (optimization-jobs main after #50) in `Cargo.toml` and `Cargo.lock`; only the optimization-jobs entries change. Between the two revisions only the guide behind `get_guide` changed: it names fcmaes-core 0.5, lp-ip-craft 0.33 and sqp-craft 0.21. The job crates are still 0.5.0, and the envelope, worker protocol and result contract are unchanged. `ai-context.md` name the new revision.
 
 ## [0.33.0] - 2026-11-27
 
