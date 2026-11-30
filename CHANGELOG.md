@@ -13,6 +13,8 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-11-30
+
 ### Added
 
 - Native options for exactly-one scheduling models, from the GTOC12

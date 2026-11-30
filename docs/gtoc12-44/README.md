@@ -36,4 +36,4 @@ is 0.611, but the p90 is 1.738: four seeds take 1.7 to 2.1 times as long.
 
 The raw journals are not committed; see [EVIDENCE.md](../EVIDENCE.md#gtoc12-44-asteroid-evidence).
 The options are documented in
-[docs/api.md](../api.md#exactly-one-models-and-proof-search).
+[docs/api.md](../api.md#exactly-one-models-and-proof-search-since-0340).
