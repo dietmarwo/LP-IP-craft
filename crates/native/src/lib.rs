@@ -1818,15 +1818,21 @@ impl NativeSolver {
                     built
                 }
             };
-            if let Some(refit) = &mut root_refit
-                && let Some((seed, _)) = &pool.certified
-                && counters.root_refit_sweeps < settings.root_refit_sweeps
-                && pool.upper < refit.last_upper
-                && refit.last_upper - pool.upper >= refit.min_gain
-            {
+            // Rust 1.85 (the MSRV) has no let chains: match the pair, then test.
+            let sweep = match (&mut root_refit, &pool.certified) {
+                (Some(refit), Some((seed, _)))
+                    if counters.root_refit_sweeps < settings.root_refit_sweeps
+                        && pool.upper < refit.last_upper
+                        && refit.last_upper - pool.upper >= refit.min_gain =>
+                {
+                    Some((refit, seed))
+                }
+                _ => None,
+            };
+            if let Some((refit, seed)) = sweep {
                 refit.last_upper = pool.upper;
                 counters.root_refit_sweeps += 1;
-                if let Some(tight) = root_fix::narrow_box(
+                let tight = root_fix::narrow_box(
                     model,
                     &root,
                     seed,
@@ -1834,11 +1840,13 @@ impl NativeSolver {
                     &refit.duals,
                     &budget,
                     &mut counters.root_refit,
-                )? && seed
-                    .iter()
-                    .enumerate()
-                    .all(|(j, &v)| tight.lower[j] <= v && v <= tight.upper[j])
-                {
+                )?
+                .filter(|tight| {
+                    seed.iter()
+                        .enumerate()
+                        .all(|(j, &v)| tight.lower[j] <= v && v <= tight.upper[j])
+                });
+                if let Some(tight) = tight {
                     // Keep the certificate for the discarded part of the old
                     // frontier, including older queued branches.
                     closed_bound = closed_bound.min(pool.upper);
@@ -1886,19 +1894,17 @@ impl NativeSolver {
                     }
                 }
             }
-            if feasible
-                && node.depth < settings.choice_route_depth
-                && let Some(routes) = &mut choice_domain
+            if let Some(routes) = choice_domain
+                .as_mut()
+                .filter(|_| feasible && node.depth < settings.choice_route_depth)
             {
                 let previous = node_box.changed.len();
                 feasible = routes.apply(&mut node_box.bounds, &mut node_box.changed, &budget);
                 counters.choice_route_bounds += (node_box.changed.len() - previous) as u64;
             }
-            if feasible
-                && supported_choice_arithmetic
-                && node.depth < settings.choice_pair_depth
-                && let Some(pairs) = &pair_domain
-            {
+            if let Some(pairs) = pair_domain.as_ref().filter(|_| {
+                feasible && supported_choice_arithmetic && node.depth < settings.choice_pair_depth
+            }) {
                 let previous = node_box.changed.len();
                 feasible =
                     pairs.propagate(model, &mut node_box.bounds, &mut node_box.changed, &budget);
@@ -2072,9 +2078,7 @@ impl NativeSolver {
                         &budget,
                     )?;
                 }
-                if settings.cutoff_pseudocosts
-                    && let Some(origin) = node.origin
-                {
+                if let Some(origin) = node.origin.filter(|_| settings.cutoff_pseudocosts) {
                     pseudocosts.record(
                         origin,
                         bound.min(pool.upper) - oriented(model, model.objective_offset()),
@@ -2267,12 +2271,12 @@ impl NativeSolver {
                 &mut result,
                 &mut budget,
             )?;
-            if branch.is_some()
-                && node.depth < settings.choice_local_depth
-                && !bound.is_some_and(|b| b >= pool.upper)
-                && budget.stop().is_none()
-                && let Some(separator) = &mut pair_domain
-            {
+            if let Some(separator) = pair_domain.as_mut().filter(|_| {
+                branch.is_some()
+                    && node.depth < settings.choice_local_depth
+                    && !bound.is_some_and(|b| b >= pool.upper)
+                    && budget.stop().is_none()
+            }) {
                 let local = separator.shallow_bound(model, node_bounds, (lp, &x), &mut budget)?;
                 counters.choice_local_rounds += local.rounds;
                 counters.choice_local_cuts += local.cuts;
@@ -2283,10 +2287,7 @@ impl NativeSolver {
                     }
                 }
             }
-            if settings.root_refit_sweeps > 0
-                && node.depth == 0
-                && let Some(b) = bound
-            {
+            if let Some(b) = bound.filter(|_| settings.root_refit_sweeps > 0 && node.depth == 0) {
                 root_refit = Some(RootRefit {
                     duals: duals.clone(),
                     last_upper: pool.upper,
@@ -2339,13 +2340,13 @@ impl NativeSolver {
                 result.backend.check_seconds += checks.elapsed().as_secs_f64();
                 continue;
             }
-            if branch.is_some()
-                && node.depth >= 4
-                && counters.choice_tree_cuts < settings.choice_tree_cut_limit
-                && result.nodes % settings.choice_tree_cut_interval == 0
-                && budget.stop().is_none()
-                && let Some(separator) = &mut tree_separator
-            {
+            if let Some(separator) = tree_separator.as_mut().filter(|_| {
+                branch.is_some()
+                    && node.depth >= 4
+                    && counters.choice_tree_cuts < settings.choice_tree_cut_limit
+                    && result.nodes % settings.choice_tree_cut_interval == 0
+                    && budget.stop().is_none()
+            }) {
                 let mut cuts = separator.separate(&x, &budget);
                 cuts.truncate((settings.choice_tree_cut_limit - counters.choice_tree_cuts).min(8));
                 if !cuts.is_empty() {
@@ -2581,18 +2582,20 @@ impl NativeSolver {
                         node: other,
                     });
                 }
-                if settings.dive_node_limit > 0
-                    && consecutive_dive >= settings.dive_node_limit
-                    && let Some(next) = next
-                {
-                    serial += 1;
-                    open.push(Open {
-                        key: next.bound.unwrap_or(f64::NEG_INFINITY),
-                        serial,
-                        node: next,
-                    });
-                } else {
-                    dive = next;
+                match next {
+                    // A bounded dive returns to the best-bound queue.
+                    Some(next)
+                        if settings.dive_node_limit > 0
+                            && consecutive_dive >= settings.dive_node_limit =>
+                    {
+                        serial += 1;
+                        open.push(Open {
+                            key: next.bound.unwrap_or(f64::NEG_INFINITY),
+                            serial,
+                            node: next,
+                        });
+                    }
+                    next => dive = next,
                 }
             } else {
                 pool.pivots = budget.pivots;
@@ -2638,30 +2641,38 @@ impl NativeSolver {
                     } else {
                         None
                     };
-                    if let Some(point) = repaired
-                        && bound.is_some_and(|b| {
-                            let objective = oriented(
-                                model,
-                                model.objective_offset()
-                                    + model
-                                        .objective()
-                                        .iter()
-                                        .zip(&point)
-                                        .map(|(c, v)| c * v)
-                                        .sum::<f64>(),
-                            );
+                    // A checked repair is an incumbent even when it does not
+                    // close the leaf; the leaf is then split as below.
+                    let mut closed_by_repair = false;
+                    if let Some(point) = repaired {
+                        let objective = oriented(
+                            model,
+                            model.objective_offset()
+                                + model
+                                    .objective()
+                                    .iter()
+                                    .zip(&point)
+                                    .map(|(c, v)| c * v)
+                                    .sum::<f64>(),
+                        );
+                        let closes = bound.is_some_and(|b| {
                             objective - b <= settings.dual_tolerance * (1. + objective.abs())
-                        })
-                        && consider(
+                        });
+                        if consider(
                             model,
                             point,
                             options,
                             &mut result,
                             &mut pool,
                             "repaired_leaf",
-                        )?
-                    {
-                        counters.leaf_repaired += 1;
+                        )? && closes
+                        {
+                            counters.leaf_repaired += 1;
+                            closed_by_repair = true;
+                        }
+                    }
+                    if closed_by_repair {
+                        // Falls through to certification and closes the leaf.
                     } else if let Some((j, split)) =
                         integral_resplit(model, node_bounds, &assignment)
                     {
@@ -2905,12 +2916,14 @@ fn repair_leaf(
             && check::evaluate(model, x, &options.tolerances)?.feasible_candidate
             && check::evaluate(original, x, &options.tolerances)?.feasible_candidate)
     };
-    if budget.settings.rational_certification
-        && let (Some(witness), _, _) =
+    if budget.settings.rational_certification {
+        if let (Some(witness), _, _) =
             witness::upper(model, assignment, budget, witness::ATTEMPT_WORK)
-        && valid(&witness.point)?
-    {
-        return Ok(Some(witness.point));
+        {
+            if valid(&witness.point)? {
+                return Ok(Some(witness.point));
+            }
+        }
     }
     if budget.stop().is_some() {
         return Ok(None);
@@ -3895,5 +3908,84 @@ mod branching_policy_tests {
         clamped.record(origin, 1.);
         assert_eq!(raw.sum[0][0], 1e8);
         assert_eq!(clamped.sum[0][0], 100.);
+    }
+}
+
+#[cfg(test)]
+mod leaf_repair_tests {
+    use super::*;
+    use lp_ip_craft::{CsrMatrix, ModelData, VariableKind};
+
+    /// z integer in [0, 3], y continuous in [0, 1], z + y = 2.5.
+    fn model() -> Model {
+        Model::new(ModelData {
+            objective: vec![1., -1.],
+            objective_offset: 0.,
+            sense: Sense::Minimize,
+            variables: Bounds::new(vec![0.; 2], vec![3., 1.]),
+            kinds: vec![VariableKind::Integer, VariableKind::Continuous],
+            matrix: CsrMatrix::from_dense(1, 2, &[1., 1.]).unwrap(),
+            rows: Bounds::new(vec![2.5], vec![2.5]),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_rejected_leaf_is_repaired_only_with_a_checked_point() {
+        let m = model();
+        let cancel = CancellationToken::default();
+        for exact in [true, false] {
+            let settings = NativeOptions {
+                rational_certification: exact,
+                ..Default::default()
+            };
+            let mut budget = Budget {
+                start: Instant::now(),
+                settings: &settings,
+                cancel: &cancel,
+                pivots: 0,
+            };
+            // The rounded assignment keeps z = 2; y must be recomputed.
+            let repaired = repair_leaf(
+                &m,
+                &m,
+                m.variables(),
+                &[2., 0.49],
+                &[true],
+                &Options::default(),
+                &mut budget,
+            )
+            .unwrap()
+            .expect("z = 2 admits y = 0.5");
+            assert_eq!(repaired[0], 2.);
+            assert!((repaired[1] - 0.5).abs() <= 1e-9, "{repaired:?}");
+            // z = 0 needs y = 2.5, outside its box: no point is invented.
+            assert!(
+                repair_leaf(
+                    &m,
+                    &m,
+                    m.variables(),
+                    &[0., 1.],
+                    &[true],
+                    &Options::default(),
+                    &mut budget,
+                )
+                .unwrap()
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn leaf_resplits_partition_the_integer_domain() {
+        let m = model();
+        let b = m.variables();
+        // At the upper end the leaf value goes to the up child.
+        assert_eq!(integral_resplit(&m, b, &[3., 0.]), Some((0, 2.)));
+        assert_eq!(integral_resplit(&m, b, &[1., 0.]), Some((0, 1.)));
+        assert_eq!(integral_resplit(&m, b, &[0., 0.]), Some((0, 0.)));
+        // Fixed integer columns and continuous columns are never split.
+        let fixed = Bounds::new(vec![2., 0.], vec![2., 1.]);
+        assert_eq!(integral_resplit(&m, &fixed, &[2., 0.5]), None);
     }
 }

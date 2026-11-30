@@ -389,25 +389,28 @@ pub(crate) fn run(
                 }
             }
         }
-        if rows == model.m()
-            && settings.root_probe_limit > 0
-            && budget.stop().is_none()
-            && let Some(seed) = stats.seed.as_ref()
-            && let Some(upper) = certified_start(original, seed, &budget)
-            && let Some(bounds) = root_fix::probe(
-                model,
-                &mut lp,
-                seed,
-                upper,
-                &mut stats.nodes,
-                &mut budget,
-                &mut stats.root_probe,
-            )?
-        {
-            let mut data = model.data().clone();
-            data.variables = bounds;
-            *model = Model::new(data)?;
-            stats.mixed_root.applied += 1;
+        // Incumbent-opposite root probes need a certified start; Rust 1.85
+        // has no let chains, hence the nested matches.
+        let probe_seed = stats.seed.as_ref().filter(|_| {
+            rows == model.m() && settings.root_probe_limit > 0 && budget.stop().is_none()
+        });
+        if let Some(seed) = probe_seed {
+            if let Some(upper) = certified_start(original, seed, &budget) {
+                if let Some(bounds) = root_fix::probe(
+                    model,
+                    &mut lp,
+                    seed,
+                    upper,
+                    &mut stats.nodes,
+                    &mut budget,
+                    &mut stats.root_probe,
+                )? {
+                    let mut data = model.data().clone();
+                    data.variables = bounds;
+                    *model = Model::new(data)?;
+                    stats.mixed_root.applied += 1;
+                }
+            }
         }
         if rows == model.m() && rows > cuts_from && choice_mass.is_none() {
             stats.pruned = prune_slack(model, cuts_from, &x)?;

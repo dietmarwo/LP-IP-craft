@@ -339,10 +339,10 @@ impl Separator {
                 } else {
                     None
                 };
-                if let Some(value) = sign
-                    && !restrict(bounds, changed, h, value, value)
-                {
-                    return false;
+                if let Some(value) = sign {
+                    if !restrict(bounds, changed, h, value, value) {
+                        return false;
+                    }
                 }
             }
             let mut days = f64::NEG_INFINITY;

@@ -1562,14 +1562,15 @@ impl Lp {
             let Some(r) = self.choose_row() else {
                 return Ok(Outcome::Optimal);
             };
-            if *iterations > 0
-                && let Some(cutoff) = cutoff.as_deref_mut()
-                && *iterations % cutoff.interval == 0
-                && self.crosses_cutoff(cutoff)?
+            if let Some(cutoff) = cutoff
+                .as_deref_mut()
+                .filter(|cutoff| *iterations > 0 && *iterations % cutoff.interval == 0)
             {
-                // Only this internal caller sees GapLimit together with its
-                // verified bound. The MIP tree processes it as a closed node.
-                return Ok(Outcome::Stopped(Status::GapLimit));
+                if self.crosses_cutoff(cutoff)? {
+                    // Only this internal caller sees GapLimit together with its
+                    // verified bound. The MIP tree processes it as a closed node.
+                    return Ok(Outcome::Stopped(Status::GapLimit));
+                }
             }
             let p = self.basic[r];
             let to_upper = self.x[p] > self.upper[p];
@@ -2255,6 +2256,117 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The in-simplex cutoff may stop a warm node LP only with an outward-safe
+    /// bound at or above the cutoff, never above the node's LP optimum, and
+    /// never when the cutoff lies above that optimum. Both senses, an
+    /// objective offset and narrowed node boxes are covered.
+    #[test]
+    fn verified_simplex_cutoff_is_a_safe_node_bound() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let settings = NativeOptions {
+            dual_cutoff_interval: 1,
+            ..Default::default()
+        };
+        let cancel = CancellationToken::default();
+        let (mut cut, mut kept) = (0, 0);
+        for case in 0..60usize {
+            let (m, n) = (6 + case % 5, 10 + case % 7);
+            let a: Vec<f64> = (0..m * n)
+                .map(|_| {
+                    let r = next();
+                    if r % 3 == 0 {
+                        ((r >> 8) % 9) as f64 - 4.
+                    } else {
+                        0.
+                    }
+                })
+                .collect();
+            let model = Model::new(ModelData {
+                sense: if case % 2 == 0 {
+                    Sense::Minimize
+                } else {
+                    Sense::Maximize
+                },
+                objective: (0..n).map(|_| ((next() >> 8) % 11) as f64 - 5.).collect(),
+                objective_offset: 1.5,
+                variables: Bounds::new(vec![0.; n], vec![3.; n]),
+                kinds: vec![VariableKind::Continuous; n],
+                matrix: CsrMatrix::from_dense(m, n, &a).unwrap(),
+                rows: Bounds::new(vec![f64::NEG_INFINITY; m], vec![4.; m]),
+            })
+            .unwrap();
+            // The node removes about half of the columns the root optimum
+            // uses, so the warm dual simplex has to climb; x = 0 stays feasible.
+            let (status, root) = solve(&model);
+            assert_eq!(status, Status::Optimal);
+            let mut node = model.variables().clone();
+            for (j, x) in root.point().into_iter().enumerate() {
+                if x > 1e-9 && next() % 2 == 0 {
+                    node.upper[j] = 0.;
+                }
+            }
+            let mut data = model.data().clone();
+            data.variables = node.clone();
+            let (status, reference) = solve(&Model::new(data).unwrap());
+            if status != Status::Optimal {
+                continue;
+            }
+            let value = |x: Vec<f64>| {
+                crate::oriented(
+                    &model,
+                    model.objective_offset()
+                        + model
+                            .objective()
+                            .iter()
+                            .zip(&x)
+                            .map(|(c, v)| c * v)
+                            .sum::<f64>(),
+                )
+            };
+            let z = value(reference.point());
+            let tol = 1e-7 * (1. + z.abs());
+            for upper in [z - 0.5, z - 1e-3, z + 1e-6, z + 0.5] {
+                let (status, mut lp) = solve(&model);
+                assert_eq!(status, Status::Optimal);
+                lp.set_bounds(&node.lower, &node.upper).unwrap();
+                let mut budget = Budget {
+                    start: std::time::Instant::now(),
+                    settings: &settings,
+                    cancel: &cancel,
+                    pivots: 0,
+                };
+                let (status, bound) = lp
+                    .solve_verified_cutoff(&mut budget, &model, &node, upper, false)
+                    .unwrap();
+                if let Some(b) = bound {
+                    assert!(
+                        b >= upper && b <= z + tol,
+                        "case {case}: {b} vs {upper}, {z}"
+                    );
+                    assert_eq!(status, Status::GapLimit);
+                    cut += 1;
+                } else {
+                    assert_eq!(status, Status::Optimal, "case {case}");
+                    assert!((value(lp.point()) - z).abs() <= tol, "case {case}");
+                    kept += 1;
+                }
+                if upper > z + tol {
+                    assert!(bound.is_none(), "case {case}: false cutoff");
+                }
+            }
+        }
+        assert!(
+            cut > 10 && kept > 10,
+            "{cut} cutoffs, {kept} complete solves"
+        );
     }
 
     #[test]

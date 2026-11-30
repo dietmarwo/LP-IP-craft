@@ -54,8 +54,11 @@ impl Pool {
         for &(j, value, _) in candidates.iter().take(8) {
             prepared.set_bound(j, value, value)?;
             used.push((j, value == 1.));
-            if let Some(lower_bound) = prepared.bound().bound.map(|b| oriented(model, b))
-                && lower_bound >= upper
+            if let Some(lower_bound) = prepared
+                .bound()
+                .bound
+                .map(|b| oriented(model, b))
+                .filter(|&b| b >= upper)
             {
                 used.sort_unstable();
                 if !self.clauses.iter().any(|row| row.literals == used) {
