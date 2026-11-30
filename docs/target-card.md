@@ -4,6 +4,13 @@ Status: awaiting the GTOC-based integer linear application. Toy examples must
 not fill these fields. See Idea 004 concept v3, "Target contracts and
 protection against benchmark overfitting".
 
+A first GTOC-based candidate exists: the [fixed-route refinement on generated
+44-asteroid clusters](gtoc12-44/BENCHMARK.md), with a frozen fresh cohort,
+HiGHS and Gurobi references, independent schedule replay and five runs per
+case. Its timed cases are generated, and the real transfer graph of the
+fcmaes GTOC12 example has not been run, so the fields below stay open until
+an application case with real data is frozen.
+
 | Field | Value |
 | --- | --- |
 | Application source and data revision | TBD |

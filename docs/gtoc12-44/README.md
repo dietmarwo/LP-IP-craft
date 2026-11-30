@@ -17,6 +17,7 @@ PAR-2.
 | LP-IP-craft, `profiles/suggestions.json` | 150/150 | 30/30 | 1.024 s |
 | LP-IP-craft, `profiles/proof-120.json` | 145/150 | 29/30 | 2.509 s |
 | HiGHS 1.16.0 | 145/150 | 29/30 | 9.127 s |
+| Gurobi 14.0.0 (separate matched campaign) | 150/150 | 30/30 | 1.176 s (LP-IP-craft 1.007 s) |
 
 On the 29 seeds both solved, the median ratio of LP-IP-craft's to HiGHS's
 median time is 0.068 (inclusive p90 0.263). Against the 120-cycle profile it
@@ -26,6 +27,7 @@ is 0.611, but the p90 is 1.738: four seeds take 1.7 to 2.1 times as long.
 
 | Document | Contents |
 |---|---|
+| [BENCHMARK.md](BENCHMARK.md) | The application result: LP-IP-craft, HiGHS and Gurobi on the fresh cohort, how the work fits after global search, what changed, and an independent rerun |
 | [PLAN-120.md](PLAN-120.md) | Plan of the 120-cycle proof campaign, as delivered |
 | [CAMPAIGN-120.md](CAMPAIGN-120.md) | Its log: blind seeds 60001–60030, coverage still below HiGHS, as delivered |
 | [SUGGESTIONS.md](SUGGESTIONS.md) | Code comparison with HiGHS and suggestions S1–S15 that followed, as delivered |

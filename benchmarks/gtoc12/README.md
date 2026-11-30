@@ -97,6 +97,11 @@ python benchmarks/gtoc12/run.py campaign /tmp/gtoc12-review /tmp/gtoc12-review-r
 python benchmarks/gtoc12/summarize.py /tmp/gtoc12-review-runs
 ```
 
+The arms are `candidate` and other native builds, `highs=` and `gurobi=`
+(gurobipy; its size-limited license covers the 44-asteroid models). The
+summary pairs `candidate` with every other arm. The application report is
+[docs/gtoc12-44/BENCHMARK.md](../../docs/gtoc12-44/BENCHMARK.md).
+
 Two checks need no HiGHS: `verify_native.py --options "$(cat
 benchmarks/gtoc12/profiles/suggestions.json)"` compares a profile with
 exhaustive tiny schedules, and `validate_proofs.py` compares the proof

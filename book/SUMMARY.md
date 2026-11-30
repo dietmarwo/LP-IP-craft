@@ -25,6 +25,10 @@
   - [LP8: Two-stage planning](tutorials/stochastic-planning/README.md)
   - [LP9: SpOC4 matching](tutorials/spoc4-matching/README.md)
 
+# Applications
+
+- [GTOC12 fixed-route refinement](docs/gtoc12-44/BENCHMARK.md)
+
 # Jobs and agents
 
 - [AI context for modeling](ai-context.md)
