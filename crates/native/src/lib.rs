@@ -47,6 +47,7 @@ pub mod profile;
 mod proof_conflicts;
 mod propagate;
 mod rational;
+pub mod rcpsp;
 #[cfg(feature = "basis-replay")]
 pub mod replay;
 mod root;

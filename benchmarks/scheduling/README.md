@@ -4,6 +4,9 @@ The 20 size-eligible single-mode J30/J60 cases of the Gurobi comparison of
 30 November 2026 ("Five LP-IP-craft benchmarks against Gurobi", test 3), as
 time-indexed MILPs. `psplib.py` rebuilds every case with the comparison's
 rows × columns, and an independent checker audits every claimed proof.
+The dedicated project scheduler `lp_ip_craft.rcpsp` runs on all 960
+instances in [`benchmarks/psplib`](../psplib/README.md), which uses the data
+downloaded here.
 
 ## Data
 
@@ -12,7 +15,7 @@ The PSPLIB files are not in this repository. `fetch.py` downloads them from
 pinned SHA-256s:
 
 ```sh
-python fetch.py                    # download into data/ (git-ignored)
+python fetch.py                    # download into data/ (git-ignored), with the solution tables
 python fetch.py --from ~/Downloads # or use files downloaded by hand
 python psplib.py check             # sizes and horizons of all 21 cases
 ```

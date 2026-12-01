@@ -120,6 +120,8 @@ jobs:
       # Clique cuts from rows that link two exactly-one groups (opt-in),
       # against the exact optimum by enumeration.
       - run: python benchmarks/scheduling/validate_conflicts.py --cases 300 > conflicts-oracle.json
+      # The PSPLIB time-indexed builders against enumerated tiny schedules.
+      - run: python -m unittest discover -s benchmarks/psplib -p test_model.py
       # Recorded fixings and prunes against committed exact SCIP results: the
       # structural checks, verdicts, controls and tampered records (no SCIP).
       - run: python benchmarks/exact-decisions/verify.py report --check > exact-decisions.json
