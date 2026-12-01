@@ -31,7 +31,56 @@ such as (#5) are pull requests.
   forwarded by the Python crate. With `LPIP_DECISION_FILE` set, it writes one
   JSON line per decision, including the box each proof covered. Normal
   builds, the published packages and the job worker do not include it. CI
-  lints it and runs a capture test.
+  lints it and runs a capture test. It also records root group conflict cuts.
+- `group_conflict_cuts` (off by default), with `group_conflict_rounds` and
+  `group_conflict_limit`: root clique cuts from rows that link two
+  exactly-one groups, directly or through group-defined dates. Conflicts are
+  decided exactly with a margin of four feasibility tolerances; cliques that
+  a row already contains are skipped. Checks: an exact enumeration oracle
+  (2,000 random models; 300 in CI) and exact SCIP on all 414 cuts of three
+  PSPLIB J30 cases. On the PSPLIB benchmark the cuts raise three bounds but
+  prove no further case, so the option stays opt-in.
+- `diagnostics.failure_site`: every `numerical_failure` names the check that
+  failed, also in the message.
+- PSPLIB scheduling benchmark ([`benchmarks/scheduling`](benchmarks/scheduling/README.md)):
+  the 20 size-eligible J30/J60 cases of the Gurobi comparison, a fetch script
+  with pinned SHA-256s (the PSPLIB data are not committed), native, Gurobi
+  and HiGHS arms with an independent schedule audit.
+
+### Fixed
+
+- Dual simplex on degenerate LPs. Recomputed prices forced a basic logical's
+  price to zero even when its cost was perturbed or shifted, so the updated
+  reduced costs drifted from the recomputed ones at every refactorization;
+  a Harris step clamped at zero left the entering column's reduced cost
+  nonzero; and passing a breakpoint whose reduced cost had the wrong sign
+  could lower the dual objective, which let two near-zero columns flip back
+  and forth forever. Time-indexed scheduling LPs ended with
+  `numerical_failure` (9 of 60 PSPLIB runs; 24 of 60 synthetic 30-job LP
+  relaxations, and 10 more hit a 10 s limit); now none do, and the synthetic
+  set needs 54k pivots instead of 2.8M. New diagnostic `cost_shifts`.
+- A caller start that the root reductions accept within tolerance but the
+  user's model rejects is no longer the incumbent of the reduced search,
+  which ended `numerical_failure` ("root postsolve rejected"); the start is
+  `rejected` and the search proceeds.
+- Bounds that underflow under power-of-two scaling move outward by one
+  subnormal step instead of failing with "bound out of range after
+  power-of-two scaling".
+- A decomposed MIP stopped by a limit reported the box bound of the whole
+  model (0 on vpm1 and vpm2); it now sums the components' bounds and returns
+  the combined component points when every component has one.
+- A positive `mip_absolute_gap` or `mip_relative_gap` never stopped mixed
+  models whose incumbents fail the outward-rounded certification; the gap
+  is now measured from the independently checked incumbent in that case.
+
+### Changed
+
+- GTOC12 44-asteroid search with `profiles/suggestions.json`: the simplex
+  fixes change degenerate LP vertices and with them the trees. On 60 fresh
+  clusters (60001–60030, 70001–70030, cold) the median node ratio against
+  0.34.0 is 1.10 and 1.22, and five of 132 runs that proved within 15 s now
+  exceed it: 60017, 60018, and 80011 cold in all three repetitions (proved
+  in 26.8 s).
 
 ## [0.34.0] - 2026-11-30
 

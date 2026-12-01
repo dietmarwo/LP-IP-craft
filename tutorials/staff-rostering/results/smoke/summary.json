@@ -1,7 +1,7 @@
 {
   "chapter": "LP4",
   "preset": "smoke",
-  "seconds": 0.007864713668823242,
+  "seconds": 0.01050877571105957,
   "result": {
     "demand": [
       17,
@@ -133,7 +133,7 @@
       "iterations": 6,
       "backend": {
         "name": "native",
-        "version": "0.29.0",
+        "version": "0.34.0",
         "raw_status": "optimal",
         "start_status": "not_provided",
         "effective_options": {
@@ -187,6 +187,9 @@
           "root_heuristics": "false",
           "grouped_heuristics": "false",
           "ordered_group_cuts": "false",
+          "group_conflict_cuts": "false",
+          "group_conflict_rounds": "32",
+          "group_conflict_limit": "256",
           "choice_mass_rounds": "0",
           "choice_route_passes": "0",
           "choice_route_restarts": "1",
@@ -269,6 +272,7 @@
           "diagnostics.basis_repairs": "0",
           "diagnostics.basis_restores": "0",
           "diagnostics.cost_perturbations": "0",
+          "diagnostics.cost_shifts": "0",
           "diagnostics.component_count": "1",
           "diagnostics.component_workers": "1",
           "diagnostics.reoptimized_nodes": "0",
@@ -329,10 +333,10 @@
           "diagnostics.objective_lattice": "false",
           "numeric_threads": "1"
         },
-        "total_seconds": 0.000140246,
-        "conversion_seconds": 1.8549e-05,
-        "solve_seconds": 3.9442e-05,
-        "check_seconds": 7.623e-06,
+        "total_seconds": 0.000177104,
+        "conversion_seconds": 1.4197e-05,
+        "solve_seconds": 4.5009e-05,
+        "check_seconds": 8.463e-06,
         "time_budget_exceeded": false
       },
       "independent": {
@@ -388,7 +392,7 @@
       "iterations": 6,
       "backend": {
         "name": "native",
-        "version": "0.29.0",
+        "version": "0.34.0",
         "raw_status": "optimal",
         "start_status": "not_provided",
         "effective_options": {
@@ -442,6 +446,9 @@
           "root_heuristics": "false",
           "grouped_heuristics": "false",
           "ordered_group_cuts": "false",
+          "group_conflict_cuts": "false",
+          "group_conflict_rounds": "32",
+          "group_conflict_limit": "256",
           "choice_mass_rounds": "0",
           "choice_route_passes": "0",
           "choice_route_restarts": "1",
@@ -524,6 +531,7 @@
           "diagnostics.basis_repairs": "0",
           "diagnostics.basis_restores": "0",
           "diagnostics.cost_perturbations": "0",
+          "diagnostics.cost_shifts": "0",
           "diagnostics.component_count": "1",
           "diagnostics.component_workers": "1",
           "diagnostics.reoptimized_nodes": "0",
@@ -636,10 +644,10 @@
           "singleton_removed_rows": "0",
           "numeric_threads": "1"
         },
-        "total_seconds": 0.00011917,
-        "conversion_seconds": 3.6734e-05,
-        "solve_seconds": 2.2594e-05,
-        "check_seconds": 2.8948e-05,
+        "total_seconds": 0.000179452,
+        "conversion_seconds": 4.9603e-05,
+        "solve_seconds": 2.9092e-05,
+        "check_seconds": 4.6545e-05,
         "time_budget_exceeded": false
       },
       "independent": {
@@ -696,7 +704,7 @@
       "iterations": 6,
       "backend": {
         "name": "native",
-        "version": "0.29.0",
+        "version": "0.34.0",
         "raw_status": "optimal",
         "start_status": "not_provided",
         "effective_options": {
@@ -750,6 +758,9 @@
           "root_heuristics": "false",
           "grouped_heuristics": "false",
           "ordered_group_cuts": "false",
+          "group_conflict_cuts": "false",
+          "group_conflict_rounds": "32",
+          "group_conflict_limit": "256",
           "choice_mass_rounds": "0",
           "choice_route_passes": "0",
           "choice_route_restarts": "1",
@@ -832,6 +843,7 @@
           "diagnostics.basis_repairs": "0",
           "diagnostics.basis_restores": "0",
           "diagnostics.cost_perturbations": "0",
+          "diagnostics.cost_shifts": "0",
           "diagnostics.component_count": "1",
           "diagnostics.component_workers": "1",
           "diagnostics.reoptimized_nodes": "0",
@@ -944,10 +956,10 @@
           "singleton_removed_rows": "0",
           "numeric_threads": "1"
         },
-        "total_seconds": 8.7513e-05,
-        "conversion_seconds": 2.1777e-05,
-        "solve_seconds": 2.122e-05,
-        "check_seconds": 1.9144000000000002e-05,
+        "total_seconds": 0.000135822,
+        "conversion_seconds": 3.0477e-05,
+        "solve_seconds": 2.8695e-05,
+        "check_seconds": 3.3765e-05,
         "time_budget_exceeded": false
       },
       "independent": {

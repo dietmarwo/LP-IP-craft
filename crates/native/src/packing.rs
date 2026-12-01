@@ -1070,6 +1070,7 @@ pub(crate) fn child_settings(settings: &NativeOptions, began: Instant) -> Native
     s.root_heuristics = false;
     s.grouped_heuristics = false;
     s.ordered_group_cuts = false;
+    s.group_conflict_cuts = false;
     s.choice_mass_rounds = 0;
     s.choice_route_passes = 0;
     s.mixed_fix_trials = 0;

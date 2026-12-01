@@ -280,6 +280,33 @@ fn run_parts(
     Ok((slots, workers))
 }
 
+/// Outward sum of the components' own bounds; a component without one (not
+/// run, or stopped without a bound) contributes its trivial box bound.
+fn partial_bound(
+    model: &Model,
+    parts: &[Part],
+    slots: &[Option<SolveResult>],
+) -> Result<Option<f64>> {
+    if !crate::presolve::supported_arithmetic() {
+        return Ok(safe_dual_bound(model, &vec![0.; model.m()])?.bound);
+    }
+    let mut terms = Vec::with_capacity(parts.len());
+    for (part, slot) in parts.iter().zip(slots) {
+        let bound = match slot.as_ref().and_then(|r| r.best_bound) {
+            Some(b) => Some(b),
+            None => safe_dual_bound(&part.model, &vec![0.; part.model.m()])?.bound,
+        };
+        let Some(b) = bound else {
+            return Ok(None);
+        };
+        terms.push((oriented(model, b), 1.));
+    }
+    Ok(
+        incumbent::dot(terms.into_iter(), oriented(model, model.objective_offset()))
+            .map(|v| oriented(model, v.0)),
+    )
+}
+
 pub(crate) fn solve_if_separable(
     settings: &NativeOptions,
     model: &Model,
@@ -310,6 +337,9 @@ pub(crate) fn solve_if_separable(
     if !complete && status == Status::Optimal {
         status = Status::Unknown;
     }
+    // A component's own failure is named by its own diagnostics; these are
+    // the checks of the combined point.
+    let mut failure_site: Option<&'static str> = None;
     let mut report = BackendReport::new("native");
     report.version = Some(env!("CARGO_PKG_VERSION").into());
     report.start_status = if start.is_none() {
@@ -425,6 +455,7 @@ pub(crate) fn solve_if_separable(
         let evaluation = check::evaluate(model, &x, &options.tolerances)?;
         if !evaluation.feasible_candidate {
             status = Status::NumericalFailure;
+            failure_site = Some("component_point_rejected");
         }
         if !model.is_mip() {
             let mut at = vec![0.; model.n()];
@@ -440,6 +471,7 @@ pub(crate) fn solve_if_separable(
             };
             if !accepted(model, model.variables(), &x, &duals, options, settings) {
                 status = Status::NumericalFailure;
+                failure_site = Some("component_duals_rejected");
             }
             out.best_bound = safe_dual_bound(model, &duals.row_duals)?.bound;
             out.duals = Some(duals);
@@ -457,14 +489,41 @@ pub(crate) fn solve_if_separable(
         out.candidate = Some(x);
         out.evaluation = Some(evaluation);
     } else if model.is_mip() && status != Status::Infeasible {
-        if let Some(s) = start {
-            let e = check::evaluate(model, &s.primal, &options.tolerances)?;
+        // When every component has a point, together they form one.
+        let mut combined = None;
+        if slots
+            .iter()
+            .all(|r| r.as_ref().is_some_and(|r| r.candidate.is_some()))
+        {
+            let mut x = vec![0.; model.n()];
+            for (part, result) in parts.iter().zip(&slots) {
+                let point = result
+                    .as_ref()
+                    .and_then(|r| r.candidate.as_ref())
+                    .expect("checked");
+                for (&j, &v) in part.columns.iter().zip(point) {
+                    x[j] = v;
+                }
+            }
+            let e = check::evaluate(model, &x, &options.tolerances)?;
             if e.feasible_candidate {
-                out.candidate = Some(s.primal.clone());
-                out.evaluation = Some(e);
+                combined = Some((x, e));
             }
         }
-        out.best_bound = safe_dual_bound(model, &vec![0.; model.m()])?.bound;
+        if let Some(s) = start {
+            let e = check::evaluate(model, &s.primal, &options.tolerances)?;
+            let better = combined
+                .as_ref()
+                .is_none_or(|(_, c)| oriented(model, e.objective) < oriented(model, c.objective));
+            if e.feasible_candidate && better {
+                combined = Some((s.primal.clone(), e));
+            }
+        }
+        if let Some((x, e)) = combined {
+            out.candidate = Some(x);
+            out.evaluation = Some(e);
+        }
+        out.best_bound = partial_bound(model, &parts, &slots)?;
     }
     if status == Status::Optimal {
         if let (Some(e), Some(b)) = (&out.evaluation, out.best_bound) {
@@ -472,6 +531,7 @@ pub(crate) fn solve_if_separable(
                 < -settings.dual_tolerance * (1. + e.objective.abs())
             {
                 status = Status::NumericalFailure;
+                failure_site = Some("component_incumbent_below_bound");
             }
         }
     }
@@ -481,6 +541,12 @@ pub(crate) fn solve_if_separable(
         parts.len(),
         status.as_str()
     );
+    if let Some(site) = failure_site.filter(|_| status == Status::NumericalFailure) {
+        out.message.push_str(&format!("; failed check: {site}"));
+        out.backend
+            .effective_options
+            .push(("diagnostics.failure_site".into(), site.into()));
+    }
     out.backend.raw_status = Some(status.as_str().into());
     out.backend.check_seconds += checks.elapsed().as_secs_f64();
     out.backend.total_seconds = started.elapsed().as_secs_f64();

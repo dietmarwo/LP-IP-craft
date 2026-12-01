@@ -80,6 +80,8 @@ pub(crate) struct Stats {
     pub repairs: u64,
     pub restores: u64,
     pub perturbations: u64,
+    /// Entering columns whose cost was shifted to make their reduced cost zero.
+    pub cost_shifts: u64,
 }
 
 /// A basis with nonbasic states and steepest-edge weights.
@@ -296,8 +298,8 @@ impl Lp {
         let mut lower = vec![0.0; n + m];
         let mut upper = vec![0.0; n + m];
         for (k, &i) in rows.iter().enumerate() {
-            lower[n + k] = scaled(model.rows().lower[i] - shift[k], row_scale[k])?;
-            upper[n + k] = scaled(model.rows().upper[i] - shift[k], row_scale[k])?;
+            lower[n + k] = scaled(model.rows().lower[i] - shift[k], row_scale[k], Side::Lower)?;
+            upper[n + k] = scaled(model.rows().upper[i] - shift[k], row_scale[k], Side::Upper)?;
         }
         let feasibility = 0.1 * controls.feasibility;
         let dual = 0.1 * controls.dual;
@@ -476,15 +478,15 @@ impl Lp {
 
     /// Replaces the bounds of LP row `k` (original units). The basis is kept.
     pub fn set_row_bounds(&mut self, k: usize, lower: f64, upper: f64) -> Result<()> {
-        let l = scaled(lower - self.shift[k], self.row_scale[k])?;
-        let u = scaled(upper - self.shift[k], self.row_scale[k])?;
+        let l = scaled(lower - self.shift[k], self.row_scale[k], Side::Lower)?;
+        let u = scaled(upper - self.shift[k], self.row_scale[k], Side::Upper)?;
         self.assign_bounds(self.n + k, l, u);
         Ok(())
     }
 
     fn set_lp_bound(&mut self, j: usize, lower: f64, upper: f64) -> Result<()> {
-        let l = scaled(lower, 1.0 / self.col_scale[j])?;
-        let u = scaled(upper, 1.0 / self.col_scale[j])?;
+        let l = scaled(lower, 1.0 / self.col_scale[j], Side::Lower)?;
+        let u = scaled(upper, 1.0 / self.col_scale[j], Side::Upper)?;
         self.assign_bounds(j, l, u);
         Ok(())
     }
@@ -946,10 +948,11 @@ impl Lp {
         }
         let lu = self.lu.as_mut().expect("factorized basis");
         lu.btran(&mut self.pi);
-        // A basic logical column −e_i forces π_i = 0 exactly.
+        // A basic logical column −e_i fixes π_i = −c_i exactly; its cost is
+        // zero unless perturbed or shifted.
         for k in 0..self.m {
             if self.state[n + k] == State::Basic {
-                self.pi[k] = 0.0;
+                self.pi[k] = 0.0 - self.cost[n + k];
             }
         }
         let work = if self.execution.threads() > 1 {
@@ -1348,6 +1351,22 @@ impl Lp {
             self.work.fill(0.0);
             for t in 0..self.flips.len() {
                 let j = self.flips[t];
+                // A breakpoint whose reduced cost already has the wrong sign
+                // (within the Harris tolerance) lies at a negative step. The
+                // cost shift puts it at zero, so passing it cannot lower the
+                // dual objective; otherwise such near-zero columns can flip
+                // back and forth in a cycle of positive steps.
+                let wrong = match self.state[j] {
+                    State::Lower => self.d[j] < 0.,
+                    State::Upper => self.d[j] > 0.,
+                    _ => false,
+                };
+                if wrong {
+                    self.cost[j] -= self.d[j];
+                    self.d[j] = 0.;
+                    self.perturbed = true;
+                    self.stats.cost_shifts += 1;
+                }
                 let old = self.value(j);
                 self.state[j] = if self.state[j] == State::Lower {
                     State::Upper
@@ -1396,6 +1415,16 @@ impl Lp {
             }
         }
         self.d[p] = -t;
+        // A Harris step that is clamped at zero leaves the entering column
+        // with a slightly wrong-signed reduced cost. Shift its cost so the
+        // updated duals stay those of the current costs; zeroing `d[q]` alone
+        // makes them drift from the recomputed ones at every refactorization.
+        let residual = self.d[q];
+        if residual.abs() > 1e-14 {
+            self.cost[q] -= residual;
+            self.perturbed = true;
+            self.stats.cost_shifts += 1;
+        }
         self.d[q] = 0.0;
         if self.controls.steepest_edge {
             let _weights = crate::profile::enter("edge_weights");
@@ -1980,18 +2009,35 @@ impl Lp {
 }
 
 /// `v * scale` for a finite or infinite bound; finite bounds must stay finite.
-fn scaled(v: f64, scale: f64) -> Result<f64> {
+#[derive(Clone, Copy)]
+enum Side {
+    Lower,
+    Upper,
+}
+
+/// A bound times a power-of-two scale. The product is exact unless it is
+/// subnormal; an inexact one, an underflow to zero included, moves outward
+/// by one subnormal step, so the scaled LP still relaxes the bound.
+fn scaled(v: f64, scale: f64, side: Side) -> Result<f64> {
     if !v.is_finite() {
         return Ok(v);
     }
     let s = v * scale;
-    if s.is_finite() && (s != 0.0 || v == 0.0) {
-        Ok(s)
-    } else {
-        Err(Error::Unsupported(
+    if !s.is_finite() {
+        return Err(Error::Unsupported(
             "bound out of range after power-of-two scaling".into(),
-        ))
+        ));
     }
+    if s / scale == v {
+        return Ok(s);
+    }
+    // |s| is subnormal, where neighbours are one smallest step apart.
+    let step = f64::from_bits(1);
+    Ok(match side {
+        Side::Lower if s / scale > v => s - step,
+        Side::Upper if s / scale < v => s + step,
+        _ => s,
+    })
 }
 
 /// Geometric-mean row and column scaling followed by column equilibration,
@@ -2144,6 +2190,83 @@ mod tests {
         }
         assert!(lps[0].stats.row_pricings > 0);
         assert!(lps[1].stats.column_pricings > 0);
+    }
+
+    #[test]
+    fn basic_logicals_keep_zero_reduced_cost_under_perturbed_costs() {
+        let n = 3;
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![1., 2., 3.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; n], vec![1.; n]),
+            kinds: vec![VariableKind::Continuous; n],
+            matrix: CsrMatrix::from_dense(3, n, &[2., 1., 0., 1., 3., 1., 0., 1., 4.]).unwrap(),
+            rows: Bounds::new(vec![f64::NEG_INFINITY; 3], vec![4.; 3]),
+        })
+        .unwrap();
+        let mut lp = Lp::new(&model, &[true; 3], &[true; 3], controls()).unwrap();
+        // Columns 0 and 2 and the logical of row 1 are basic.
+        lp.basic = vec![0, n + 1, 2];
+        lp.state = vec![
+            State::Basic,
+            State::Lower,
+            State::Basic,
+            State::Upper,
+            State::Basic,
+            State::Upper,
+        ];
+        lp.refactor().unwrap();
+        // A perturbed or shifted logical cost, as `perturb` and `pivot` leave them.
+        lp.cost[n + 1] = 3e-6;
+        lp.cost[0] += 1e-6;
+        lp.compute_dual();
+        assert_eq!(lp.pi[1], -3e-6);
+        for &j in &[0, 2] {
+            let mut d = lp.cost[j];
+            for e in lp.col_start[j]..lp.col_start[j + 1] {
+                d -= lp.col_value[e] * lp.pi[lp.col_index[e]];
+            }
+            assert!(d.abs() < 1e-15, "basic column {j}: {d}");
+        }
+        // Nonbasic reduced costs follow from the same prices.
+        let mut d1 = lp.cost[1];
+        for e in lp.col_start[1]..lp.col_start[2] {
+            d1 -= lp.col_value[e] * lp.pi[lp.col_index[e]];
+        }
+        assert!((lp.d[1] - d1).abs() < 1e-15);
+        assert!((lp.d[n] - (lp.cost[n] + lp.pi[0])).abs() < 1e-15);
+    }
+
+    #[test]
+    fn subnormal_bounds_round_outward_after_scaling() {
+        let tiny = f64::from_bits(1);
+        let quarter = 0.25;
+        // Exact products, subnormal ones included, are kept.
+        assert_eq!(scaled(8. * tiny, quarter, Side::Lower).unwrap(), 2. * tiny);
+        assert_eq!(scaled(-3., quarter, Side::Upper).unwrap(), -0.75);
+        // Underflow and inexact subnormal products move outward.
+        assert_eq!(scaled(tiny, quarter, Side::Lower).unwrap(), 0.);
+        assert_eq!(scaled(tiny, quarter, Side::Upper).unwrap(), tiny);
+        assert_eq!(scaled(-tiny, quarter, Side::Lower).unwrap(), -tiny);
+        assert_eq!(scaled(-tiny, quarter, Side::Upper).unwrap(), 0.);
+        assert_eq!(scaled(3. * tiny, 0.5, Side::Lower).unwrap(), tiny);
+        assert_eq!(scaled(3. * tiny, 0.5, Side::Upper).unwrap(), 2. * tiny);
+        assert!(scaled(f64::MAX, 4., Side::Upper).is_err());
+        // A row bound of the smallest subnormal under a 1/1024 row scale.
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![1., 1.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; 2], vec![1.; 2]),
+            kinds: vec![VariableKind::Continuous; 2],
+            matrix: CsrMatrix::from_dense(1, 2, &[1024., 1024.]).unwrap(),
+            rows: Bounds::new(vec![tiny], vec![f64::INFINITY]),
+        })
+        .unwrap();
+        let (status, lp) = solve(&model);
+        assert_eq!(status, Status::Optimal);
+        assert!(lp.lower[2] <= tiny * lp.row_scale[0]);
     }
 
     #[test]

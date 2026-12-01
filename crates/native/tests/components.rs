@@ -37,3 +37,44 @@ fn component_reports_have_unique_keys_and_actual_worker_counts() {
         );
     }
 }
+
+/// When not every component finishes, the whole bound is the outward sum of
+/// the components' own bounds (a component that did not run contributes its
+/// box bound), not the box bound of the whole model.
+#[test]
+fn stopped_decomposition_keeps_the_component_bounds() {
+    // Component A: x0 + x1 >= 1, min 3 x0 + 4 x1 (bound 3). Component B: a
+    // knapsack cover whose optimum is 37; the whole optimum is 40.
+    let a = [5., 7., 9., 11., 13., 15.];
+    let mut dense = vec![0.; 16];
+    dense[0] = 1.;
+    dense[1] = 1.;
+    dense[10..16].copy_from_slice(&a);
+    let m = Model::new(ModelData {
+        sense: Sense::Minimize,
+        objective: vec![3., 4., 6., 8., 11., 13., 16., 18.],
+        objective_offset: 0.,
+        variables: Bounds::new(vec![0.; 8], vec![1.; 8]),
+        kinds: vec![VariableKind::Binary; 8],
+        matrix: CsrMatrix::from_dense(2, 8, &dense).unwrap(),
+        rows: Bounds::new(vec![1., 31.], vec![f64::INFINITY; 2]),
+    })
+    .unwrap();
+    let solve = |node_limit| {
+        NativeSolver::new(NativeOptions {
+            node_limit,
+            decomposition_min_variables: 1,
+            component_threads: 1,
+            ..Default::default()
+        })
+        .solve(&m, &Options::default(), None, &CancellationToken::default())
+        .unwrap()
+    };
+    let full = solve(None);
+    assert_eq!(full.status, Status::Optimal);
+    assert_eq!(full.evaluation.unwrap().objective, 40.);
+    let stopped = solve(Some(1));
+    assert_eq!(stopped.status, Status::NodeLimit);
+    let bound = stopped.best_bound.unwrap();
+    assert!((3. ..=40.).contains(&bound), "{bound}");
+}

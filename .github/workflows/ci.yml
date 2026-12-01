@@ -117,6 +117,9 @@ jobs:
       # The proof-search options: every rule forced on, and the 44-asteroid
       # profile, against SciPy's MILP optimum and exhaustive tiny schedules.
       - run: python benchmarks/gtoc12/validate_proofs.py --cases 120 > proof-options-oracle.json
+      # Clique cuts from rows that link two exactly-one groups (opt-in),
+      # against the exact optimum by enumeration.
+      - run: python benchmarks/scheduling/validate_conflicts.py --cases 300 > conflicts-oracle.json
       # Recorded fixings and prunes against committed exact SCIP results: the
       # structural checks, verdicts, controls and tampered records (no SCIP).
       - run: python benchmarks/exact-decisions/verify.py report --check > exact-decisions.json

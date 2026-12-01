@@ -17,6 +17,7 @@ mod dense;
 mod diagnostics;
 mod dyadic;
 mod ft;
+mod group_conflicts;
 mod grouped;
 mod heuristic_budget;
 mod incumbent;
@@ -270,6 +271,15 @@ pub struct NativeOptions {
     pub grouped_heuristics: bool,
     /// Add incompatibility cliques from comparisons of exactly-one group values.
     pub ordered_group_cuts: bool,
+    /// Separate clique cuts at the root from rows that link two exactly-one
+    /// groups, directly or through defined dates (for example precedence rows
+    /// of time-indexed schedules). Opt-in; inactive on models without such
+    /// rows.
+    pub group_conflict_cuts: bool,
+    /// Root LP rounds of `group_conflict_cuts`.
+    pub group_conflict_rounds: usize,
+    /// Cuts added per round by `group_conflict_cuts`.
+    pub group_conflict_limit: usize,
     /// Bounded root rounds for verified absolute differences of one-hot choices.
     pub choice_mass_rounds: usize,
     /// Incumbent improvement passes over recognized chains of one-hot choices.
@@ -447,6 +457,9 @@ impl Default for NativeOptions {
             root_heuristics: false,
             grouped_heuristics: false,
             ordered_group_cuts: false,
+            group_conflict_cuts: false,
+            group_conflict_rounds: 32,
+            group_conflict_limit: 256,
             choice_mass_rounds: 0,
             choice_route_passes: 0,
             choice_route_restarts: 1,
@@ -1388,10 +1401,20 @@ fn gap_reached(
     result: &SolveResult,
     bound: Option<f64>,
 ) -> bool {
-    if !settings.has_gap_limit() || !pool.upper.is_finite() {
+    if !settings.has_gap_limit() {
         return false;
     }
     let (Some(bound), Some(e)) = (bound, result.evaluation.as_ref()) else {
+        return false;
+    };
+    // The independently checked incumbent stands in when none passed the
+    // outward-rounded certification (equality rows with continuous columns
+    // rarely do); its own tolerance check is the documented contract.
+    let upper = if pool.upper.is_finite() {
+        pool.upper
+    } else if e.feasible_candidate {
+        oriented(model, e.objective)
+    } else {
         return false;
     };
     let within = |gap: lp_ip_craft::Gap| {
@@ -1404,7 +1427,7 @@ fn gap_reached(
                     .mip_relative_gap
                     .is_some_and(|limit| limit > 0.0 && gap.relative <= limit))
     };
-    within(lp_ip_craft::Gap::new(Sense::Minimize, pool.upper, bound))
+    within(lp_ip_craft::Gap::new(Sense::Minimize, upper, bound))
         && within(lp_ip_craft::Gap::new(
             Sense::Minimize,
             oriented(model, e.objective),
@@ -1727,6 +1750,9 @@ impl NativeSolver {
         let mut unresolved_leaf = f64::INFINITY;
         let mut consecutive_dive = 0usize;
         let mut status = Status::Optimal;
+        // Which check ended the solve with `numerical_failure`; reported in
+        // the message and as `diagnostics.failure_site`.
+        let mut failure_site: Option<&'static str> = None;
         let mut lp: Option<Lp> = None;
         let (mut removed_rows, mut removed_columns) = (0usize, 0usize);
         loop {
@@ -1935,6 +1961,7 @@ impl NativeSolver {
                 counters.propagated_infeasible += 1;
                 if node.depth == 0 {
                     status = if result.candidate.is_some() {
+                        failure_site = Some("root_propagation_infeasible_with_incumbent");
                         Status::NumericalFailure
                     } else {
                         Status::Infeasible
@@ -2145,6 +2172,7 @@ impl NativeSolver {
             if s == Status::Infeasible {
                 if model.is_mip() && result.nodes == 1 {
                     status = if result.candidate.is_some() {
+                        failure_site = Some("root_lp_infeasible_with_incumbent");
                         Status::NumericalFailure
                     } else {
                         Status::Infeasible
@@ -2182,6 +2210,9 @@ impl NativeSolver {
                 } else {
                     s
                 };
+                if status == Status::NumericalFailure {
+                    failure_site = Some("node_lp_numerical_failure");
+                }
                 serial += 1;
                 open.push(Open {
                     key: node.bound.unwrap_or(f64::NEG_INFINITY),
@@ -2204,6 +2235,7 @@ impl NativeSolver {
                     );
                 }
                 status = Status::NumericalFailure;
+                failure_site = Some("node_lp_rejected_by_checks");
                 all_bounds = false;
                 break;
             }
@@ -2757,6 +2789,7 @@ impl NativeSolver {
                 )? {
                     if !settings.repair_integral_leaves {
                         status = Status::NumericalFailure;
+                        failure_site = Some("integral_leaf_rejected");
                         all_bounds = false;
                         break;
                     }
@@ -2873,6 +2906,7 @@ impl NativeSolver {
         if model.is_mip() {
             if status == Status::Optimal && unresolved_leaf < pool.upper {
                 status = Status::NumericalFailure;
+                failure_site = Some("unresolved_leaf_below_incumbent");
             }
             for o in open.iter().map(|o| &o.node).chain(dive.as_ref()) {
                 if let Some(b) = o.bound {
@@ -2904,9 +2938,11 @@ impl NativeSolver {
                             result.evaluation = Some(e);
                         } else {
                             status = Status::NumericalFailure;
+                            failure_site = Some("incumbent_below_bound");
                         }
                     } else {
                         status = Status::NumericalFailure;
+                        failure_site = Some("incumbent_below_bound");
                     }
                 }
             }
@@ -2929,6 +2965,7 @@ impl NativeSolver {
                 ("basis_repairs", stats.repairs),
                 ("basis_restores", stats.restores),
                 ("cost_perturbations", stats.perturbations),
+                ("cost_shifts", stats.cost_shifts),
                 ("component_count", 1),
                 ("component_workers", 1),
                 ("reoptimized_nodes", counters.warm_nodes),
@@ -3029,6 +3066,13 @@ impl NativeSolver {
             "Native dual simplex numerical solve: {} (not an exact certificate)",
             status.as_str()
         );
+        if let Some(site) = failure_site.filter(|_| status == Status::NumericalFailure) {
+            result.message.push_str(&format!("; failed check: {site}"));
+            result
+                .backend
+                .effective_options
+                .push(("diagnostics.failure_site".into(), site.into()));
+        }
         result.backend.raw_status = Some(status.as_str().into());
         result.backend.total_seconds = budget.start.elapsed().as_secs_f64();
         result.backend.time_budget_exceeded = settings
@@ -3679,6 +3723,9 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
         ("root_heuristics", s.root_heuristics.to_string()),
         ("grouped_heuristics", s.grouped_heuristics.to_string()),
         ("ordered_group_cuts", s.ordered_group_cuts.to_string()),
+        ("group_conflict_cuts", s.group_conflict_cuts.to_string()),
+        ("group_conflict_rounds", s.group_conflict_rounds.to_string()),
+        ("group_conflict_limit", s.group_conflict_limit.to_string()),
         ("choice_mass_rounds", s.choice_mass_rounds.to_string()),
         ("choice_route_passes", s.choice_route_passes.to_string()),
         ("choice_route_restarts", s.choice_route_restarts.to_string()),

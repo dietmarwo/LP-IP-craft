@@ -24,7 +24,11 @@ def test_component_global_node_budget_and_start():
     m=make(c=[3.,2.,5.,1.],a=[[1.,1.,0.,0.],[0.,0.,1.,1.]],up=[1.]*4,ru=[1.5,1.5],kinds=["binary"]*4)
     r=solve(m,backend="native",start=[0.]*4,backend_options=controls(node_limit=1))
     assert r.status=="node_limit" and r.nodes<=1
-    assert r.candidate==[0.]*4 and r.evaluation.feasible_candidate
+    assert r.evaluation.feasible_candidate and r.evaluation.objective>=0.
+    # The finished component's point joins the start of the other one, and
+    # the bound sums the component bounds (3 + 6), not the whole box (11).
+    assert r.candidate==[1.,0.,0.,0.] and r.evaluation.objective==3.
+    assert r.best_bound==pytest.approx(9.)
 
 def test_component_status_composition():
     # The first block is unbounded; the second is infeasible. Together infeasible.
