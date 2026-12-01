@@ -476,6 +476,7 @@ fn native_settings(
             "gmi_cuts" => settings.gmi_cuts = field(&value, &key)?,
             "adaptive_root" => settings.adaptive_root = field(&value, &key)?,
             "objective_cutoff_bounds" => settings.objective_cutoff_bounds = field(&value, &key)?,
+            "one_sided_mip" => settings.one_sided_mip = field(&value, &key)?,
             "balance_chain_heuristic" => settings.balance_chain_heuristic = field(&value, &key)?,
             "balance_chain_cuts" => {
                 use lp_ip_craft_native::BalanceChainCuts;
@@ -493,6 +494,9 @@ fn native_settings(
                 settings.integer_equality_presolve = field(&value, &key)?
             }
             "mir_cuts" => settings.mir_cuts = field(&value, &key)?,
+            "flow_cover_cuts" => settings.flow_cover_cuts = field(&value, &key)?,
+            "root_cut_family_quota" => settings.root_cut_family_quota = field(&value, &key)?,
+            "lot_sizing_cut_rounds" => settings.lot_sizing_cut_rounds = field(&value, &key)?,
             "mip_cut_rounds" => settings.mip_cut_rounds = field(&value, &key)?,
             "mip_cut_limit" => settings.mip_cut_limit = field(&value, &key)?,
             "cut_exact_work" => settings.cut_exact_work = field(&value, &key)?,

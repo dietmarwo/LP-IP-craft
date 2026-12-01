@@ -1,7 +1,7 @@
 {
   "chapter": "LP8",
   "preset": "smoke",
-  "seconds": 0.048258304595947266,
+  "seconds": 0.04978489875793457,
   "result": {
     "scenarios": [
       20,
@@ -115,6 +115,10 @@
           "mip_presolve_rounds": "8",
           "gmi_cuts": "false",
           "mir_cuts": "false",
+          "flow_cover_cuts": "false",
+          "root_cut_family_quota": "false",
+          "lot_sizing_cut_rounds": "0",
+          "one_sided_mip": "false",
           "mip_cut_rounds": "8",
           "mip_cut_limit": "16",
           "cut_exact_work": "4000000",
@@ -267,10 +271,10 @@
           "diagnostics.objective_lattice": "false",
           "numeric_threads": "1"
         },
-        "total_seconds": 0.000157521,
-        "conversion_seconds": 1.3739e-05,
-        "solve_seconds": 3.6486e-05,
-        "check_seconds": 9.096e-06,
+        "total_seconds": 0.000210619,
+        "conversion_seconds": 1.4050000000000001e-05,
+        "solve_seconds": 3.6849e-05,
+        "check_seconds": 7.723e-06,
         "time_budget_exceeded": false
       },
       "independent": {
@@ -505,6 +509,10 @@
               "mip_presolve_rounds": "8",
               "gmi_cuts": "false",
               "mir_cuts": "false",
+              "flow_cover_cuts": "false",
+              "root_cut_family_quota": "false",
+              "lot_sizing_cut_rounds": "0",
+              "one_sided_mip": "false",
               "mip_cut_rounds": "8",
               "mip_cut_limit": "16",
               "cut_exact_work": "4000000",
@@ -657,10 +665,10 @@
               "diagnostics.objective_lattice": "false",
               "numeric_threads": "1"
             },
-            "total_seconds": 0.000151617,
-            "conversion_seconds": 1.1163e-05,
-            "solve_seconds": 5.4917e-05,
-            "check_seconds": 1.0252e-05,
+            "total_seconds": 0.000172301,
+            "conversion_seconds": 1.241e-05,
+            "solve_seconds": 6.2046e-05,
+            "check_seconds": 1.0241e-05,
             "time_budget_exceeded": false
           },
           "independent": {

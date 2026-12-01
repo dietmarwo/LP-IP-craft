@@ -81,3 +81,12 @@ The optional Boolean fields `adaptive_root` and `integer_equality_presolve` defa
 The separate `objective_cutoff_bounds` field also defaults to false and uses
 the same master switch. It can admit additional MIPs under a checked
 incumbent cutoff. [Objective-implied MIP bounds](api.md#objective-implied-mip-bounds-since-0320). See the [native option details](api.md#optional-root-cut-selection-and-integer-equalities-since-0310).
+
+`one_sided_mip` opts into serial MIP search with finite discrete domains
+and one-sided continuous bounds. The payload can use it with either
+setting of `presolve`. Missing sides in the model artifact still use JSON
+`null`. [One-sided continuous bounds](api.md#one-sided-continuous-mip-bounds).
+
+`lot_sizing_cut_rounds` is an optional integer from 0 to 32. A positive value
+enables interval-demand separation when presolve recognizes production,
+stock or backlog balances with setup links. [Lot-sizing interval cuts](api.md#lot-sizing-interval-cuts).

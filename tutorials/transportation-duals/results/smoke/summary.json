@@ -1,7 +1,7 @@
 {
   "chapter": "LP5",
   "preset": "smoke",
-  "seconds": 0.005567312240600586,
+  "seconds": 0.009042978286743164,
   "result": {
     "costs": [
       [
@@ -137,6 +137,10 @@
           "mip_presolve_rounds": "8",
           "gmi_cuts": "false",
           "mir_cuts": "false",
+          "flow_cover_cuts": "false",
+          "root_cut_family_quota": "false",
+          "lot_sizing_cut_rounds": "0",
+          "one_sided_mip": "false",
           "mip_cut_rounds": "8",
           "mip_cut_limit": "16",
           "cut_exact_work": "4000000",
@@ -289,10 +293,10 @@
           "diagnostics.objective_lattice": "false",
           "numeric_threads": "1"
         },
-        "total_seconds": 0.00016482,
-        "conversion_seconds": 1.4588e-05,
-        "solve_seconds": 4.2543e-05,
-        "check_seconds": 9.031e-06,
+        "total_seconds": 0.000302164,
+        "conversion_seconds": 2.2224e-05,
+        "solve_seconds": 5.7873e-05,
+        "check_seconds": 1.2825e-05,
         "time_budget_exceeded": false
       },
       "independent": {
@@ -427,6 +431,10 @@
           "mip_presolve_rounds": "8",
           "gmi_cuts": "false",
           "mir_cuts": "false",
+          "flow_cover_cuts": "false",
+          "root_cut_family_quota": "false",
+          "lot_sizing_cut_rounds": "0",
+          "one_sided_mip": "false",
           "mip_cut_rounds": "8",
           "mip_cut_limit": "16",
           "cut_exact_work": "4000000",
@@ -579,10 +587,10 @@
           "diagnostics.objective_lattice": "false",
           "numeric_threads": "1"
         },
-        "total_seconds": 0.00015661,
-        "conversion_seconds": 7.705e-06,
-        "solve_seconds": 6.239e-05,
-        "check_seconds": 5.903e-06,
+        "total_seconds": 0.000181834,
+        "conversion_seconds": 1.065e-05,
+        "solve_seconds": 4.2585e-05,
+        "check_seconds": 7.876e-06,
         "time_budget_exceeded": false
       },
       "independent": {
@@ -693,6 +701,10 @@
           "mip_presolve_rounds": "8",
           "gmi_cuts": "false",
           "mir_cuts": "false",
+          "flow_cover_cuts": "false",
+          "root_cut_family_quota": "false",
+          "lot_sizing_cut_rounds": "0",
+          "one_sided_mip": "false",
           "mip_cut_rounds": "8",
           "mip_cut_limit": "16",
           "cut_exact_work": "4000000",
@@ -857,6 +869,9 @@
           "diagnostics.gmi_cuts": "0",
           "diagnostics.root_small_gap_skips": "0",
           "diagnostics.mir_cuts": "0",
+          "diagnostics.flow_cover_cuts": "0",
+          "diagnostics.lot_sizing_cuts": "0",
+          "diagnostics.lot_sizing_pivots": "0",
           "diagnostics.choice_mass_cuts": "0",
           "diagnostics.choice_precedence_rows": "0",
           "diagnostics.choice_precedence_signs": "0",
@@ -897,10 +912,10 @@
           "singleton_removed_rows": "0",
           "numeric_threads": "1"
         },
-        "total_seconds": 0.000197875,
-        "conversion_seconds": 5.9865e-05,
-        "solve_seconds": 3.7980000000000006e-05,
-        "check_seconds": 5.1148999999999994e-05,
+        "total_seconds": 0.000304671,
+        "conversion_seconds": 8.7704e-05,
+        "solve_seconds": 5.441200000000001e-05,
+        "check_seconds": 8.331699999999999e-05,
         "time_budget_exceeded": false
       },
       "independent": {
@@ -1037,6 +1052,10 @@
               "mip_presolve_rounds": "8",
               "gmi_cuts": "false",
               "mir_cuts": "false",
+              "flow_cover_cuts": "false",
+              "root_cut_family_quota": "false",
+              "lot_sizing_cut_rounds": "0",
+              "one_sided_mip": "false",
               "mip_cut_rounds": "8",
               "mip_cut_limit": "16",
               "cut_exact_work": "4000000",
@@ -1189,10 +1208,10 @@
               "diagnostics.objective_lattice": "false",
               "numeric_threads": "1"
             },
-            "total_seconds": 0.000109088,
-            "conversion_seconds": 7.57e-06,
-            "solve_seconds": 2.6349e-05,
-            "check_seconds": 5.91e-06,
+            "total_seconds": 0.000161277,
+            "conversion_seconds": 1.1373e-05,
+            "solve_seconds": 3.7264e-05,
+            "check_seconds": 7.646e-06,
             "time_budget_exceeded": false
           },
           "independent": {
@@ -1328,6 +1347,10 @@
               "mip_presolve_rounds": "8",
               "gmi_cuts": "false",
               "mir_cuts": "false",
+              "flow_cover_cuts": "false",
+              "root_cut_family_quota": "false",
+              "lot_sizing_cut_rounds": "0",
+              "one_sided_mip": "false",
               "mip_cut_rounds": "8",
               "mip_cut_limit": "16",
               "cut_exact_work": "4000000",
@@ -1480,10 +1503,10 @@
               "diagnostics.objective_lattice": "false",
               "numeric_threads": "1"
             },
-            "total_seconds": 9.6887e-05,
-            "conversion_seconds": 7.052e-06,
-            "solve_seconds": 2.2418e-05,
-            "check_seconds": 4.757e-06,
+            "total_seconds": 0.000140632,
+            "conversion_seconds": 9.763000000000001e-06,
+            "solve_seconds": 3.1007e-05,
+            "check_seconds": 6.718e-06,
             "time_budget_exceeded": false
           },
           "independent": {
@@ -1619,6 +1642,10 @@
               "mip_presolve_rounds": "8",
               "gmi_cuts": "false",
               "mir_cuts": "false",
+              "flow_cover_cuts": "false",
+              "root_cut_family_quota": "false",
+              "lot_sizing_cut_rounds": "0",
+              "one_sided_mip": "false",
               "mip_cut_rounds": "8",
               "mip_cut_limit": "16",
               "cut_exact_work": "4000000",
@@ -1771,10 +1798,10 @@
               "diagnostics.objective_lattice": "false",
               "numeric_threads": "1"
             },
-            "total_seconds": 0.000103977,
-            "conversion_seconds": 4.998e-06,
-            "solve_seconds": 1.7914e-05,
-            "check_seconds": 3.391e-06,
+            "total_seconds": 0.000130364,
+            "conversion_seconds": 8.316e-06,
+            "solve_seconds": 2.8379e-05,
+            "check_seconds": 5.76e-06,
             "time_budget_exceeded": false
           },
           "independent": {
@@ -1910,6 +1937,10 @@
               "mip_presolve_rounds": "8",
               "gmi_cuts": "false",
               "mir_cuts": "false",
+              "flow_cover_cuts": "false",
+              "root_cut_family_quota": "false",
+              "lot_sizing_cut_rounds": "0",
+              "one_sided_mip": "false",
               "mip_cut_rounds": "8",
               "mip_cut_limit": "16",
               "cut_exact_work": "4000000",
@@ -2062,10 +2093,10 @@
               "diagnostics.objective_lattice": "false",
               "numeric_threads": "1"
             },
-            "total_seconds": 9.4025e-05,
-            "conversion_seconds": 6.185e-06,
-            "solve_seconds": 2.0485e-05,
-            "check_seconds": 4.205e-06,
+            "total_seconds": 0.000137301,
+            "conversion_seconds": 8.575999999999999e-06,
+            "solve_seconds": 3.0319e-05,
+            "check_seconds": 6.175e-06,
             "time_budget_exceeded": false
           },
           "independent": {
@@ -2211,6 +2242,10 @@
           "mip_presolve_rounds": "8",
           "gmi_cuts": "false",
           "mir_cuts": "false",
+          "flow_cover_cuts": "false",
+          "root_cut_family_quota": "false",
+          "lot_sizing_cut_rounds": "0",
+          "one_sided_mip": "false",
           "mip_cut_rounds": "8",
           "mip_cut_limit": "16",
           "cut_exact_work": "4000000",
@@ -2363,10 +2398,10 @@
           "diagnostics.objective_lattice": "false",
           "numeric_threads": "1"
         },
-        "total_seconds": 0.000146167,
-        "conversion_seconds": 6.29e-06,
-        "solve_seconds": 2.2163e-05,
-        "check_seconds": 4.3291e-05,
+        "total_seconds": 0.000142331,
+        "conversion_seconds": 9.278e-06,
+        "solve_seconds": 3.4069e-05,
+        "check_seconds": 7.044e-06,
         "time_budget_exceeded": false
       },
       "independent": {

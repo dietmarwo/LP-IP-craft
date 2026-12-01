@@ -27,6 +27,7 @@ pub(crate) struct Stats {
     pub rejected: u64,
     pub work: u64,
     pub gmi_work: u64,
+    pub flow_work: u64,
     pub vubs: u64,
 }
 
@@ -215,10 +216,21 @@ fn cosine(a: &Cut, b: &Cut) -> f64 {
 /// with at most `max_terms` terms each.
 pub(crate) fn select(
     model: &Model,
+    cuts: Vec<Cut>,
+    x: &[f64],
+    limit: usize,
+    max_terms: usize,
+) -> Vec<Cut> {
+    select_with_quota(model, cuts, x, limit, max_terms, false)
+}
+
+fn select_with_quota(
+    model: &Model,
     mut cuts: Vec<Cut>,
     x: &[f64],
     limit: usize,
     max_terms: usize,
+    reserve: bool,
 ) -> Vec<Cut> {
     cuts.retain(|c| {
         c.terms.len() <= max_terms
@@ -235,6 +247,20 @@ pub(crate) fn select(
     });
     cuts.sort_by(|a, b| efficacy(b, x).total_cmp(&efficacy(a, x)));
     let mut out = Vec::new();
+    if reserve {
+        let quota = limit / 3;
+        for family in ["gmi", "mir"] {
+            let target = out.len() + quota;
+            for cut in cuts.iter().filter(|cut| cut.family == family) {
+                if out.len() >= target {
+                    break;
+                }
+                if out.iter().all(|old| cosine(cut, old) < 0.95) {
+                    out.push(cut.clone());
+                }
+            }
+        }
+    }
     for c in cuts {
         if out.len() >= limit {
             break;
@@ -540,6 +566,176 @@ fn variable_bounds(model: &Model) -> Vec<Option<Vub>> {
     }
     out
 }
+
+struct FlowArc {
+    flow: usize,
+    gate: usize,
+    weight: f64,
+    flow_limit: Dy,
+    capacity: f64,
+    activity: f64,
+}
+
+/// A row and its VUBs imply `Σ w ≤ d + s`, with `s ≥ 0` and
+/// `0 ≤ w_j ≤ U_j y_j`. For any cover C with `λ = Σ_C U - d > 0`,
+/// `Σ_C w + Σ_C (U_j - λ)^+ (1 - y_j) ≤ d + s`. If any positive
+/// lifting term is active, the missing capacity pays for all such terms
+/// and at least one λ. With no active lifting, the capacity row suffices.
+/// Arbitrary nonnegative, possibly unbounded capacity slack is allowed.
+#[allow(clippy::too_many_arguments)]
+fn flow_covers(
+    model: &Model,
+    x: &[f64],
+    vubs: &[Option<Vub>],
+    budget: &Budget<'_>,
+    cap: u64,
+    acc: &mut Accumulator,
+    output: &mut Vec<Cut>,
+    stats: &mut Stats,
+) {
+    let matrix = model.matrix();
+    let lower = &model.variables().lower;
+    for i in 0..model.m() {
+        if budget.stop().is_some() || rational::work() >= cap {
+            break;
+        }
+        let row = matrix.pattern.indptr[i]..matrix.pattern.indptr[i + 1];
+        if !(2..=64).contains(&row.len()) {
+            continue;
+        }
+        for (sign, rhs) in [(1., model.rows().upper[i]), (-1., -model.rows().lower[i])] {
+            let Some(mut available) = exact(rhs) else {
+                continue;
+            };
+            let mut arcs = Vec::new();
+            let mut slack = Vec::new();
+            let mut slack_at_x = 0.;
+            let mut valid = true;
+            for k in row.clone() {
+                let j = matrix.pattern.indices[k];
+                let c = sign * matrix.values[k];
+                if c == 0. {
+                    continue;
+                }
+                if let Some(link) = vubs[j].as_ref().filter(|_| c > 0. && lower[j] >= 0.) {
+                    if let Some(upper) = crate::root::quotient(link.coefficient, link.slope, false)
+                    {
+                        if let Some(flow_limit) = exact(c).and_then(|c| c.mul(&exact(upper)?)) {
+                            let capacity = c * upper;
+                            if capacity.is_finite() && capacity > 0. {
+                                arcs.push(FlowArc {
+                                    flow: j,
+                                    gate: link.binary,
+                                    weight: c,
+                                    flow_limit,
+                                    capacity,
+                                    activity: c * x[j],
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                }
+                let Some(base) = exact(c)
+                    .and_then(|c| c.mul(&exact(lower[j])?))
+                    .and_then(|term| available.sub(&term))
+                else {
+                    valid = false;
+                    break;
+                };
+                available = base;
+                if c < 0. {
+                    slack.push((j, c));
+                    slack_at_x += -c * (x[j] - lower[j]);
+                }
+            }
+            if !valid || arcs.len() < 2 || !available.is_positive() {
+                continue;
+            }
+            let Some(d) = available.upper() else { continue };
+            let mut order: Vec<_> = (0..arcs.len()).collect();
+            // Different greedy orders expose different covers in degenerate
+            // relaxations. Exact validation below is independent of the sort.
+            for mode in 0..4 {
+                if budget.stop().is_some() || rational::work() >= cap {
+                    return;
+                }
+                let key = |a: &FlowArc| match mode {
+                    0 => 1. - a.activity / a.capacity,
+                    1 => 1. - x[a.gate],
+                    2 => a.capacity,
+                    _ => -a.capacity,
+                };
+                order.sort_by(|&a, &b| key(&arcs[a]).total_cmp(&key(&arcs[b])).then(a.cmp(&b)));
+                let mut capacity = 0.;
+                let Some(last) = order.iter().position(|&j| {
+                    capacity += arcs[j].capacity;
+                    capacity > d
+                }) else {
+                    continue;
+                };
+                let cover = &order[..=last];
+                let violation = cover
+                    .iter()
+                    .map(|&j| {
+                        let a = &arcs[j];
+                        a.activity + (a.capacity - (capacity - d)).max(0.) * (1. - x[a.gate])
+                    })
+                    .sum::<f64>()
+                    - d
+                    - slack_at_x;
+                if violation <= 1e-7 || !violation.is_finite() {
+                    continue;
+                }
+                stats.candidates += 1;
+                if let Some(cut) = flow_cover_row(model, &arcs, cover, &slack, &available, acc) {
+                    output.push(cut);
+                } else {
+                    stats.rejected += 1;
+                }
+            }
+        }
+    }
+}
+
+fn flow_cover_row(
+    model: &Model,
+    arcs: &[FlowArc],
+    cover: &[usize],
+    slack: &[(usize, f64)],
+    available: &Dy,
+    acc: &mut Accumulator,
+) -> Option<Cut> {
+    let excess = cover
+        .iter()
+        .try_fold(available.neg(), |sum, &j| sum.add(&arcs[j].flow_limit))?;
+    if !excess.is_positive() {
+        return None;
+    }
+    acc.clear();
+    let mut rhs = available.clone();
+    for &(j, c) in slack {
+        let coefficient = exact(c)?;
+        acc.add(j, &coefficient)?;
+        rhs = rhs.add(&coefficient.mul(&exact(model.variables().lower[j])?)?)?;
+    }
+    let mut lifted = false;
+    for &j in cover {
+        let arc = &arcs[j];
+        acc.add(arc.flow, &exact(arc.weight)?)?;
+        let lifting = arc.flow_limit.sub(&excess)?;
+        if lifting.is_positive() {
+            acc.add(arc.gate, &lifting.neg())?;
+            rhs = rhs.sub(&lifting)?;
+            lifted = true;
+        }
+    }
+    if lifted {
+        enclose(model, acc.drain(), &rhs, "flow_cover")
+    } else {
+        None
+    }
+}
 /// Odd part of a positive binary64 value's mantissa.
 fn odd_part(v: f64) -> u64 {
     let bits = v.to_bits();
@@ -736,8 +932,17 @@ pub(crate) fn separate(
     let settings = budget.settings;
     let mut acc = Accumulator::new(model.n());
     let mut wide = Wide::new(model.n());
+    let generic_cap = if settings.flow_cover_cuts {
+        cap - cap / 4
+    } else {
+        cap
+    };
     if families[0] {
-        let gmi_cap = if families[1] { cap / 2 } else { cap };
+        let gmi_cap = if families[1] {
+            generic_cap / 2
+        } else {
+            generic_cap
+        };
         let candidates = lp.tableau_candidates(model, settings.mip_cut_limit * 4);
         for (pivot, weights) in candidates {
             if budget.stop().is_some() || rational::work() >= gmi_cap {
@@ -754,9 +959,12 @@ pub(crate) fn separate(
         }
     }
     stats.gmi_work = rational::work();
-    if families[1] && stats.gmi_work < cap {
-        let vubs = variable_bounds(model);
+    let vubs = (families[1] || settings.flow_cover_cuts).then(|| variable_bounds(model));
+    if let Some(vubs) = &vubs {
         stats.vubs = vubs.iter().filter(|v| v.is_some()).count() as u64;
+    }
+    if families[1] && stats.gmi_work < generic_cap {
+        let vubs = vubs.as_ref().unwrap();
         'rows: for i in 0..model.m() {
             for sign in [1., -1.] {
                 let side = if sign > 0. {
@@ -776,10 +984,10 @@ pub(crate) fn separate(
                     }
                 }
                 divisors.truncate(6);
-                if budget.stop().is_some() || rational::work() >= cap {
+                if budget.stop().is_some() || rational::work() >= generic_cap {
                     break 'rows;
                 }
-                let base = mir_base(model, i, sign, x, &vubs, &mut acc);
+                let base = mir_base(model, i, sign, x, vubs, &mut acc);
                 // c-MIR also divides by the coefficients that VUB
                 // substitution gives fractional binaries, which yields
                 // flow-cover-type cuts on fixed-charge rows (Marchand and
@@ -792,13 +1000,13 @@ pub(crate) fn separate(
                     }
                 }
                 for divisor in divisors {
-                    if budget.stop().is_some() || rational::work() >= cap {
+                    if budget.stop().is_some() || rational::work() >= generic_cap {
                         break 'rows;
                     }
                     stats.candidates += 1;
                     match base
                         .as_ref()
-                        .and_then(|b| mir(model, b, divisor, budget, cap, &mut acc))
+                        .and_then(|b| mir(model, b, divisor, budget, generic_cap, &mut acc))
                     {
                         Some(c) => output.push(c),
                         None => stats.rejected += 1,
@@ -807,11 +1015,27 @@ pub(crate) fn separate(
             }
         }
     }
+    if settings.flow_cover_cuts {
+        let before = rational::work();
+        flow_covers(
+            model,
+            x,
+            vubs.as_ref().unwrap(),
+            budget,
+            cap,
+            &mut acc,
+            &mut output,
+            &mut stats,
+        );
+        stats.flow_work = rational::work() - before;
+    }
     stats.work = rational::work();
-    (
-        select(model, output, x, settings.mip_cut_limit, max_terms),
-        stats,
-    )
+    let chosen = if settings.root_cut_family_quota && families == [true, true] {
+        select_with_quota(model, output, x, settings.mip_cut_limit, max_terms, true)
+    } else {
+        select(model, output, x, settings.mip_cut_limit, max_terms)
+    };
+    (chosen, stats)
 }
 
 #[cfg(test)]
@@ -819,6 +1043,76 @@ pub(crate) mod tests {
     use super::*;
     use crate::*;
     use lp_ip_craft::{Bounds, CsrMatrix, ModelData, VariableKind};
+
+    #[test]
+    fn flow_cover_with_unbounded_capacity_slack_preserves_each_gate_assignment() {
+        // x_i <= 6 y_i, x1 + x2 - s <= 10, with s >= 0 and no upper bound.
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![1., 1., 0., 0., 10.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; 5], vec![1., 1., 6., 6., f64::INFINITY]),
+            kinds: vec![
+                VariableKind::Binary,
+                VariableKind::Binary,
+                VariableKind::Continuous,
+                VariableKind::Continuous,
+                VariableKind::Continuous,
+            ],
+            matrix: CsrMatrix::from_dense(
+                3,
+                5,
+                &[
+                    -6., 0., 1., 0., 0., 0., -6., 0., 1., 0., 0., 0., 1., 1., -1.,
+                ],
+            )
+            .unwrap(),
+            rows: Bounds::new(vec![f64::NEG_INFINITY; 3], vec![0., 0., 10.]),
+        })
+        .unwrap();
+        let settings = NativeOptions {
+            flow_cover_cuts: true,
+            ..Default::default()
+        };
+        let cancel = CancellationToken::default();
+        let budget = Budget {
+            start: Instant::now(),
+            settings: &settings,
+            cancel: &cancel,
+            pivots: 0,
+        };
+        let fractional = [5. / 6., 5. / 6., 5., 5., 0.];
+        let mut cuts = Vec::new();
+        rational::reset_work();
+        flow_covers(
+            &model,
+            &fractional,
+            &variable_bounds(&model),
+            &budget,
+            10_000,
+            &mut Accumulator::new(5),
+            &mut cuts,
+            &mut Stats::default(),
+        );
+        assert!(!cuts.is_empty());
+        let violation = |cut: &Cut, point: &[f64]| {
+            cut.terms.iter().map(|&(j, c)| c * point[j]).sum::<f64>() - cut.rhs
+        };
+        for cut in cuts {
+            assert!(violation(&cut, &fractional) > 0.);
+            for y1 in 0..=1 {
+                for y2 in 0..=1 {
+                    for x1 in 0..=12 * y1 {
+                        for x2 in 0..=12 * y2 {
+                            let (x1, x2) = (x1 as f64 / 2., x2 as f64 / 2.);
+                            let s = (x1 + x2 - 10.).max(0.);
+                            assert!(violation(&cut, &[y1 as f64, y2 as f64, x1, x2, s]) <= 0.);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// The 0.27.0 derivation in gcd-normalized rationals, kept as an
     /// independent oracle for the dyadic implementation.

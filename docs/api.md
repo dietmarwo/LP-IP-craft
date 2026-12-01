@@ -245,10 +245,10 @@ belongs to the solve phase.
 No basis import/export. MIP gap stops are available in the general search (see below). Cuts, strong branching,
 parallel search within a connected tree and MIP presolve were added after this
 section was first written (see the sections below and the option table in
-[ai-context.md](../ai-context.md)); all but MIP presolve are opt-in. MIPs require
-finite variable bounds of magnitude <=2^53-1, including continuous columns.
-The optional cutoff route can derive some missing bounds inside the root
-presolve. See [objective-implied MIP bounds](#objective-implied-mip-bounds-since-0320).
+[ai-context.md](../ai-context.md)); all but MIP presolve are opt-in. MIPs
+require finite variable bounds of magnitude <=2^53-1 by default. The root
+can derive missing bounds from a certified incumbent. Serial search can also
+handle [one-sided continuous bounds](#one-sided-continuous-mip-bounds).
 Triangular solves use dense work vectors of the row dimension, and
 product-form updates store dense eta columns when
 `B⁻¹` is dense; bases with heavy LU fill are solve-bound. `max_factor_entries`
@@ -273,7 +273,7 @@ and binary or fixed integer columns can try one continuous LP with all
 binary setup columns enabled. It shares the solve's limits and uses at most
 512 pivots. Every starter must pass the original-model conservative
 incumbent check. A zero-cost missing side may require row inference. Models
-with unresolved sides still return `Unsupported`. Inspect
+with unresolved sides can use `one_sided_mip` if eligible. Inspect
 `diagnostics.objective_cutoff_sides` and
 `diagnostics.objective_cutoff_start_pivots` for completed work.
 
@@ -283,6 +283,54 @@ start of the search while it lies in the capped model within the
 tolerances. Otherwise the LP's point replaces it and `start_status` is
 `rejected`, so a run that stops at a limit still returns a checked
 incumbent.
+
+## One-sided continuous MIP bounds
+
+Set `one_sided_mip=true` in Rust, `one_sided_mip=True` in Python, or set
+the Boolean in an `lp-ip.solve/1` payload. The serial tree accepts finite
+discrete domains and continuous columns with at least one finite side.
+Each finite endpoint has magnitude at most 2^53−1. Root row inference runs
+when configured. Set `objective_cutoff_bounds=False` to exercise search on
+the open domains directly. The flag also works with `presolve=False`.
+
+The node bound uses the original objective and variable sides. On an
+unavailable certificate the search can try previously checked multipliers,
+a small blend, exact dyadic evaluation and a budgeted auxiliary LP. The
+auxiliary costs affect only its dual advice. An unavailable certificate
+leaves an inherited bound available. Unresolved nodes and leaves keep their
+place in the global bound. A verified Farkas combination can close an
+infeasible relaxation. An unbounded claim needs both a checked mixed
+feasible base point and an improving direction verified on the input model.
+The solver can return `unknown` when the relaxation appears unbounded and
+that evidence is unavailable. Solve statuses follow the numerical contract.
+
+Active one-sided search disables component splitting. Dual presolve,
+improving-domain root probing and refit, and dynamic choice-tree cuts
+require finite domains. The report includes the raw and tree open-side
+counts, bound sources and fallback work under `diagnostics.one_sided_*`.
+With `mip_diagnostics`, the first failed check also reports its index and
+the residual enclosure when available.
+
+With `rational_certification` enabled, the one-sided tree also tries to
+round a nearly integral completion to integer coordinates. It checks the
+result against the original model before using its objective for pruning.
+This check is separate from the fixed-integer LP and rational work limits.
+
+`flow_cover_cuts` and `root_cut_family_quota` are opt-in Rust and Python
+root options for both finite and one-sided MIPs. Flow covers use capacity
+rows and on/off links. The quota reserves one-third of the slots for each
+of GMI and MIR when both are active, subject to the efficacy and parallelism
+filters. The remaining slots go to the best eligible cuts.
+
+### Lot-sizing interval cuts
+
+Set `lot_sizing_cut_rounds` to 1–32 with presolve enabled. The separator
+recognizes exact nonnegative balance chains and binary setup links from
+coefficients and bounds. For chains with stock and backlog it considers both
+directions. It separates interval-demand rows, reuses the LP basis as rows
+are appended and can drop slack rows before search. The option defaults to
+zero. `diagnostics.lot_sizing_cuts`, `diagnostics.lot_sizing_pivots` and
+`diagnostics.root_stages` report the work.
 
 ## Reusable conservative bounds (Rust, 0.21)
 

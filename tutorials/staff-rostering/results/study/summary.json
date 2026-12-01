@@ -1,7 +1,7 @@
 {
   "chapter": "LP4",
   "preset": "study",
-  "seconds": 0.010930061340332031,
+  "seconds": 0.012830734252929688,
   "result": {
     "demand": [
       17,
@@ -181,6 +181,10 @@
           "mip_presolve_rounds": "8",
           "gmi_cuts": "false",
           "mir_cuts": "false",
+          "flow_cover_cuts": "false",
+          "root_cut_family_quota": "false",
+          "lot_sizing_cut_rounds": "0",
+          "one_sided_mip": "false",
           "mip_cut_rounds": "8",
           "mip_cut_limit": "16",
           "cut_exact_work": "4000000",
@@ -333,10 +337,10 @@
           "diagnostics.objective_lattice": "false",
           "numeric_threads": "1"
         },
-        "total_seconds": 0.000169024,
-        "conversion_seconds": 1.4899e-05,
-        "solve_seconds": 4.593e-05,
-        "check_seconds": 8.601e-06,
+        "total_seconds": 0.000265083,
+        "conversion_seconds": 1.8603e-05,
+        "solve_seconds": 6.0292e-05,
+        "check_seconds": 1.0672e-05,
         "time_budget_exceeded": false
       },
       "independent": {
@@ -440,6 +444,10 @@
           "mip_presolve_rounds": "8",
           "gmi_cuts": "false",
           "mir_cuts": "false",
+          "flow_cover_cuts": "false",
+          "root_cut_family_quota": "false",
+          "lot_sizing_cut_rounds": "0",
+          "one_sided_mip": "false",
           "mip_cut_rounds": "8",
           "mip_cut_limit": "16",
           "cut_exact_work": "4000000",
@@ -604,6 +612,9 @@
           "diagnostics.gmi_cuts": "0",
           "diagnostics.root_small_gap_skips": "0",
           "diagnostics.mir_cuts": "0",
+          "diagnostics.flow_cover_cuts": "0",
+          "diagnostics.lot_sizing_cuts": "0",
+          "diagnostics.lot_sizing_pivots": "0",
           "diagnostics.choice_mass_cuts": "0",
           "diagnostics.choice_precedence_rows": "0",
           "diagnostics.choice_precedence_signs": "0",
@@ -644,10 +655,10 @@
           "singleton_removed_rows": "0",
           "numeric_threads": "1"
         },
-        "total_seconds": 0.000173137,
-        "conversion_seconds": 4.286e-05,
-        "solve_seconds": 2.932e-05,
-        "check_seconds": 4.6574000000000005e-05,
+        "total_seconds": 0.000292539,
+        "conversion_seconds": 6.7971e-05,
+        "solve_seconds": 6.8817e-05,
+        "check_seconds": 7.3322e-05,
         "time_budget_exceeded": false
       },
       "independent": {
@@ -752,6 +763,10 @@
           "mip_presolve_rounds": "8",
           "gmi_cuts": "false",
           "mir_cuts": "false",
+          "flow_cover_cuts": "false",
+          "root_cut_family_quota": "false",
+          "lot_sizing_cut_rounds": "0",
+          "one_sided_mip": "false",
           "mip_cut_rounds": "8",
           "mip_cut_limit": "16",
           "cut_exact_work": "4000000",
@@ -916,6 +931,9 @@
           "diagnostics.gmi_cuts": "0",
           "diagnostics.root_small_gap_skips": "0",
           "diagnostics.mir_cuts": "0",
+          "diagnostics.flow_cover_cuts": "0",
+          "diagnostics.lot_sizing_cuts": "0",
+          "diagnostics.lot_sizing_pivots": "0",
           "diagnostics.choice_mass_cuts": "0",
           "diagnostics.choice_precedence_rows": "0",
           "diagnostics.choice_precedence_signs": "0",
@@ -956,10 +974,10 @@
           "singleton_removed_rows": "0",
           "numeric_threads": "1"
         },
-        "total_seconds": 0.0001522,
-        "conversion_seconds": 3.4557e-05,
-        "solve_seconds": 3.0951e-05,
-        "check_seconds": 3.5941e-05,
+        "total_seconds": 0.000242683,
+        "conversion_seconds": 7.2598e-05,
+        "solve_seconds": 4.2461e-05,
+        "check_seconds": 5.1831e-05,
         "time_budget_exceeded": false
       },
       "independent": {

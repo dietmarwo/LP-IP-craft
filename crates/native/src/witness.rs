@@ -24,6 +24,7 @@ pub(crate) enum Outcome {
     NotAttempted,
     Dense,
     Sparse,
+    Integer,
     ModelSize,
     WorkLimit,
     Interrupted,
@@ -40,6 +41,7 @@ impl Outcome {
             Self::NotAttempted => "not_attempted",
             Self::Dense => "dense",
             Self::Sparse => "sparse",
+            Self::Integer => "integer",
             Self::ModelSize => "model_size",
             Self::WorkLimit => "work_limit",
             Self::Interrupted => "interrupted",
@@ -133,6 +135,34 @@ fn reconstruct(model: &Model, x: &[f64], work: &mut ExactWork<'_, '_>) -> Option
         eliminate(model, x, &rows, &columns, &mut point, work)?;
     }
     verify(model, &point, work, Outcome::Sparse)
+}
+
+/// Check an integral completion directly when outward intervals around a
+/// fractional-coefficient equality cannot establish feasibility.
+pub(crate) fn verify_integer_point(
+    model: &Model,
+    point: &[f64],
+    budget: &Budget<'_>,
+    limit: u64,
+) -> (Option<Witness>, u64) {
+    if model.n() > 8192 || model.m() > 4096 || model.nnz() > 100_000 || limit == 0 {
+        return (None, 0);
+    }
+    if point.len() != model.n()
+        || point.iter().any(|&x| !x.is_finite() || x != x.round())
+        || budget.stop().is_some()
+    {
+        return (None, 0);
+    }
+    rational::reset_work();
+    let mut work = ExactWork {
+        budget,
+        limit,
+        outcome: Outcome::Arithmetic,
+    };
+    let point: Option<Vec<_>> = point.iter().map(|&x| Rat::from(x)).collect();
+    let witness = point.and_then(|x| verify(model, &x, &mut work, Outcome::Integer));
+    (witness, rational::work())
 }
 
 type Interval = (Option<Rat>, Option<Rat>);
@@ -445,6 +475,35 @@ mod tests {
     use super::*;
     use crate::NativeOptions;
     use lp_ip_craft::*;
+    #[test]
+    fn checked_integral_point_on_a_scaled_equality() {
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![1.25, 2.],
+            objective_offset: 0.5,
+            variables: Bounds::new(vec![0., 0.], vec![f64::INFINITY, 1.]),
+            kinds: vec![VariableKind::Continuous, VariableKind::Binary],
+            matrix: CsrMatrix::from_dense(1, 2, &[0.25, 0.5]).unwrap(),
+            rows: Bounds::new(vec![1.25], vec![1.25]),
+        })
+        .unwrap();
+        let settings = NativeOptions::default();
+        let cancel = CancellationToken::default();
+        let budget = Budget {
+            start: std::time::Instant::now(),
+            settings: &settings,
+            cancel: &cancel,
+            pivots: 0,
+        };
+        assert!(crate::incumbent::upper(&model, &[3., 1.]).is_none());
+        let (witness, _) = verify_integer_point(&model, &[3., 1.], &budget, ATTEMPT_WORK);
+        assert_eq!(witness.unwrap().upper, 6.25);
+        assert!(
+            verify_integer_point(&model, &[4., 1.], &budget, ATTEMPT_WORK)
+                .0
+                .is_none()
+        );
+    }
     #[test]
     fn rational_boundary_witness_and_false_candidate() {
         let make = |upper| {

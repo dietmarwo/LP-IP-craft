@@ -30,6 +30,20 @@ fn small_integer(v: f64) -> bool {
 pub(crate) fn is_integer(v: f64) -> bool {
     v.abs() >= 4_503_599_627_370_496.0 || (v as i64) as f64 == v
 }
+
+/// Suggest an integer vertex for a nearly integral continuous completion.
+/// The caller independently checks feasibility and the objective.
+pub(crate) fn near_integer_point(point: &[f64], tolerance: f64) -> Option<Vec<f64>> {
+    let mut rounded = Vec::with_capacity(point.len());
+    for &value in point {
+        let integer = value.round();
+        if !value.is_finite() || (value - integer).abs() > tolerance.min(1e-7) {
+            return None;
+        }
+        rounded.push(integer);
+    }
+    Some(rounded)
+}
 /// Outward enclosure of `a * b`; None if not finite.
 #[inline]
 pub(crate) fn product(a: f64, b: f64) -> Option<(f64, f64)> {

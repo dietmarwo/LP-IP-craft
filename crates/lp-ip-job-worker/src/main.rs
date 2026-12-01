@@ -133,6 +133,10 @@ struct Payload {
     integer_equality_presolve: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     objective_cutoff_bounds: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    one_sided_mip: bool,
+    #[serde(default)]
+    lot_sizing_cut_rounds: usize,
 }
 /// `lp-ip.evaluate/1`: points to check against the model, without solving.
 #[derive(Serialize, Deserialize)]
@@ -163,6 +167,12 @@ impl Payload {
             adaptive_root: self.presolve && self.adaptive_root,
             integer_equality_presolve: self.presolve && self.integer_equality_presolve,
             objective_cutoff_bounds: self.presolve && self.objective_cutoff_bounds,
+            one_sided_mip: self.one_sided_mip,
+            lot_sizing_cut_rounds: if self.presolve {
+                self.lot_sizing_cut_rounds
+            } else {
+                0
+            },
             singleton_presolve: self.presolve && defaults.singleton_presolve,
             root_propagation: self.presolve && defaults.root_propagation,
             mip_presolve: self.presolve && defaults.mip_presolve,
@@ -1303,6 +1313,23 @@ mod tests {
         assert!(p.settings().adaptive_root && p.settings().integer_equality_presolve);
         p.presolve = false;
         assert!(!p.settings().adaptive_root && !p.settings().integer_equality_presolve);
+    }
+    #[test]
+    fn null_upper_bound_with_opt_in_is_solved_by_the_worker() {
+        let m = json!({"schema_version":MODEL_SCHEMA,"sense":"minimize","objective":[1.0,2.0],
+            "objective_offset":5.0,"variable_lower":[0.0,0.0],"variable_upper":[1.0,null],
+            "kinds":["binary","continuous"],"matrix":{"indptr":[0,2],"indices":[0,1],
+            "values":[3.0,2.0]},"row_lower":[2.0],"row_upper":[null]});
+        let r = solve(&m, |s| {
+            s.payload["presolve"] = json!(false);
+            s.payload["one_sided_mip"] = json!(true);
+        });
+        assert_eq!(r.outcome.termination, "optimal");
+        assert_eq!(r.outcome.objective, Some(6.));
+        assert_eq!(
+            option(&r.outcome, "diagnostics.one_sided_tree_open_sides"),
+            "1"
+        );
     }
     #[test]
     fn mip_starts_are_candidates_and_lp_starts_are_rejected() {
