@@ -81,6 +81,11 @@ are in [simplex/README.md](simplex/README.md); in brief:
   `ρ = B⁻ᵀ e_r` with a row-wise matrix copy, a bound-flipping ratio test with
   Harris tolerances, and a row/column consistency check that forces a
   refactorization. Dual degeneracy switches on a temporary cost perturbation.
+  Since 0.35.0, a step clamped at zero and a breakpoint passed with a
+  slightly wrong-signed reduced cost shift that column's cost (counted in
+  `cost_shifts`), so the updated reduced costs stay those of the current
+  costs; the shifts are removed with the perturbation. Recomputed prices give
+  a basic logical its (perturbed) cost.
 - **Phase 1.** Columns without a finite box that start dual infeasible are
   handled by an auxiliary problem whose bounds are `{0}`, `[0,1]`, `[−1,0]`
   or `[−1,1]`. If it ends dual infeasible, a zero-cost solve decides between
@@ -179,6 +184,19 @@ workers and component count with unique keys in both Rust and Python.
 violation <= feasibility tolerance; stationarity and dual signs <=
 `dual_tolerance*(1+max(abs(c)))`; normalized primal-dual gap <= dual_tolerance.
 A root LP infeasibility contradicting an accepted MIP start reports numerical_failure.
+
+Every `numerical_failure` names the check that failed, in the message (`;
+failed check: <site>`) and in `diagnostics.failure_site` (since 0.35.0):
+`root_propagation_infeasible_with_incumbent`,
+`root_lp_infeasible_with_incumbent`, `node_lp_numerical_failure` (a node
+LP, the root LP of a pure LP included, failed after its retries),
+`node_lp_rejected_by_checks`, `integral_leaf_rejected`,
+`unresolved_leaf_below_incumbent`, `incumbent_below_bound`,
+`root_postsolve_rejected`, and for decomposed solves
+`component_point_rejected`, `component_duals_rejected` and
+`component_incumbent_below_bound`. A caller start that the root
+reductions would accept but the user's model rejects is no longer passed
+to the reduced search; `start_status` is then `rejected`.
 Since 0.33.0, presolve rounds integer bounds and integer row limits after widening them by the
 feasibility tolerance, so a point that the result check accepts is not removed
 because decimal data or a computed right-hand side is off in the last place.
@@ -204,7 +222,7 @@ objectives do not take that path.
 `BackendReport.effective_options` contains all controls and `diagnostics.*`
 counters: factorization (`factor_peak_entries`, `refactorizations`,
 `basis_updates`, `bound_flips`, `basis_repairs`, `basis_restores`,
-`cost_perturbations`), presolve (`presolve_removed_rows`,
+`cost_perturbations`, `cost_shifts`), presolve (`presolve_removed_rows`,
 `presolve_removed_columns`), search (`reoptimized_nodes`, `cold_lp_solves`,
 `cold_fallbacks`, `unverified_infeasible_nodes`, `heuristic_candidates`,
 `pruned_nodes`, `certification_solves`, `certified_incumbents`) and
@@ -374,6 +392,23 @@ These controls come from the GTOC12 44-asteroid scheduling work
   and compares those values. The cuts follow from the original equalities and
   the comparison inequality. Set `mip_diagnostics=True` to inspect root and
   search progress, including the first bound prune.
+- `group_conflict_cuts=True` (since 0.35.0) separates root clique cuts from
+  every row side whose columns lie in two exactly-one binary groups, directly
+  or through continuous columns that a group equality defines. Picking `p` in
+  one group and `q` in the other gives the row activity `a_p + b_q`; the pairs
+  that violate the side by more than four feasibility tolerances (decided in
+  exact dyadic arithmetic) form a staircase, and each maximal step is a
+  clique `Σ x ≤ 1`. On time-indexed schedules these are the disaggregated
+  precedence constraints. `group_conflict_rounds` (default 32) caps the warm
+  LP rounds and `group_conflict_limit` (default 256) the cuts per round.
+  Cliques that an existing row already contains are skipped; so are
+  `ordered_group_cuts` that duplicate supplied rows. Diagnostics:
+  `group_conflict_rows`, `group_conflict_candidates`,
+  `group_conflict_separation_rounds`, `group_conflict_cuts`,
+  `group_conflict_duplicates`, `group_conflict_pivots`, and
+  `ordered_group_duplicates`. The option is off by default: on the PSPLIB
+  benchmark it raises bounds but proves no additional case
+  ([benchmarks/scheduling](../benchmarks/scheduling/README.md)).
 - `grouped_heuristics=True` allows two bounded root neighborhoods around the
   LP and current feasible start on eligible exactly-one models. Each checked
   improvement can seed the main search. Restricted solves consume the

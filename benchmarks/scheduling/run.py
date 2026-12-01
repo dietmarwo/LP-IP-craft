@@ -79,9 +79,20 @@ def gurobi(m, args, warm):
 
 
 def highs(m, args, warm):
+    import os
     import highspy
-    h = highspy.Highs()
-    h.setOptionValue("output_flag", False)
+    # HiGHS prints its banner to file descriptor 1 on construction, which
+    # would break the JSON lines on stdout.
+    sys.stdout.flush()
+    saved, null = os.dup(1), os.open(os.devnull, os.O_WRONLY)
+    os.dup2(null, 1)
+    try:
+        h = highspy.Highs()
+        h.setOptionValue("output_flag", False)
+    finally:
+        os.dup2(saved, 1)
+        os.close(saved)
+        os.close(null)
     h.setOptionValue("threads", 1)
     h.setOptionValue("time_limit", float(args.limit))
     h.setOptionValue("mip_rel_gap", 0.0)
