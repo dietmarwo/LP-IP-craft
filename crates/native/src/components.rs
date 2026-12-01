@@ -3,6 +3,24 @@ use crate::{NativeOptions, NativeSolver, accepted, incumbent, oriented};
 use lp_ip_craft::*;
 use std::time::Instant;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ComponentProgress {
+    #[default]
+    Off,
+    SmallFirst,
+    Dominant,
+}
+
+impl ComponentProgress {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::SmallFirst => "small_first",
+            Self::Dominant => "dominant",
+        }
+    }
+}
+
 struct Part {
     columns: Vec<usize>,
     rows: Vec<usize>,
@@ -190,7 +208,14 @@ fn run_parts(
     if workers == 1 {
         let mut slots = vec![None; parts.len()];
         let (mut nodes, mut pivots) = (0u64, 0u64);
-        for (i, part) in parts.iter().enumerate() {
+        let mut small_first = Vec::new();
+        if settings.component_progress == ComponentProgress::SmallFirst {
+            small_first.extend(0..parts.len());
+            small_first.sort_by_key(|&i| (parts[i].model.nnz(), parts[i].model.n()));
+        }
+        for position in 0..parts.len() {
+            let i = small_first.get(position).copied().unwrap_or(position);
+            let part = &parts[i];
             let mut c = controls(settings, started);
             c.node_limit = settings.node_limit.map(|n| n.saturating_sub(nodes));
             c.iteration_limit = settings.iteration_limit.map(|n| n.saturating_sub(pivots));
@@ -307,9 +332,146 @@ fn partial_bound(
     )
 }
 
+fn box_point(model: &Model) -> Option<Vec<f64>> {
+    if model.m() != 0 {
+        return None;
+    }
+    (0..model.n())
+        .map(|j| {
+            let (mut lo, mut hi) = (model.variables().lower[j], model.variables().upper[j]);
+            if model.kinds()[j].is_integral() {
+                lo = lo.ceil();
+                hi = hi.floor();
+            }
+            if lo > hi || !lo.is_finite() || !hi.is_finite() {
+                return None;
+            }
+            let cost = oriented(model, model.objective()[j]);
+            Some(if cost > 0. {
+                lo
+            } else if cost < 0. {
+                hi
+            } else {
+                0_f64.clamp(lo, hi)
+            })
+        })
+        .collect()
+}
+
+fn partial_mip(
+    model: &Model,
+    original: &Model,
+    parts: &[Part],
+    slots: &[Option<SolveResult>],
+    options: &Options,
+    out: &mut SolveResult,
+) -> Result<()> {
+    let mut oriented_bounds = Vec::with_capacity(parts.len());
+    let mut x = vec![0.; model.n()];
+    let mut full = true;
+    for (part, slot) in parts.iter().zip(slots) {
+        let child = &part.model;
+        let known = slot
+            .as_ref()
+            .and_then(|r| r.best_bound)
+            .filter(|b| b.is_finite());
+        let box_bound = safe_dual_bound(child, &vec![0.; child.m()])?.bound;
+        oriented_bounds.push(match (known, box_bound) {
+            (Some(k), Some(b)) => Some(oriented(child, k).max(oriented(child, b))),
+            (k, b) => k.or(b).map(|v| oriented(child, v)),
+        });
+        if full {
+            let boxed;
+            let from_result = slot.as_ref().and_then(|r| r.candidate.as_ref());
+            let from_start = part.start.as_ref().map(|s| &s.primal);
+            let best = [from_result, from_start]
+                .into_iter()
+                .flatten()
+                .filter_map(|p| {
+                    check::evaluate(child, p, &options.tolerances)
+                        .ok()
+                        .filter(|e| e.feasible_candidate)
+                        .map(|e| (oriented(child, e.objective), p))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, p)| p);
+            let point = if let Some(best) = best {
+                Some(best)
+            } else {
+                boxed = box_point(child);
+                boxed.as_ref()
+            };
+            if let Some(point) = point {
+                for (&j, &v) in part.columns.iter().zip(point) {
+                    x[j] = v;
+                }
+            } else {
+                full = false;
+            }
+        }
+    }
+    if oriented_bounds.iter().all(Option::is_some) {
+        if let Some((value, _)) = incumbent::dot(
+            oriented_bounds.into_iter().map(|v| (1., v.unwrap())),
+            oriented(model, model.objective_offset()),
+        ) {
+            let bound = out
+                .best_bound
+                .map_or(value, |b| value.max(oriented(model, b)));
+            out.best_bound = Some(oriented(model, bound));
+        }
+    }
+    if full {
+        let e = check::evaluate(model, &x, &options.tolerances)?;
+        if e.feasible_candidate
+            && out
+                .evaluation
+                .as_ref()
+                .is_none_or(|old| oriented(model, e.objective) < oriented(model, old.objective))
+            && check::evaluate(original, &x, &options.tolerances)?.feasible_candidate
+        {
+            out.candidate = Some(x);
+            out.evaluation = Some(e);
+        }
+    }
+    Ok(())
+}
+
+fn describe(parts: &[Part], slots: &[Option<SolveResult>], settings: &NativeOptions) -> String {
+    let mut order = (0..parts.len()).collect::<Vec<_>>();
+    if settings.component_progress == ComponentProgress::SmallFirst {
+        order.sort_by_key(|&i| (parts[i].model.nnz(), parts[i].model.n()));
+    }
+    let mut position = vec![0; parts.len()];
+    for (rank, i) in order.into_iter().enumerate() {
+        position[i] = rank;
+    }
+    let entries = parts.iter().zip(slots).take(256).enumerate().map(|(i,(p,s))| {
+        let rank = position[i];
+        let o = p.model.objective();
+        let b = p.model.variables();
+        let fixed = b.lower.iter().zip(&b.upper).filter(|(l,u)| l==u).count();
+        let paid = o.iter().zip(p.model.kinds()).filter(|&(c,k)| *c!=0. && k.is_integral()).count();
+        let active = o.iter().enumerate().filter(|&(j,c)| *c!=0. && p.model.kinds()[j].is_integral() && b.lower[j]<b.upper[j]).count();
+        let number = |v: Option<f64>| v.filter(|v| v.is_finite()).map_or("null".to_owned(),|v| v.to_string());
+        format!(
+            "{{\"part\":{i},\"visit_rank\":{rank},\"rows\":{},\"columns\":{},\"nnz\":{},\"fixed\":{fixed},\"paid_integer\":{paid},\"active_paid_integer\":{active},\"status\":\"{}\",\"bound\":{},\"objective\":{},\"seconds\":{},\"nodes\":{},\"pivots\":{}}}",
+            p.model.m(), p.model.n(), p.model.nnz(),
+            s.as_ref().map_or("unvisited", |r| r.status.as_str()),
+            number(s.as_ref().and_then(|r| r.best_bound)),
+            number(s.as_ref().and_then(|r| r.evaluation.as_ref().map(|e| e.objective))),
+            number(s.as_ref().map(|r| r.backend.total_seconds)),
+            s.as_ref().map_or(0, |r| r.nodes),
+            s.as_ref().map_or(0, |r| r.iterations),
+        )
+    }).collect::<Vec<_>>().join(",");
+    format!("[{entries}]")
+}
+
 pub(crate) fn solve_if_separable(
     settings: &NativeOptions,
     model: &Model,
+    original: &Model,
     options: &Options,
     start: Option<&WarmStart>,
     cancel: &CancellationToken,
@@ -318,15 +480,27 @@ pub(crate) fn solve_if_separable(
     let Some(parts) = split(model, start, cancel, settings.avoid_dominant_components)? else {
         return Ok(None);
     };
+    if settings.component_progress == ComponentProgress::Dominant
+        && parts.iter().filter(|p| p.model.nnz() != 0).count() == 1
+    {
+        return Ok(None);
+    }
     let conversion = started.elapsed().as_secs_f64();
     let (slots, workers) = run_parts(&parts, settings, options, cancel, started)?;
     let results: Vec<_> = slots.iter().flatten().collect();
     let complete = results.len() == parts.len();
     let nodes = results.iter().map(|r| r.nodes).sum();
     let pivots = results.iter().map(|r| r.iterations).sum();
+    // One infeasible component proves the whole model infeasible, whatever
+    // limits stopped the others.
     let mut status = results
         .iter()
-        .find(|r| !matches!(r.status, Status::Optimal | Status::Unbounded))
+        .find(|r| r.status == Status::Infeasible)
+        .or_else(|| {
+            results
+                .iter()
+                .find(|r| !matches!(r.status, Status::Optimal | Status::Unbounded))
+        })
         .map_or(Status::Optimal, |r| r.status);
     if complete
         && status == Status::Optimal
@@ -432,6 +606,12 @@ pub(crate) fn solve_if_separable(
         report.effective_options.push(("diagnostics.mip_search".into(),
             format!("{{\"schema_version\":1,\"scope\":\"component_aggregate\",\"components\":{},\"workers\":{},\"events\":[],\"note\":\"no global serial search trace; use decompose=false for diagnosis\"}}", parts.len(), workers)));
     }
+    if settings.mip_diagnostics && model.is_mip() {
+        report.effective_options.push((
+            "diagnostics.components".into(),
+            describe(&parts, &slots, settings),
+        ));
+    }
     let mut out = SolveResult::empty(status, "", report);
     out.nodes = nodes;
     out.iterations = pivots;
@@ -524,6 +704,12 @@ pub(crate) fn solve_if_separable(
             out.evaluation = Some(e);
         }
         out.best_bound = partial_bound(model, &parts, &slots)?;
+        // Components without a result still contribute a checked point when
+        // their split start or (for row-less parts) their best box corner is
+        // feasible, and every bound is at least the component's box bound.
+        if crate::presolve::supported_arithmetic() {
+            partial_mip(model, original, &parts, &slots, options, &mut out)?;
+        }
     }
     if status == Status::Optimal {
         if let (Some(e), Some(b)) = (&out.evaluation, out.best_bound) {

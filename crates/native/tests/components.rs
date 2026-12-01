@@ -78,3 +78,51 @@ fn stopped_decomposition_keeps_the_component_bounds() {
     let bound = stopped.best_bound.unwrap();
     assert!((3. ..=40.).contains(&bound), "{bound}");
 }
+
+#[test]
+fn stopped_decomposition_completes_points_from_the_start_and_row_less_parts() {
+    for sense in [Sense::Minimize, Sense::Maximize] {
+        let sign = if sense == Sense::Minimize { 1. } else { -1. };
+        let model = Model::new(ModelData {
+            sense,
+            objective: vec![sign, sign, sign, sign, -3. * sign],
+            objective_offset: 10.,
+            variables: Bounds::new(vec![0.; 5], vec![1.; 5]),
+            kinds: vec![VariableKind::Binary; 5],
+            matrix: CsrMatrix::from_dense(2, 5, &[1., 1., 0., 0., 0., 0., 0., 1., 1., 0.]).unwrap(),
+            rows: Bounds::new(vec![1.; 2], vec![f64::INFINITY; 2]),
+        })
+        .unwrap();
+        let start = WarmStart::from_primal(vec![1., 0., 1., 0., 1.]);
+        let solve = |decompose| {
+            NativeSolver::new(NativeOptions {
+                decompose,
+                decomposition_min_variables: 2,
+                component_threads: 1,
+                node_limit: Some(1),
+                ..Default::default()
+            })
+            .solve(
+                &model,
+                &Options::default(),
+                Some(&start),
+                &CancellationToken::default(),
+            )
+            .unwrap()
+        };
+        // With one node, the first component finishes (bound 1), the second
+        // stops with only its split start (box bound 0), and the row-less x4
+        // is never visited (box bound and best corner -3). The bound is
+        // 10 - 2 against the optimum 10 - 1, which the combined point attains.
+        let recovered = solve(true);
+        let whole = solve(false);
+        assert_eq!(recovered.status, Status::NodeLimit);
+        assert_eq!(whole.status, Status::Optimal);
+        let delta = sign * (recovered.best_bound.unwrap() - (10. - 2. * sign));
+        assert!((-1e-12..=0.).contains(&delta), "{delta}");
+        let e = recovered.evaluation.unwrap();
+        assert!(e.feasible_candidate);
+        assert_eq!(e.objective, 10. - sign);
+        assert!((whole.evaluation.unwrap().objective - e.objective).abs() < 1e-9);
+    }
+}

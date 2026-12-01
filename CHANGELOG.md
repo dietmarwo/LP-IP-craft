@@ -46,6 +46,24 @@ such as (#5) are pull requests.
   the 20 size-eligible J30/J60 cases of the Gurobi comparison, a fetch script
   with pinned SHA-256s (the PSPLIB data are not committed), native, Gurobi
   and HiGHS arms with an independent schedule audit.
+- `balance_chain_cuts` (off by default) and `balance_chain_heuristic`
+  (false), contributed for MIPLIB 3 vpm1: cardinality cuts on chains of
+  bounded stock balances whose flows are linked to binaries (modes
+  `disjoint`, `all`, `presolved`, `objective`). Mode `bound` derives an
+  objective lower bound without adding rows. It closes the solve before any
+  LP when the start or the optional schedule heuristic is a certified point
+  that attains the bound; otherwise the search prunes on the bound once a
+  certified incumbent attains it. On vpm1 the bound with the heuristic proves
+  20 in about 1 ms cold and warm, and the bound alone in 1.5 s cold (stock:
+  15 s limit with bound 19). vpm2 (unequal costs) is unchanged. Checks: an
+  enumeration oracle over 200 random chains (530 feasible assignments) for
+  every cut and the objective bound, and exact replay of every vpm1 point.
+- `mixed_lattice_pruning` (off by default): prune mixed-model nodes on the
+  rounded-up node bound when the objective is integral on every feasible
+  point.
+- `component_progress` (off by default): `small_first` visits small serial
+  components first, `dominant` skips decomposition when only one component
+  has rows.
 
 ### Fixed
 
@@ -68,7 +86,10 @@ such as (#5) are pull requests.
   power-of-two scaling".
 - A decomposed MIP stopped by a limit reported the box bound of the whole
   model (0 on vpm1 and vpm2); it now sums the components' bounds and returns
-  the combined component points when every component has one.
+  a combined point: per component the better of its checked point and its
+  part of the start, or the best box corner of a component without rows. An
+  infeasible component makes the whole answer `infeasible` even when another
+  component stopped first.
 - A positive `mip_absolute_gap` or `mip_relative_gap` never stopped mixed
   models whose incumbents fail the outward-rounded certification; the gap
   is now measured from the independently checked incumbent in that case.
