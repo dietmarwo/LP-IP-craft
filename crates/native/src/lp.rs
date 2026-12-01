@@ -1351,6 +1351,22 @@ impl Lp {
             self.work.fill(0.0);
             for t in 0..self.flips.len() {
                 let j = self.flips[t];
+                // A breakpoint whose reduced cost already has the wrong sign
+                // (within the Harris tolerance) lies at a negative step. The
+                // cost shift puts it at zero, so passing it cannot lower the
+                // dual objective; otherwise such near-zero columns can flip
+                // back and forth in a cycle of positive steps.
+                let wrong = match self.state[j] {
+                    State::Lower => self.d[j] < 0.,
+                    State::Upper => self.d[j] > 0.,
+                    _ => false,
+                };
+                if wrong {
+                    self.cost[j] -= self.d[j];
+                    self.d[j] = 0.;
+                    self.perturbed = true;
+                    self.stats.cost_shifts += 1;
+                }
                 let old = self.value(j);
                 self.state[j] = if self.state[j] == State::Lower {
                     State::Upper
