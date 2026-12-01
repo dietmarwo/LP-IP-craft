@@ -80,6 +80,8 @@ pub(crate) struct Stats {
     pub repairs: u64,
     pub restores: u64,
     pub perturbations: u64,
+    /// Entering columns whose cost was shifted to make their reduced cost zero.
+    pub cost_shifts: u64,
 }
 
 /// A basis with nonbasic states and steepest-edge weights.
@@ -946,10 +948,11 @@ impl Lp {
         }
         let lu = self.lu.as_mut().expect("factorized basis");
         lu.btran(&mut self.pi);
-        // A basic logical column −e_i forces π_i = 0 exactly.
+        // A basic logical column −e_i fixes π_i = −c_i exactly; its cost is
+        // zero unless perturbed or shifted.
         for k in 0..self.m {
             if self.state[n + k] == State::Basic {
-                self.pi[k] = 0.0;
+                self.pi[k] = 0.0 - self.cost[n + k];
             }
         }
         let work = if self.execution.threads() > 1 {
@@ -1396,6 +1399,16 @@ impl Lp {
             }
         }
         self.d[p] = -t;
+        // A Harris step that is clamped at zero leaves the entering column
+        // with a slightly wrong-signed reduced cost. Shift its cost so the
+        // updated duals stay those of the current costs; zeroing `d[q]` alone
+        // makes them drift from the recomputed ones at every refactorization.
+        let residual = self.d[q];
+        if residual.abs() > 1e-14 {
+            self.cost[q] -= residual;
+            self.perturbed = true;
+            self.stats.cost_shifts += 1;
+        }
         self.d[q] = 0.0;
         if self.controls.steepest_edge {
             let _weights = crate::profile::enter("edge_weights");
@@ -2144,6 +2157,52 @@ mod tests {
         }
         assert!(lps[0].stats.row_pricings > 0);
         assert!(lps[1].stats.column_pricings > 0);
+    }
+
+    #[test]
+    fn basic_logicals_keep_zero_reduced_cost_under_perturbed_costs() {
+        let n = 3;
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![1., 2., 3.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; n], vec![1.; n]),
+            kinds: vec![VariableKind::Continuous; n],
+            matrix: CsrMatrix::from_dense(3, n, &[2., 1., 0., 1., 3., 1., 0., 1., 4.]).unwrap(),
+            rows: Bounds::new(vec![f64::NEG_INFINITY; 3], vec![4.; 3]),
+        })
+        .unwrap();
+        let mut lp = Lp::new(&model, &[true; 3], &[true; 3], controls()).unwrap();
+        // Columns 0 and 2 and the logical of row 1 are basic.
+        lp.basic = vec![0, n + 1, 2];
+        lp.state = vec![
+            State::Basic,
+            State::Lower,
+            State::Basic,
+            State::Upper,
+            State::Basic,
+            State::Upper,
+        ];
+        lp.refactor().unwrap();
+        // A perturbed or shifted logical cost, as `perturb` and `pivot` leave them.
+        lp.cost[n + 1] = 3e-6;
+        lp.cost[0] += 1e-6;
+        lp.compute_dual();
+        assert_eq!(lp.pi[1], -3e-6);
+        for &j in &[0, 2] {
+            let mut d = lp.cost[j];
+            for e in lp.col_start[j]..lp.col_start[j + 1] {
+                d -= lp.col_value[e] * lp.pi[lp.col_index[e]];
+            }
+            assert!(d.abs() < 1e-15, "basic column {j}: {d}");
+        }
+        // Nonbasic reduced costs follow from the same prices.
+        let mut d1 = lp.cost[1];
+        for e in lp.col_start[1]..lp.col_start[2] {
+            d1 -= lp.col_value[e] * lp.pi[lp.col_index[e]];
+        }
+        assert!((lp.d[1] - d1).abs() < 1e-15);
+        assert!((lp.d[n] - (lp.cost[n] + lp.pi[0])).abs() < 1e-15);
     }
 
     #[test]

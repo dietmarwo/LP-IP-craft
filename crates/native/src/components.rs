@@ -310,6 +310,9 @@ pub(crate) fn solve_if_separable(
     if !complete && status == Status::Optimal {
         status = Status::Unknown;
     }
+    // A component's own failure is named by its own diagnostics; these are
+    // the checks of the combined point.
+    let mut failure_site: Option<&'static str> = None;
     let mut report = BackendReport::new("native");
     report.version = Some(env!("CARGO_PKG_VERSION").into());
     report.start_status = if start.is_none() {
@@ -425,6 +428,7 @@ pub(crate) fn solve_if_separable(
         let evaluation = check::evaluate(model, &x, &options.tolerances)?;
         if !evaluation.feasible_candidate {
             status = Status::NumericalFailure;
+            failure_site = Some("component_point_rejected");
         }
         if !model.is_mip() {
             let mut at = vec![0.; model.n()];
@@ -440,6 +444,7 @@ pub(crate) fn solve_if_separable(
             };
             if !accepted(model, model.variables(), &x, &duals, options, settings) {
                 status = Status::NumericalFailure;
+                failure_site = Some("component_duals_rejected");
             }
             out.best_bound = safe_dual_bound(model, &duals.row_duals)?.bound;
             out.duals = Some(duals);
@@ -472,6 +477,7 @@ pub(crate) fn solve_if_separable(
                 < -settings.dual_tolerance * (1. + e.objective.abs())
             {
                 status = Status::NumericalFailure;
+                failure_site = Some("component_incumbent_below_bound");
             }
         }
     }
@@ -481,6 +487,12 @@ pub(crate) fn solve_if_separable(
         parts.len(),
         status.as_str()
     );
+    if let Some(site) = failure_site.filter(|_| status == Status::NumericalFailure) {
+        out.message.push_str(&format!("; failed check: {site}"));
+        out.backend
+            .effective_options
+            .push(("diagnostics.failure_site".into(), site.into()));
+    }
     out.backend.raw_status = Some(status.as_str().into());
     out.backend.check_seconds += checks.elapsed().as_secs_f64();
     out.backend.total_seconds = started.elapsed().as_secs_f64();

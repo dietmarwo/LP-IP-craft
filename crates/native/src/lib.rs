@@ -1727,6 +1727,9 @@ impl NativeSolver {
         let mut unresolved_leaf = f64::INFINITY;
         let mut consecutive_dive = 0usize;
         let mut status = Status::Optimal;
+        // Which check ended the solve with `numerical_failure`; reported in
+        // the message and as `diagnostics.failure_site`.
+        let mut failure_site: Option<&'static str> = None;
         let mut lp: Option<Lp> = None;
         let (mut removed_rows, mut removed_columns) = (0usize, 0usize);
         loop {
@@ -1935,6 +1938,7 @@ impl NativeSolver {
                 counters.propagated_infeasible += 1;
                 if node.depth == 0 {
                     status = if result.candidate.is_some() {
+                        failure_site = Some("root_propagation_infeasible_with_incumbent");
                         Status::NumericalFailure
                     } else {
                         Status::Infeasible
@@ -2145,6 +2149,7 @@ impl NativeSolver {
             if s == Status::Infeasible {
                 if model.is_mip() && result.nodes == 1 {
                     status = if result.candidate.is_some() {
+                        failure_site = Some("root_lp_infeasible_with_incumbent");
                         Status::NumericalFailure
                     } else {
                         Status::Infeasible
@@ -2182,6 +2187,9 @@ impl NativeSolver {
                 } else {
                     s
                 };
+                if status == Status::NumericalFailure {
+                    failure_site = Some("node_lp_numerical_failure");
+                }
                 serial += 1;
                 open.push(Open {
                     key: node.bound.unwrap_or(f64::NEG_INFINITY),
@@ -2204,6 +2212,7 @@ impl NativeSolver {
                     );
                 }
                 status = Status::NumericalFailure;
+                failure_site = Some("node_lp_rejected_by_checks");
                 all_bounds = false;
                 break;
             }
@@ -2757,6 +2766,7 @@ impl NativeSolver {
                 )? {
                     if !settings.repair_integral_leaves {
                         status = Status::NumericalFailure;
+                        failure_site = Some("integral_leaf_rejected");
                         all_bounds = false;
                         break;
                     }
@@ -2873,6 +2883,7 @@ impl NativeSolver {
         if model.is_mip() {
             if status == Status::Optimal && unresolved_leaf < pool.upper {
                 status = Status::NumericalFailure;
+                failure_site = Some("unresolved_leaf_below_incumbent");
             }
             for o in open.iter().map(|o| &o.node).chain(dive.as_ref()) {
                 if let Some(b) = o.bound {
@@ -2904,9 +2915,11 @@ impl NativeSolver {
                             result.evaluation = Some(e);
                         } else {
                             status = Status::NumericalFailure;
+                            failure_site = Some("incumbent_below_bound");
                         }
                     } else {
                         status = Status::NumericalFailure;
+                        failure_site = Some("incumbent_below_bound");
                     }
                 }
             }
@@ -2929,6 +2942,7 @@ impl NativeSolver {
                 ("basis_repairs", stats.repairs),
                 ("basis_restores", stats.restores),
                 ("cost_perturbations", stats.perturbations),
+                ("cost_shifts", stats.cost_shifts),
                 ("component_count", 1),
                 ("component_workers", 1),
                 ("reoptimized_nodes", counters.warm_nodes),
@@ -3029,6 +3043,13 @@ impl NativeSolver {
             "Native dual simplex numerical solve: {} (not an exact certificate)",
             status.as_str()
         );
+        if let Some(site) = failure_site.filter(|_| status == Status::NumericalFailure) {
+            result.message.push_str(&format!("; failed check: {site}"));
+            result
+                .backend
+                .effective_options
+                .push(("diagnostics.failure_site".into(), site.into()));
+        }
         result.backend.raw_status = Some(status.as_str().into());
         result.backend.total_seconds = budget.start.elapsed().as_secs_f64();
         result.backend.time_budget_exceeded = settings

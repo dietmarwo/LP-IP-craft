@@ -474,7 +474,17 @@ pub(crate) fn solve_observed(
         .seed
         .as_ref()
         .map(|x| WarmStart::from_primal(x.clone()));
-    let child_start = heuristic_start.as_ref().or(start);
+    // The reduced model's tightened rows can accept, within tolerance, a
+    // start that violates the user's model; such a point could never be
+    // returned and would block better incumbents, so it is not passed on.
+    let passes = |s: &&WarmStart| {
+        check::evaluate(model, &s.primal, &options.tolerances).is_ok_and(|e| e.feasible_candidate)
+    };
+    let dropped_start = start.is_some_and(|s| !passes(&s));
+    let child_start = heuristic_start
+        .as_ref()
+        .filter(passes)
+        .or(start.filter(passes));
     if reduced.model == *model
         && separation_nodes == 0
         && !advanced
@@ -705,7 +715,7 @@ pub(crate) fn solve_observed(
     if generated.is_some() && !caller_supplied_start {
         result.backend.start_status = StartStatus::NotProvided;
     }
-    if replaced_start {
+    if replaced_start || dropped_start {
         result.backend.start_status = StartStatus::Rejected;
     }
     if admission_work.0 > 0 {
@@ -733,6 +743,14 @@ pub(crate) fn solve_observed(
             result.status = Status::NumericalFailure;
             result.message = "root postsolve rejected by original-model checks".into();
             result.best_bound = None;
+            result
+                .backend
+                .effective_options
+                .retain(|(k, _)| k != "diagnostics.failure_site");
+            result.backend.effective_options.push((
+                "diagnostics.failure_site".into(),
+                "root_postsolve_rejected".into(),
+            ));
         }
         if solver.settings.mip_diagnostics && model.is_mip() {
             result.backend.effective_options.push((
