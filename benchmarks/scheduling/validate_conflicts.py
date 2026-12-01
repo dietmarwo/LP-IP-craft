@@ -3,9 +3,14 @@
 Each model has a few exactly-one groups of binaries and random rows that
 link two groups, directly or through a continuous date column defined by a
 group equality; some rows touch three groups and are not linking rows. The
-data are small dyadic numbers, so ties and near ties occur. Every model is
-solved by SciPy (HiGHS) and by LP-IP-craft with its defaults (conflict cuts
-on) from a cold start and from SciPy's optimum, and once with the cuts off. Statuses and optima must agree.
+data are small dyadic numbers, and the sides are set at or beyond the
+activity of a planted assignment, so every model is feasible and many rows
+are tight (ties). Every continuous column is a date, so the exact optimum is
+found by enumerating the group choices in rational arithmetic. LP-IP-craft
+solves each model with `group_conflict_cuts` from a cold start and from the
+exact optimum, and once with its defaults (cuts off); every optimum must
+equal the exact one. (SciPy's MILP was the first reference; it misjudged a
+few of these models, for example calling seed 990078 infeasible.)
 
     python validate_conflicts.py --cases 300 > conflicts-oracle.json
 """
@@ -150,9 +155,10 @@ def main():
         status, best, x = exact_solve(m)
         statuses[status] = statuses.get(status, 0) + 1
         start = x
-        runs = [("cold", None, {}), ("cuts_off", None, {"group_conflict_cuts": False})]
+        on = {"group_conflict_cuts": True}
+        runs = [("cold", None, on), ("cuts_off", None, {})]
         if start is not None:
-            runs.append(("optimal_start", start, {}))
+            runs.append(("optimal_start", start, on))
         for label, s, options in runs:
             got, value, cuts = native_solve(m, s, options)
             with_cuts += label == "cold" and cuts > 0

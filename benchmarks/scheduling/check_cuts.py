@@ -46,7 +46,8 @@ def capture(m, path):
                       row_lower=m["row_lower"], row_upper=m["row_upper"], indptr=m["indptr"],
                       indices=m["indices"], values=m["values"], kinds=["binary"] * len(m["columns"]))
         solve(model, backend="native", options=Options(threads=1),
-              backend_options=NativeOptions(time_limit_seconds=2.0, component_threads=1))
+              backend_options=NativeOptions(time_limit_seconds=2.0, component_threads=1,
+                                            group_conflict_cuts=True))
     finally:
         del os.environ["LPIP_DECISION_FILE"]
     records = [json.loads(line) for line in path.read_text().splitlines()]

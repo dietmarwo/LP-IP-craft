@@ -273,7 +273,8 @@ pub struct NativeOptions {
     pub ordered_group_cuts: bool,
     /// Separate clique cuts at the root from rows that link two exactly-one
     /// groups, directly or through defined dates (for example precedence rows
-    /// of time-indexed schedules). Inactive on models without such rows.
+    /// of time-indexed schedules). Opt-in; inactive on models without such
+    /// rows.
     pub group_conflict_cuts: bool,
     /// Root LP rounds of `group_conflict_cuts`.
     pub group_conflict_rounds: usize,
@@ -456,7 +457,7 @@ impl Default for NativeOptions {
             root_heuristics: false,
             grouped_heuristics: false,
             ordered_group_cuts: false,
-            group_conflict_cuts: true,
+            group_conflict_cuts: false,
             group_conflict_rounds: 32,
             group_conflict_limit: 256,
             choice_mass_rounds: 0,

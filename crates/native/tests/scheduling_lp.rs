@@ -297,9 +297,9 @@ fn degenerate_scheduling_relaxations_solve() {
     }
 }
 
-/// The precedence rows link two exactly-one groups, so the default root
-/// separates clique cuts from them; the optimum must not change. (Seeds 48
-/// and 76 are hard MIPs for both settings.)
+/// The precedence rows link two exactly-one groups, so the root separates
+/// clique cuts from them; the optimum must not change. (Seeds 48 and 76 are
+/// hard MIPs for both settings.)
 #[test]
 fn group_conflict_cuts_keep_the_optimum() {
     for p in [&SEED_37] {
@@ -333,7 +333,13 @@ fn group_conflict_cuts_keep_the_optimum() {
 #[test]
 fn supplied_cliques_are_not_added_again() {
     let base = model(&SEED_37, VariableKind::Binary);
-    let first = NativeSolver::default()
+    let solver = || {
+        NativeSolver::new(NativeOptions {
+            group_conflict_cuts: true,
+            ..Default::default()
+        })
+    };
+    let first = solver()
         .solve(
             &base,
             &Options::default(),
@@ -365,7 +371,7 @@ fn supplied_cliques_are_not_added_again() {
     }
     let supplied = Model::new(data).unwrap();
     assert_eq!(supplied.n(), n);
-    let second = NativeSolver::default()
+    let second = solver()
         .solve(
             &supplied,
             &Options::default(),

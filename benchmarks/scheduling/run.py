@@ -8,7 +8,7 @@ published optimum (or lies in the published bounds).
 
     python run.py --arm native --runs 3 > native.jsonl
     python run.py --arm gurobi --cases j306_3,j3038_3
-    python run.py --arm native --options '{"group_conflict_cuts": false}'
+    python run.py --arm native --options '{"group_conflict_cuts": true}'
 """
 import argparse
 import json
