@@ -462,6 +462,58 @@ Diagnostics: `diagnostics.dual_cutoff_prunes`,
 `diagnostics.leaf_repair_attempts/repaired/resplits/open`.
 `diagnostics.safe_node_prunes` counts the other warm-node bound prunes.
 
+## Project scheduling (`rcpsp`, unreleased)
+
+`lp_ip_craft_native::rcpsp::Project` and the Python function
+`lp_ip_craft.rcpsp.solve` minimize the makespan of a single-mode project:
+nonnegative integer starts, integer durations, finish-to-start arcs that form
+a DAG, nonpreemptive activities and constant renewable capacities. They do
+not build an LP or MIP; all arithmetic is on integers.
+
+```python
+from lp_ip_craft.rcpsp import solve
+
+out = solve([0, 2, 3, 0],                       # durations
+            [[0], [1], [1], [0]],               # demand per resource
+            [1],                                # capacities
+            [(0, 1), (0, 2), (1, 3), (2, 3)],   # arcs (i before j)
+            time_limit_seconds=1.0)
+assert out["status"] == "optimal" and out["makespan"] == out["lower_bound"] == 5
+```
+
+The solver works in three stages:
+
+1. **Structural bound.** The critical path and, per resource, the total work
+   divided by the capacity, rounded up.
+2. **Schedules.** Serial schedule generation over priority lists
+   (`heuristic`, `trials`). Every schedule is checked with resource events
+   before it becomes the incumbent; a caller's `start` is checked the same way
+   and rejected if infeasible.
+3. **Deadline search.** For a deadline below the incumbent, the search decides
+   whether a schedule of that makespan exists, with precedence windows,
+   compulsory parts, pairs that cannot overlap, interval energy at the root and
+   exhaustive splits of start domains. A refuted deadline raises the lower
+   bound to the next integer and is listed in `infeasible_deadlines`, so a
+   proof can be rerun deadline by deadline; the search tree is not recorded.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `heuristic` | `"justify"` | `"index"`: one serial schedule in activity order. `"portfolio"`: also seeded priority rules. `"justify"`: also reverse schedules and two-sided justification. `"local"`: also priorities near the incumbent |
+| `trials` | 256 | Priority lists after the index schedule; `trials` in the result counts the serial schedules built |
+| `propagation` | `"energetic"` | `"precedence"`, `"timetable"` (compulsory parts), `"energetic"` (also non-overlapping pairs and root interval energy), `"energy_filter"` (also tightens root windows by energy) |
+| `branching` | `"conflict"` | `"conflict"` branches over the activities that overload a period, which partitions the schedules of the node; `"bisect"` or `"earliest"` split one start domain |
+| `descending` | false | False bisects between bound and incumbent; true tests the deadline one below the incumbent |
+| `node_limit`, `time_limit_seconds`, `seed` | 100000, none, 0 | Limits return the best checked schedule and the proved bound; `node_limit=0` skips the deadline search |
+
+The result holds `status`, `starts`, `makespan`, `lower_bound`,
+`critical_path`, `critical_path_length`, `workload_bound`, `trials`, `nodes`,
+`infeasible_deadlines`, `timetable_failures` and `energetic_failures`. A
+project may have up to 256 activities and 32 resources, and the durations may
+sum to at most 20,000; an activity of positive duration whose demand exceeds a
+capacity is rejected. The defaults are the profile of the PSPLIB benchmark
+in one call; on the 960 J30/J60 instances that profile proves 795 optima
+within 15 s per instance ([`benchmarks/psplib`](../benchmarks/psplib/README.md)).
+
 ## Native 0.25 packing and parallel search
 
 The new modes are opt-in and documented, with ranges and accounting semantics, in [spoc4-025/IMPLEMENTATION.md](spoc4-025/IMPLEMENTATION.md). A useful application starting recipe is:

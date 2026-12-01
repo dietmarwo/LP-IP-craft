@@ -1,4 +1,4 @@
-from typing import Any, Iterable, Literal, Optional
+from typing import Any, Iterable, Literal, Optional, Sequence
 
 class EvaluationError(RuntimeError):
     """Floating-point evaluation failed, for example a row activity overflowed."""
@@ -98,3 +98,20 @@ def safe_dual_bound(
 ) -> dict[str, Any]: ...
 
 def solve_batch_native(models: list[Model], workers: int, feasibility_tolerance: float, integrality_tolerance: float, threads: int, cancellation: Cancellation, backend_options: Optional[dict[str, Any]]) -> list[Any]: ...
+
+def solve_rcpsp(
+    durations: Sequence[int],
+    demands: Sequence[Sequence[int]],
+    capacities: Sequence[int],
+    arcs: Sequence[tuple[int, int]],
+    *,
+    start: Optional[Sequence[int]] = None,
+    time_limit_seconds: Optional[float] = None,
+    node_limit: int = 100_000,
+    trials: int = 256,
+    heuristic: str = "justify",
+    propagation: str = "energetic",
+    branching: str = "conflict",
+    descending: bool = False,
+    seed: int = 0,
+) -> dict[str, Any]: ...

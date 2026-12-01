@@ -2147,6 +2147,32 @@ mod tests {
     }
 
     #[test]
+    fn recompute_dual_respects_perturbed_basic_logical_cost() {
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![0.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.], vec![1.]),
+            kinds: vec![VariableKind::Continuous],
+            matrix: CsrMatrix::from_dense(1, 1, &[1.]).unwrap(),
+            rows: Bounds::new(vec![f64::NEG_INFINITY], vec![1.]),
+        })
+        .unwrap();
+        let mut lp = Lp::new(&model, &[true], &[true], controls()).unwrap();
+        lp.refactor().unwrap();
+        // Simulate a nonbasic logical whose perturbed cost survived its
+        // pivot into the current basis.
+        lp.perturbed = true;
+        lp.cost[lp.n] = -1e-6;
+        lp.compute_dual();
+        assert_eq!(lp.pi[0], 1e-6);
+        assert_eq!(lp.d[0], -lp.col_value[0] * 1e-6);
+        lp.unperturb();
+        lp.compute_dual();
+        assert_eq!(lp.pi[0], 0.);
+    }
+
+    #[test]
     fn column_and_row_prices_match_on_dense_btran_with_logical_columns() {
         let m = 128;
         let n = 2 * m;

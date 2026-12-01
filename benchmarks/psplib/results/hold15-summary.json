@@ -1,0 +1,317 @@
+{
+  "J30": {
+    "highs": {
+      "pairs": 192,
+      "proofs": [
+        172,
+        154
+      ],
+      "par2": [
+        3.4633066000052017,
+        6.465764831406223
+      ],
+      "ratio": 0.5356375758027648,
+      "ratio_ci": [
+        0.30266841266514577,
+        0.7373587333343121
+      ],
+      "proof_diff": 0.09375,
+      "diff_ci": [
+        0.036458333333333336,
+        0.16145833333333334
+      ],
+      "median_joint": 0.4402238816366565,
+      "joint": 153,
+      "median_p90_ms": [
+        [
+          1.98291,
+          65.65849
+        ],
+        [
+          3.60352,
+          1421.41953
+        ]
+      ],
+      "speed_wins": 124,
+      "speed_losses": 29,
+      "wins_only": 19,
+      "losses_only": 1
+    },
+    "gurobi": {
+      "pairs": 191,
+      "proofs": [
+        172,
+        160
+      ],
+      "par2": [
+        3.3243710324659617,
+        5.290197349952862
+      ],
+      "ratio": 0.6284020826738314,
+      "ratio_ci": [
+        0.3979325206072045,
+        0.8241704210482802
+      ],
+      "proof_diff": 0.06282722513089005,
+      "diff_ci": [
+        0.020833333333333332,
+        0.11518324607329843
+      ],
+      "median_joint": 0.4631307211950474,
+      "joint": 159,
+      "median_p90_ms": [
+        [
+          1.98291,
+          65.65849
+        ],
+        [
+          3.70889,
+          954.49418
+        ]
+      ],
+      "speed_wins": 119,
+      "speed_losses": 40,
+      "wins_only": 13,
+      "losses_only": 1
+    },
+    "schedule_summ": {
+      "n": 192,
+      "statuses": {
+        "optimal": 172,
+        "time_limit": 20
+      },
+      "proofs": 172,
+      "feasible": 192,
+      "target": 174,
+      "below": 0,
+      "reference_open_proofs": 0,
+      "ref_open_n": 0,
+      "models_skipped": 172,
+      "native_zero_tree": 84,
+      "closed_unknown": [],
+      "known_failures": 0
+    },
+    "highs_summ": {
+      "n": 192,
+      "statuses": {
+        "optimal": 154,
+        "time_limit": 38
+      },
+      "proofs": 154,
+      "feasible": 192,
+      "target": 160,
+      "below": 0,
+      "reference_open_proofs": 0,
+      "ref_open_n": 0,
+      "models_skipped": 84,
+      "native_zero_tree": null,
+      "closed_unknown": [],
+      "known_failures": 0
+    },
+    "gurobi_summ": {
+      "n": 192,
+      "statuses": {
+        "optimal": 160,
+        "time_limit": 31,
+        "license_limit": 1
+      },
+      "proofs": 160,
+      "feasible": 192,
+      "target": 165,
+      "below": 0,
+      "reference_open_proofs": 0,
+      "ref_open_n": 0,
+      "models_skipped": 84,
+      "native_zero_tree": null,
+      "closed_unknown": [],
+      "known_failures": 0
+    }
+  },
+  "J60": {
+    "highs": {
+      "pairs": 192,
+      "proofs": [
+        147,
+        143
+      ],
+      "par2": [
+        7.087291229713505,
+        7.982935094921771
+      ],
+      "ratio": 0.8878051926317154,
+      "ratio_ci": [
+        0.7711736907304705,
+        0.9652085111335935
+      ],
+      "proof_diff": 0.020833333333333332,
+      "diff_ci": [
+        0.0,
+        0.046875
+      ],
+      "median_joint": 0.7837031209182035,
+      "joint": 143,
+      "median_p90_ms": [
+        [
+          1.33291,
+          6.66269
+        ],
+        [
+          1.47227,
+          597.65653
+        ]
+      ],
+      "speed_wins": 105,
+      "speed_losses": 38,
+      "wins_only": 4,
+      "losses_only": 0
+    },
+    "gurobi": {
+      "pairs": 156,
+      "proofs": [
+        146,
+        146
+      ],
+      "par2": [
+        1.9650909935320062,
+        2.1796619543589864
+      ],
+      "ratio": 0.9015576886141121,
+      "ratio_ci": [
+        0.47444410784223345,
+        1.4015776670600641
+      ],
+      "proof_diff": 0.0,
+      "diff_ci": [
+        -0.025974025974025976,
+        0.032679738562091505
+      ],
+      "median_joint": 0.8120928299032899,
+      "joint": 144,
+      "median_p90_ms": [
+        [
+          1.32686,
+          6.32835
+        ],
+        [
+          1.49325,
+          167.891
+        ]
+      ],
+      "speed_wins": 101,
+      "speed_losses": 43,
+      "wins_only": 2,
+      "losses_only": 2
+    },
+    "schedule_summ": {
+      "n": 192,
+      "statuses": {
+        "optimal": 147,
+        "time_limit": 45
+      },
+      "proofs": 147,
+      "feasible": 192,
+      "target": 147,
+      "below": 0,
+      "reference_open_proofs": 20,
+      "ref_open_n": 37,
+      "models_skipped": 147,
+      "native_zero_tree": 111,
+      "closed_unknown": [
+        "j6042_8",
+        "j6044_7",
+        "j6043_7",
+        "j6042_10",
+        "j6047_9",
+        "j6047_10",
+        "j6048_7",
+        "j6048_9",
+        "j6042_7",
+        "j6048_8",
+        "j6047_7",
+        "j6047_8",
+        "j6044_10",
+        "j6044_8",
+        "j6044_9",
+        "j6043_10",
+        "j6048_10",
+        "j6043_8",
+        "j6043_9",
+        "j6042_9"
+      ],
+      "known_failures": 0
+    },
+    "highs_summ": {
+      "n": 192,
+      "statuses": {
+        "optimal": 143,
+        "time_limit": 49
+      },
+      "proofs": 143,
+      "feasible": 192,
+      "target": 143,
+      "below": 0,
+      "reference_open_proofs": 18,
+      "ref_open_n": 37,
+      "models_skipped": 111,
+      "native_zero_tree": null,
+      "closed_unknown": [
+        "j6044_7",
+        "j6043_7",
+        "j6042_10",
+        "j6047_9",
+        "j6047_10",
+        "j6048_7",
+        "j6048_9",
+        "j6048_8",
+        "j6047_7",
+        "j6047_8",
+        "j6044_10",
+        "j6044_8",
+        "j6044_9",
+        "j6043_10",
+        "j6048_10",
+        "j6043_8",
+        "j6043_9",
+        "j6042_9"
+      ],
+      "known_failures": 0
+    },
+    "gurobi_summ": {
+      "n": 192,
+      "statuses": {
+        "optimal": 146,
+        "time_limit": 10,
+        "license_limit": 36
+      },
+      "proofs": 146,
+      "feasible": 192,
+      "target": 147,
+      "below": 0,
+      "reference_open_proofs": 18,
+      "ref_open_n": 37,
+      "models_skipped": 111,
+      "native_zero_tree": null,
+      "closed_unknown": [
+        "j6044_7",
+        "j6043_7",
+        "j6042_10",
+        "j6047_9",
+        "j6047_10",
+        "j6048_7",
+        "j6048_9",
+        "j6048_8",
+        "j6047_7",
+        "j6047_8",
+        "j6044_10",
+        "j6044_8",
+        "j6044_9",
+        "j6043_10",
+        "j6048_10",
+        "j6043_8",
+        "j6043_9",
+        "j6042_9"
+      ],
+      "known_failures": 0
+    }
+  }
+}

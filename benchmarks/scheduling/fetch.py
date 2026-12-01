@@ -2,7 +2,8 @@
 
 The raw PSPLIB files are not part of this repository. This script downloads
 them from PSPLIB (or copies them from a directory with `--from`), checks the
-SHA-256 pins below and extracts the instances to `data/j30` and `data/j60`.
+SHA-256 pins below, extracts the instances to `data/j30` and `data/j60` and
+keeps the three solution tables in `data` for `benchmarks/psplib`.
 
 - The two instance archives must match their pins. If PSPLIB repackages an
   archive, the script accepts it with a warning only when the 21 benchmark
@@ -111,10 +112,10 @@ def references(tables):
         if size == "j30":
             out[name] = opt.get((parameter, instance))
         else:
-            # The lower-bound table lists only instances whose optimum is
-            # not proved by the best known makespan.
+            # The lower-bound table has no entry for 70 instances: their
+            # optimum is open, not proved by the best known makespan.
             upper = hrs.get((parameter, instance))
-            lower = lb.get((parameter, instance), upper)
+            lower = lb.get((parameter, instance))
             out[name] = upper if lower == upper else (lower, upper)
     return out
 
@@ -154,6 +155,9 @@ def main():
                 base = Path(member).name
                 if base.endswith(".sm") and base.startswith(size):
                     (target / base).write_bytes(archive.read(member))
+    # The solution tables serve benchmarks/psplib, which adjudicates all 960.
+    for name in ("j30opt.sm", "j60hrs.sm", "j60lb.sm"):
+        (DATA / name).write_bytes(data[name])
     bad = [case for case, digest in INSTANCES.items()
            if not (path := DATA / case[:3] / f"{case}.sm").exists()
            or sha(path.read_bytes()) != digest]

@@ -64,6 +64,25 @@ such as (#5) are pull requests.
 - `component_progress` (off by default): `small_first` visits small serial
   components first, `dominant` skips decomposition when only one component
   has rows.
+- `lp_ip_craft_native::rcpsp` and `lp_ip_craft.rcpsp.solve`, contributed: a
+  dedicated scheduler for single-mode projects (makespan, integer durations,
+  precedence DAG, renewable capacities), without LP or MIP. Checked serial
+  schedules, the critical-path and workload bounds, and an exact deadline
+  search (precedence windows, compulsory parts, non-overlapping pairs, root
+  interval energy, start-domain or overload-cover splits) whose refuted
+  deadlines raise the lower bound. Every schedule, also from the search, is
+  checked before it is returned.
+- PSPLIB J30/J60 benchmark of the scheduler
+  ([`benchmarks/psplib`](benchmarks/psplib/README.md)): all 960 instances,
+  15 s, one thread, the same 256-trial prepass for every engine, then the
+  scheduler against HiGHS 1.16.0 and Gurobi 14.0.0 on time-indexed MIPs. On
+  the held-out instances 7–10 (192 per family) the scheduler proves 172 J30
+  cases (HiGHS 154; Gurobi 160 of the 191 its license accepts) and 147 J60
+  cases (HiGHS 143). On the 156 J60 models Gurobi accepts, both prove 146;
+  the PAR-2 ratio 0.90 is inconclusive. All 960: 795 proofs. The race records, their replay checker and a job generator are
+  included; the data come from the pinned download of
+  `benchmarks/scheduling/fetch.py`, which now also keeps the solution
+  tables.
 
 ### Fixed
 
