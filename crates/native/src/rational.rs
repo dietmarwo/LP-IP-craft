@@ -399,6 +399,10 @@ impl Rat {
     pub fn is_zero(&self) -> bool {
         self.n.zero()
     }
+    #[cfg(feature = "decision-capture")]
+    pub(crate) fn witness_words(&self) -> (bool, &[u32], &[u32]) {
+        (self.negative, self.n.digits(), self.d.digits())
+    }
     pub fn neg(&self) -> Self {
         let mut v = self.clone();
         if !v.is_zero() {

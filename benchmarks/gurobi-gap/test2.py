@@ -57,6 +57,17 @@ PROFILES = {
                         "mir_cuts": True, "mip_cut_limit": 12},
     "interval-gmi2": {"one_sided_mip": True, "lot_sizing_cut_rounds": 16,
                       "gmi_cuts": True, "mip_cut_rounds": 2},
+    # The MILPBench round's retention profiles (benchmarks/milpbench/lotsizing).
+    "interval-mir-20-retain": {"one_sided_mip": True, "lot_sizing_cut_rounds": 5,
+                               "mir_cuts": True, "mip_cut_limit": 20,
+                               "lot_sizing_cut_limit": 192, "lot_sizing_zero_dual_limit": 16,
+                               "one_sided_shrink_first": True},
+    "interval-mir-12-retain": {"one_sided_mip": True, "lot_sizing_cut_rounds": 7,
+                               "mir_cuts": True, "mip_cut_limit": 12,
+                               "lot_sizing_zero_dual_limit": 32, "one_sided_shrink_first": True},
+    "interval-gmi2-retain": {"one_sided_mip": True, "lot_sizing_cut_rounds": 16,
+                             "gmi_cuts": True, "mip_cut_rounds": 2,
+                             "lot_sizing_zero_dual_limit": 256},
 }
 
 

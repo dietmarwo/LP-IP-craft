@@ -22,6 +22,7 @@ call Python during optimization.
 | mip_relative_gap, mip_absolute_gap | None | Opt-in positive MIP gap stops; zero requests full search; see below |
 | adaptive_root | false | Select bounded GMI/MIR separation for eligible general MIPs |
 | integer_equality_presolve | false | Propagate integer residues certified on short equality rows |
+| integral_slack_reduction | false | Try an exact proof on an eligible common-slack mixed-integer model |
 | objective_cutoff_bounds | false | Use a certified MIP incumbent to infer missing finite sides |
 | iteration_limit | 1000000 | Simplex iterations across phase 1/2, all nodes, certification LPs and retries |
 | pivot_tolerance | 1e-9 | Smallest pivot-row entry accepted by the scaled dual ratio test |
@@ -39,6 +40,7 @@ call Python during optimization.
 | objective_lattice | true | Integral-objective tightening when sufficient conditions hold |
 | balance_chain_cuts | "off" | Exact cardinality cuts on recognized bounded stock-balance chains. Modes are "disjoint", "all", "presolved", "objective" and "bound" |
 | balance_chain_heuristic | false | In "bound" mode without a start, try a residual-capacity schedule that attains the bound |
+| weighted_stock_search | false | Serial branch-and-price for recognized weighted production-stock chains with shared capacities |
 | mixed_lattice_pruning | false | Prune mixed-model nodes on the rounded-up node bound when the objective is integral on every feasible point |
 | component_progress | "off" | "small_first" visits small serial components first; "dominant" bypasses the split when only one part has nonzero rows. Limited decomposed solves always keep checked partial component progress |
 | decompose | true | Discover independent restricted-row components |
@@ -311,6 +313,12 @@ counts, bound sources and fallback work under `diagnostics.one_sided_*`.
 With `mip_diagnostics`, the first failed check also reports its index and
 the residual enclosure when available.
 
+`one_sided_shrink_first` is a Rust and Python option for models whose open
+ends are compatible with shrinkage toward zero row prices. It starts with a
+small shrink and uses the resulting bound if the usual conservative check
+places it near the LP objective. Otherwise the regular verification sequence
+continues. The option defaults to false.
+
 With `rational_certification` enabled, the one-sided tree also tries to
 round a nearly integral completion to integer coordinates. It checks the
 result against the original model before using its objective for pruning.
@@ -331,6 +339,13 @@ directions. It separates interval-demand rows, reuses the LP basis as rows
 are appended and can drop slack rows before search. The option defaults to
 zero. `diagnostics.lot_sizing_cuts`, `diagnostics.lot_sizing_pivots` and
 `diagnostics.root_stages` report the work.
+
+`lot_sizing_cut_limit` sets the number of interval cuts added per round in
+Rust and Python. It accepts 1–512 and defaults to 96. Set
+`lot_sizing_zero_dual_limit` to 0–512 to cap the number of tight zero-price
+root cuts passed to the tree after interval separation. The selection favors
+shorter rows and retains every cut with a nonzero final price. By default,
+the root uses slack-based cut removal.
 
 ## Reusable conservative bounds (Rust, 0.21)
 
@@ -385,7 +400,8 @@ All flags exist in Rust `NativeOptions` and Python `NativeOptions`. Search remai
 
 | Setting | Default | Contract |
 | --- | --- | --- |
-| rational_certification | true | Exact binary64-data rational witness reconstruction, up to 64 free continuous columns, 1024 rows, 20000 nonzeros, 8192-bit arithmetic and 64 attempts. Work is counted in exact limb operations: at most 8,000,000 per attempt and 64,000,000 per solve, so whether a candidate is certified does not depend on machine speed. The solve's time limit and cancellation are also polled between bounded arithmetic operations. A certificate proves existence of a rational feasible point; the returned numerical display point remains tolerance checked. |
+| rational_certification | true | Reconstruct and verify rational incumbents using the exact binary64 input data. The standard input ceiling is 32,768 rows plus columns and 100,000 nonzeros. The solver uses up to 8,192-bit arithmetic, 64 attempts, a budget of 8,000,000 charged limb operations per attempt and 64,000,000 per solve. The solve's time limit and cancellation are checked during reconstruction and verification. A certificate establishes feasibility of a rational point. The numerical display point also passes the ordinary tolerance checks. |
+| large_rational_witness | false | With rational certification enabled, allow sparse active-basis reconstruction on inputs with up to 131,072 rows plus columns and 262,144 nonzeros. These inputs use the same work budget, 32,768-entry sparse basis limit and exact verification of all original rows and bounds. |
 | reliability_branching | false | Probe unreliable directional pseudocosts at depth at most 8 on models with at most 1024 columns/rows and 20000 nonzeros. At most two candidates per call, 32 pivots per direction. Probe outcomes prune only with `branch_probe_proofs` (see [proof search controls](#proof-search-controls)). |
 | reliability_threshold | 2 | Required optimal observations in each direction; valid 1..16. |
 | reliability_max_probes | 64 | Whole-search probe cap, 0..1024. Probes consume reported node/pivot/time budgets. |
@@ -489,7 +505,7 @@ These controls come from the GTOC12 44-asteroid scheduling work
 | `mixed_fix_depth` | 8 | Last depth for the mixed-model opposite-branch tests of `mixed_fix_trials`. Zero admits every depth. Pure-integer lattice models keep depth 8. |
 | `root_probe_limit` | 0 | Incumbent-opposite LP probes on binaries after root cuts, at most 4096, with 64 pivots per probe and 12 per probe on average. Needs a start that passes the exact incumbent check. A side is excluded only by a safe dual bound or a verified ray. |
 | `cutoff_pseudocosts` | false | Records a pseudocost observation, capped at the incumbent, when a warm node is pruned by a safe bound. |
-| `dual_cutoff_interval` | 0 | With a certified incumbent, every this many pivots of a warm node LP (at most 256), checks whether the dual objective has passed the incumbent. If so, an outward-safe bound from the current prices is computed on the node box; the LP stops only when that bound reaches the incumbent. |
+| `dual_cutoff_interval` | 0 | With a certified incumbent, every this many pivots of a warm node LP (at most 256), checks whether the dual objective has passed the incumbent. If so, an outward-safe bound from the current prices is computed on the node box. The LP stops when that bound reaches the incumbent, with conservative lattice rounding when the objective lattice is verified and enabled for this search. |
 | `repair_integral_leaves` | true | When the rounded point of an integral node LP fails the checks, tries an exact witness and then a bounded LP with the integers fixed. A checked point becomes a candidate; if it does not close the leaf, the leaf is split on an unfixed integer column. A leaf that cannot be split keeps its bound, and the solve then cannot report `optimal` unless the incumbent reaches it. `false` restores the former `numerical_failure` stop. |
 | `root_cut_progress` | 0.001 | Relative root-bound improvement below which a separation round counts as stagnant; three stagnant rounds stop separation. |
 | `root_cut_gap` | 0 | With a certified start, skips generic root cuts once the root gap is at most this absolute value. |
@@ -646,6 +662,22 @@ objective coefficients of 0, or 1 on nonnegative integer columns. The work
 caps, original feasibility checks and the solve deadline also apply to these
 experimental options; `diagnostics.balance_chain_*` report what was found.
 
+`weighted_stock_search=true` opts in to a serial branch-and-price path for
+small production-stock models with binary openings, positive quarter-unit
+opening prices, integral stock bounds, balances in chain order, and shared
+capacity rows charging production time plus opening overhead. Recognition
+uses the coefficients and incidences. Other models and unsupported
+configurations use the usual native path. This option is available in the
+Rust and Python native APIs.
+
+The search relaxes the shared rows at nonnegative prices. An integer dynamic
+program computes each independent chain optimum on an outward production
+grid and subtracts the capacity-price offset. The LP master proposes prices
+and branch choices. The search rounds bounds up to the verified objective
+lattice and uses original-model feasible witnesses for pruning. Reported
+solver statuses remain numerical results.
+
+
 With `mixed_lattice_pruning`, a mixed model whose objective is integral on
 every point with integral integer columns (the `objective_lattice`
 conditions) prunes nodes on the rounded-up node bound against the certified
@@ -658,6 +690,14 @@ equation must pass an outward error check on the actual binary64
 coefficients, the variable box and feasibility and integrality tolerances.
 The original model retains its coefficient arrays and variable coordinates.
 Every returned point follows the usual original-model checks.
+
+`integral_slack_reduction` tries an exact proof on cold serial minimization
+MIPs with integer coefficients, a common bounded continuous sum, a local
+binary and integer slack in each row, and nonnegative effects of the shared
+integer columns. It requires an objective dominance proof for every shared
+integer column, then checks the restored point and matches its original
+objective to the proved lower bound. Model shape, work, and time limits
+govern the attempt. An inapplicable model proceeds to the general solver.
 
 Integer bounds, integer row limits and the integral-objective bound are
 rounded with the feasibility tolerance. A decimal equality over integers
@@ -699,3 +739,44 @@ from equalities and near-active inequalities. It accepts at most 32,768 rows
 plus columns, 100,000 nonzeros and 32,768 basis entries. Every reconstructed
 point is checked against all original rows and bounds before it prunes.
 `diagnostics.rational_witness_outcome` reports `sparse_active` for this route.
+With `large_rational_witness` the same route admits inputs up to 131,072
+rows plus columns and 262,144 nonzeros, with the same basis limit, work
+budgets and checks.
+
+### Multiple subset sum presolve
+
+This presolve runs by default on cold maximization MIPs, without a start
+and outside an observed pilot, and needs no option. It recognizes a complete
+binary item × bin assignment:
+
+- every column is binary with bounds [0, 1];
+- each item row is `≤ 1` with coefficient 1 on one column per bin;
+- each bin row has an integral capacity from 0 to 512 and charges every
+  column exactly its objective coefficient, an integer from 1 to 4,096;
+- every column lies in exactly one item row and one bin row.
+
+The upper bound is the sum over bins of the best fill that each bin reaches
+on its own with the available items, capped by the total weight. A bounded
+search (50,000 states) looks for a packing that attains it. If one passes
+the original-model check, the solve returns `optimal` with
+`algorithm=native_multiple_subset_sum` and no nodes. Otherwise the bound is
+handed to the general search as a known bound and kept on its result
+(`diagnostics.subset_sum_upper`). Models outside these limits (at most 32
+bins, 24 distinct weights and 32,768 columns) use the general path
+unchanged.
+
+Before recognition, a maximization MIP is reported `infeasible`
+(`algorithm=native_nonnegative_row_bound`) when a row's upper bound is below
+minus the feasibility tolerance while its activity cannot be negative: every
+coefficient is zero, or positive on a column with a nonnegative lower bound.
+
+### Lattice cutoffs and queued dive children
+
+On pure integer models with an integral objective, and on mixed ones with
+`mixed_lattice_pruning`, the in-simplex cutoff of `dual_cutoff_interval` and
+the `safe_node_pruning` check compute a node's outward bound as soon as its
+LP value comes within one lattice step of the incumbent, instead of only at
+the incumbent. The bound is rounded up to the lattice and prunes only when
+the rounded value reaches the incumbent. With `dive_node_limit`, a child that
+a bounded dive returns to the queue keeps its parent's basis, within the
+snapshot budget.

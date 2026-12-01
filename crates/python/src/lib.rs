@@ -386,6 +386,7 @@ fn native_settings(
             "pivot_tolerance" => settings.pivot_tolerance = field(&value, &key)?,
             "incumbent_heuristic" => settings.incumbent_heuristic = field(&value, &key)?,
             "rational_certification" => settings.rational_certification = field(&value, &key)?,
+            "large_rational_witness" => settings.large_rational_witness = field(&value, &key)?,
             "feasibility_jump" => settings.feasibility_jump = field(&value, &key)?,
             "packing_root" => settings.packing_root = field(&value, &key)?,
             "packing_root_iterations" => settings.packing_root_iterations = field(&value, &key)?,
@@ -477,7 +478,9 @@ fn native_settings(
             "adaptive_root" => settings.adaptive_root = field(&value, &key)?,
             "objective_cutoff_bounds" => settings.objective_cutoff_bounds = field(&value, &key)?,
             "one_sided_mip" => settings.one_sided_mip = field(&value, &key)?,
+            "one_sided_shrink_first" => settings.one_sided_shrink_first = field(&value, &key)?,
             "balance_chain_heuristic" => settings.balance_chain_heuristic = field(&value, &key)?,
+            "weighted_stock_search" => settings.weighted_stock_search = field(&value, &key)?,
             "balance_chain_cuts" => {
                 use lp_ip_craft_native::BalanceChainCuts;
                 settings.balance_chain_cuts = match field::<String>(&value, &key)?.as_str() {
@@ -493,11 +496,16 @@ fn native_settings(
             "integer_equality_presolve" => {
                 settings.integer_equality_presolve = field(&value, &key)?
             }
+            "integral_slack_reduction" => settings.integral_slack_reduction = field(&value, &key)?,
             "mir_cuts" => settings.mir_cuts = field(&value, &key)?,
             "flow_cover_cuts" => settings.flow_cover_cuts = field(&value, &key)?,
             "root_cut_family_quota" => settings.root_cut_family_quota = field(&value, &key)?,
             "block_symmetry_bits" => settings.block_symmetry_bits = field(&value, &key)?,
             "lot_sizing_cut_rounds" => settings.lot_sizing_cut_rounds = field(&value, &key)?,
+            "lot_sizing_cut_limit" => settings.lot_sizing_cut_limit = field(&value, &key)?,
+            "lot_sizing_zero_dual_limit" => {
+                settings.lot_sizing_zero_dual_limit = field(&value, &key)?
+            }
             "mip_cut_rounds" => settings.mip_cut_rounds = field(&value, &key)?,
             "mip_cut_limit" => settings.mip_cut_limit = field(&value, &key)?,
             "cut_exact_work" => settings.cut_exact_work = field(&value, &key)?,

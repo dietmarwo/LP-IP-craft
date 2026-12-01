@@ -129,6 +129,10 @@ jobs:
       # Block symmetry rows against HiGHS on exact, perturbed, shuffled and
       # scaled copies of one block.
       - run: python benchmarks/gurobi-gap/validate_block_symmetry.py --cases 300 --seed 3 > block-symmetry-oracle.json
+      # The multiple subset sum presolve (default) and integral_slack_reduction
+      # against HiGHS on random models and near misses they must not claim.
+      - run: python benchmarks/milpbench/validate_structural.py subset --cases 400 --seed 1 > subset-sum-oracle.json
+      - run: python benchmarks/milpbench/validate_structural.py slack --cases 300 --seed 1 > integral-slack-oracle.json
       # The PGLib-UC eight-hour unit commitment (Test 4): block symmetry, the
       # sparse exact incumbent witness and its profile must still prove it.
       - name: Test 4 eight-hour proof

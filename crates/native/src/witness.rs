@@ -20,6 +20,8 @@ pub(crate) const ATTEMPT_WORK: u64 = 8_000_000;
 // Bound both initial scans and the fill stored by the sparse active basis.
 const MAX_INPUT_AXES: usize = 32_768;
 const MAX_INPUT_NONZEROS: usize = 100_000;
+const LARGE_INPUT_AXES: usize = 131_072;
+const LARGE_INPUT_NONZEROS: usize = 262_144;
 const MAX_BASIS_ENTRIES: usize = 32_768;
 const DENSE_COMPONENT: usize = 64;
 
@@ -79,6 +81,10 @@ impl ExactWork<'_, '_> {
         true
     }
 
+    fn poll(&mut self, index: usize) -> bool {
+        self.budget.settings.large_rational_witness && index % 64 == 0 && self.stopped()
+    }
+
     fn fail<T>(&mut self, outcome: Outcome) -> Option<T> {
         self.outcome = outcome;
         None
@@ -103,15 +109,24 @@ pub(crate) fn upper(
 }
 
 fn reconstruct(model: &Model, x: &[f64], work: &mut ExactWork<'_, '_>) -> Option<Witness> {
-    if model.n().saturating_add(model.m()) > MAX_INPUT_AXES || model.nnz() > MAX_INPUT_NONZEROS {
+    let axes = model.n().saturating_add(model.m());
+    let larger = axes > MAX_INPUT_AXES || model.nnz() > MAX_INPUT_NONZEROS;
+    if larger
+        && (!work.budget.settings.large_rational_witness
+            || axes > LARGE_INPUT_AXES
+            || model.nnz() > LARGE_INPUT_NONZEROS)
+    {
         return work.fail(Outcome::ModelSize);
     }
-    if work.stopped() {
+    if x.len() != model.n() || work.stopped() {
         return None;
     }
     let mut point = Vec::with_capacity(model.n());
     let mut free = Vec::new();
     for (j, &value) in x.iter().enumerate() {
+        if work.poll(j) {
+            return None;
+        }
         let (l, u) = (model.variables().lower[j], model.variables().upper[j]);
         let v = if model.kinds()[j].is_integral() {
             value.round()
@@ -125,7 +140,7 @@ fn reconstruct(model: &Model, x: &[f64], work: &mut ExactWork<'_, '_>) -> Option
         };
         point.push(Rat::from(v)?);
     }
-    if free.len() <= DENSE_COMPONENT && model.m() <= 1024 && model.nnz() <= 20000 {
+    if !larger && free.len() <= DENSE_COMPONENT && model.m() <= 1024 && model.nnz() <= 20000 {
         let rows = (0..model.m()).collect::<Vec<_>>();
         eliminate(model, x, &rows, &free, &mut point, work)?;
         return verify(model, &point, work, Outcome::Dense);
@@ -133,7 +148,7 @@ fn reconstruct(model: &Model, x: &[f64], work: &mut ExactWork<'_, '_>) -> Option
 
     // On large inputs begin with the near-active basis guided by the LP point.
     // A whole-matrix component pass can connect through many slack inequalities.
-    if model.m() > 4096 || model.n() > 8192 {
+    if larger || model.m() > 4096 || model.n() > 8192 {
         return sparse_active(model, x, &free, point, work);
     }
 
@@ -358,14 +373,22 @@ fn active_equations(
     x: &[f64],
     rows: impl IntoIterator<Item = usize>,
     tolerance: f64,
-) -> Vec<(bool, usize, f64)> {
+    work: &mut ExactWork<'_, '_>,
+) -> Option<Vec<(bool, usize, f64)>> {
     let matrix = model.matrix();
     let mut equations = Vec::new();
     for i in rows {
+        if work.poll(i) {
+            return None;
+        }
         let (lo, hi) = (model.rows().lower[i], model.rows().upper[i]);
-        let activity: f64 = (matrix.pattern.indptr[i]..matrix.pattern.indptr[i + 1])
-            .map(|k| matrix.values[k] * x[matrix.pattern.indices[k]])
-            .sum();
+        let mut activity = 0.;
+        for k in matrix.pattern.indptr[i]..matrix.pattern.indptr[i + 1] {
+            if work.poll(k) {
+                return None;
+            }
+            activity += matrix.values[k] * x[matrix.pattern.indices[k]];
+        }
         let near = |side: f64| {
             side.is_finite() && (activity - side).abs() <= tolerance * (1. + activity.abs())
         };
@@ -376,7 +399,7 @@ fn active_equations(
         }
     }
     equations.sort_by_key(|&(inequality, i, _)| (inequality, i));
-    equations
+    Some(equations)
 }
 
 struct BasisRow {
@@ -396,9 +419,12 @@ fn sparse_active(
 ) -> Option<Witness> {
     let mut positions = vec![None; model.n()];
     for (position, &column) in free.iter().enumerate() {
+        if work.poll(position) {
+            return None;
+        }
         positions[column] = Some(position);
     }
-    let equations = active_equations(model, x, 0..model.m(), 1e-7);
+    let equations = active_equations(model, x, 0..model.m(), 1e-7, work)?;
     let matrix = model.matrix();
     let mut basis: Vec<Option<BasisRow>> = (0..free.len()).map(|_| None).collect();
     let mut entries = 0;
@@ -413,6 +439,9 @@ fn sparse_active(
         let mut rhs = Rat::from(target)?;
         let mut row = BTreeMap::new();
         for k in matrix.pattern.indptr[i]..matrix.pattern.indptr[i + 1] {
+            if work.poll(k) {
+                return None;
+            }
             let column = matrix.pattern.indices[k];
             let coefficient = Rat::from(matrix.values[k])?;
             if coefficient.is_zero() {
@@ -470,7 +499,10 @@ fn sparse_active(
                 return None;
             }
             let mut value = row.rhs;
-            for (j, coefficient) in row.trailing {
+            for (k, (j, coefficient)) in row.trailing.into_iter().enumerate() {
+                if work.poll(k) {
+                    return None;
+                }
                 value = value.sub(&coefficient.mul(&point[free[j]])?)?;
             }
             point[free[p]] = value;
@@ -493,7 +525,7 @@ fn eliminate(
         positions[j] = Some(k);
     }
     let a = model.matrix();
-    let equations = active_equations(model, x, rows.iter().copied(), 1e-6);
+    let equations = active_equations(model, x, rows.iter().copied(), 1e-6, work)?;
     let mut basis: Vec<Option<Vec<Rat>>> = vec![None; n];
     let mut rank = 0;
     for (_, i, rhs) in equations {
@@ -557,6 +589,9 @@ fn verify(
     }
     let a = model.matrix();
     for (j, v) in point.iter().enumerate() {
+        if work.poll(j) {
+            return None;
+        }
         for (b, lower) in [
             (model.variables().lower[j], true),
             (model.variables().upper[j], false),
@@ -575,6 +610,9 @@ fn verify(
         }
         let mut sum = Rat::zero();
         for k in a.pattern.indptr[i]..a.pattern.indptr[i + 1] {
+            if work.poll(k) {
+                return None;
+            }
             sum = sum.add(&Rat::from(a.values[k])?.mul(&point[a.pattern.indices[k]])?)?;
         }
         for (b, lower) in [
@@ -596,17 +634,29 @@ fn verify(
     };
     let mut value = Rat::from(sign * model.objective_offset())?;
     for (j, v) in point.iter().enumerate() {
+        if work.poll(j) {
+            return None;
+        }
         value = value.add(&Rat::from(sign * model.objective()[j])?.mul(v)?)?;
     }
-    let witness = Witness {
-        upper: value.upper()?,
-        point: point.iter().map(Rat::upper).collect::<Option<_>>()?,
-    };
+    let upper = value.upper()?;
+    let mut display = Vec::with_capacity(point.len());
+    for (j, value) in point.iter().enumerate() {
+        if work.poll(j) {
+            return None;
+        }
+        display.push(value.upper()?);
+    }
     if work.stopped() {
         return None;
     }
     work.outcome = method;
-    Some(witness)
+    #[cfg(feature = "decision-capture")]
+    crate::decision_capture::rational_witness(model, point, upper, method.as_str());
+    Some(Witness {
+        upper,
+        point: display,
+    })
 }
 
 #[cfg(test)]
@@ -614,6 +664,74 @@ mod tests {
     use super::*;
     use crate::NativeOptions;
     use lp_ip_craft::*;
+    fn large_fixture(second_upper: f64) -> (Model, Vec<f64>) {
+        let n = MAX_INPUT_AXES;
+        let mut upper = vec![0.; n];
+        upper[0] = 1.;
+        let mut objective = vec![0.; n];
+        objective[0] = 1.;
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective,
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; n], upper),
+            kinds: vec![VariableKind::Continuous; n],
+            matrix: CsrMatrix::new(2, n, vec![0, 1, 2], vec![0, 0], vec![3., 3.]),
+            rows: Bounds::new(vec![1., f64::NEG_INFINITY], vec![1., second_upper]),
+        })
+        .unwrap();
+        let mut candidate = vec![0.; n];
+        candidate[0] = 1. / 3.;
+        (model, candidate)
+    }
+
+    #[test]
+    fn larger_witness_uses_exact_rows_and_limits() {
+        let (model, point) = large_fixture(1.);
+        let (invalid, _) = large_fixture(f64::from_bits(1.0_f64.to_bits() - 1));
+        assert!(
+            check::evaluate(&invalid, &point, &Tolerances::default())
+                .unwrap()
+                .feasible_candidate
+        );
+        let settings = NativeOptions::default();
+        let cancel = CancellationToken::default();
+        let mut budget = Budget {
+            start: std::time::Instant::now(),
+            settings: &settings,
+            cancel: &cancel,
+            pivots: 0,
+        };
+        let (witness, work, outcome) = upper(&model, &point, &budget, ATTEMPT_WORK);
+        assert!(witness.is_none());
+        assert_eq!((work, outcome), (0, Outcome::ModelSize));
+
+        let settings = NativeOptions {
+            large_rational_witness: true,
+            ..settings.clone()
+        };
+        budget.settings = &settings;
+        let (witness, work, outcome) = upper(&model, &point, &budget, ATTEMPT_WORK);
+        assert_eq!(outcome, Outcome::SparseActive);
+        assert!(work < ATTEMPT_WORK);
+        let exact = Rat::from(1.).unwrap().div(&Rat::from(3.).unwrap()).unwrap();
+        let cutoff = Rat::from(witness.unwrap().upper).unwrap();
+        assert_ne!(cutoff.cmp(&exact).unwrap(), Ordering::Less);
+
+        let (witness, _, outcome) = upper(&invalid, &point, &budget, ATTEMPT_WORK);
+        assert!(witness.is_none());
+        assert_eq!(outcome, Outcome::Row);
+
+        let (witness, _, outcome) = upper(&model, &point, &budget, 1);
+        assert!(witness.is_none());
+        assert_eq!(outcome, Outcome::WorkLimit);
+
+        cancel.cancel();
+        let (witness, work, outcome) = upper(&model, &point, &budget, ATTEMPT_WORK);
+        assert!(witness.is_none());
+        assert_eq!((work, outcome), (0, Outcome::Interrupted));
+    }
+
     #[test]
     fn bound_face_reduces_a_large_residual_component() {
         // 65 free columns share a row, while 64 also lie at an active bound.

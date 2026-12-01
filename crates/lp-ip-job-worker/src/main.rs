@@ -132,9 +132,13 @@ struct Payload {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     integer_equality_presolve: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    integral_slack_reduction: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     objective_cutoff_bounds: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     one_sided_mip: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    large_rational_witness: bool,
     #[serde(default)]
     lot_sizing_cut_rounds: usize,
     #[serde(default)]
@@ -168,8 +172,10 @@ impl Payload {
             presolve: self.presolve,
             adaptive_root: self.presolve && self.adaptive_root,
             integer_equality_presolve: self.presolve && self.integer_equality_presolve,
+            integral_slack_reduction: self.presolve && self.integral_slack_reduction,
             objective_cutoff_bounds: self.presolve && self.objective_cutoff_bounds,
             one_sided_mip: self.one_sided_mip,
+            large_rational_witness: self.large_rational_witness,
             block_symmetry_bits: if self.presolve {
                 self.block_symmetry_bits
             } else {
@@ -1274,6 +1280,16 @@ mod tests {
         );
         assert!(r.outcome.x.is_none() && r.outcome.feasible.is_none());
         assert_eq!(r.work, work(0, 0, 0));
+    }
+    #[test]
+    fn large_rational_witness_is_opt_in() {
+        let default = solve(&model("binary"), |_| {});
+        assert_eq!(option(&default.outcome, "large_rational_witness"), "false");
+        let enabled = solve(&model("binary"), |s| {
+            s.payload["large_rational_witness"] = json!(true);
+        });
+        assert_eq!(option(&enabled.outcome, "large_rational_witness"), "true");
+        assert_eq!(enabled.outcome.claim, "numerical_optimum");
     }
     #[test]
     fn presolve_off_turns_off_every_reduction_and_reports_it() {

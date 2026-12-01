@@ -124,6 +124,15 @@ the reproduced earlier baselines, held-out lot-sizing problems, renamed and
 rescaled controls and the contributed execution log are in
 [results/test2](results/test2/execution-log.md).
 
+The `*-retain` profiles of the MILPBench round add `lot_sizing_cut_limit`,
+`lot_sizing_zero_dual_limit` and `one_sided_shrink_first` to the three
+profiles above. In ten fresh rotations they proved every run in medians of
+0.310 s (`interval-mir-20-retain`, 1,334 nodes), 0.300 s
+(`interval-mir-12-retain`, 898 nodes) and 0.086 s (`interval-gmi2-retain`,
+200 nodes), against HiGHS at 1.108/0.980/0.302 s and Gurobi at
+0.399/0.213/0.074 s. The summary is
+[milpbench/results/lotsizing.md](../milpbench/results/lotsizing.md).
+
 [`validate_one_sided.py`](validate_one_sided.py) checks the option against
 HiGHS on random models with open continuous sides: lot-sizing chains,
 single-node flow structures and general rows, each with four option

@@ -133,13 +133,18 @@ class NativeOptions:
     flow_cover_cuts: bool = False
     root_cut_family_quota: bool = False
     lot_sizing_cut_rounds: int = 0
+    lot_sizing_cut_limit: int = 96
+    lot_sizing_zero_dual_limit: Optional[int] = None
     block_symmetry_bits: int = 0
     adaptive_root: bool = False
     integer_equality_presolve: bool = False
+    integral_slack_reduction: bool = False
     balance_chain_cuts: Literal["off", "disjoint", "all", "objective", "bound", "presolved"] = "off"
     balance_chain_heuristic: bool = False
+    weighted_stock_search: bool = False
     objective_cutoff_bounds: bool = False
     one_sided_mip: bool = False
+    one_sided_shrink_first: bool = False
     mip_cut_rounds: int = 8
     mip_cut_limit: int = 16
     cut_exact_work: int = 4_000_000
@@ -197,6 +202,7 @@ class NativeOptions:
     choice_order_presolve: bool = False
     incumbent_heuristic: bool = True
     rational_certification: bool = True
+    large_rational_witness: bool = False
     feasibility_jump: bool = False
     feasibility_jump_steps: int = 2000
     objective_lattice: bool = True

@@ -491,7 +491,14 @@ pub(crate) fn run(
             }
         }
         if rows == model.m() && rows > cuts_from && choice_mass.is_none() {
-            stats.pruned = prune_slack(model, cuts_from, &x)?;
+            let selection = settings
+                .lot_sizing_zero_dual_limit
+                .filter(|_| stats.lot_sizing_cuts > 0)
+                .map(|limit| (lp.duals(model).row_duals, limit));
+            let retain = selection
+                .as_ref()
+                .map(|(prices, limit)| (prices.as_slice(), *limit));
+            stats.pruned = prune_slack(model, cuts_from, &x, retain)?;
         }
         if settings.root_heuristics && budget.stop().is_none() {
             rens(model, &x, options, &mut budget, began, &mut stats, pilot)?;
@@ -609,10 +616,15 @@ fn rens(
     Ok(())
 }
 /// Removes cut rows (index `from` on) that are strictly slack at the root LP
-/// optimum `x`. Each has a zero dual there, so `x` and its duals stay
-/// optimal for the smaller LP and the root relaxation value is unchanged;
-/// dropping valid inequalities never removes a feasible point.
-fn prune_slack(model: &mut Model, from: usize, x: &[f64]) -> Result<u64> {
+/// optimum `x`. Optionally also removes tight rows with zero prices. A
+/// certificate with zero price on a dropped row still applies to the
+/// smaller LP. Dropping valid inequalities preserves integer feasibility.
+fn prune_slack(
+    model: &mut Model,
+    from: usize,
+    x: &[f64],
+    retain: Option<(&[f64], usize)>,
+) -> Result<u64> {
     let a = model.matrix();
     let rows = model.rows();
     let slack = |i: usize| {
@@ -623,7 +635,18 @@ fn prune_slack(model: &mut Model, from: usize, x: &[f64]) -> Result<u64> {
         (!rows.lower[i].is_finite() || activity > rows.lower[i] + margin(rows.lower[i]))
             && (!rows.upper[i].is_finite() || activity < rows.upper[i] - margin(rows.upper[i]))
     };
-    let keep: Vec<bool> = (0..model.m()).map(|i| i < from || !slack(i)).collect();
+    let mut keep: Vec<bool> = (0..model.m())
+        .map(|i| i < from || retain.map_or_else(|| !slack(i), |(duals, _)| duals[i] != 0.))
+        .collect();
+    if let Some((_, limit)) = retain.filter(|(_, limit)| *limit > 0) {
+        let mut tight: Vec<_> = (from..model.m())
+            .filter(|&i| !keep[i] && !slack(i))
+            .collect();
+        tight.sort_unstable_by_key(|&i| (a.pattern.indptr[i + 1] - a.pattern.indptr[i], i));
+        for i in tight.into_iter().take(limit) {
+            keep[i] = true;
+        }
+    }
     let removed = keep.iter().filter(|k| !**k).count() as u64;
     if removed == 0 {
         return Ok(0);

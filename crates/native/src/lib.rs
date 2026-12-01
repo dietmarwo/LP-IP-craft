@@ -24,6 +24,7 @@ mod grouped;
 mod heuristic_budget;
 mod incumbent;
 mod integer_equality;
+mod integral_slack;
 mod jump;
 mod local_mip;
 #[cfg(feature = "local-mip-bench")]
@@ -36,6 +37,7 @@ mod lp;
 mod lu;
 mod mip_presolve;
 mod mixed;
+mod multiple_subset_sum;
 mod one_sided;
 mod ordered;
 mod ordering;
@@ -58,6 +60,7 @@ mod root_fix;
 mod root_policy;
 mod rootcuts;
 mod tree;
+mod weighted_stock;
 mod witness;
 
 pub use balance_chain::BalanceChainCuts;
@@ -215,6 +218,8 @@ pub struct NativeOptions {
     pub incumbent_heuristic: bool,
     /// Exact rational fixed-integer boundary witnesses, bounded by dimension/bit caps.
     pub rational_certification: bool,
+    /// Allow the bounded sparse rational witness pass on larger inputs.
+    pub large_rational_witness: bool,
     /// Bounded serial root Feasibility Jump prototype.
     pub feasibility_jump: bool,
     pub feasibility_jump_steps: u64,
@@ -250,16 +255,22 @@ pub struct NativeOptions {
     pub mip_presolve: bool,
     /// Bounded residue propagation on certified short integer equalities.
     pub integer_equality_presolve: bool,
+    /// Try an exact local-value proof on a guarded common-slack MIP structure.
+    pub integral_slack_reduction: bool,
     /// Optional exact cardinality cuts on bounded stock balances.
     pub balance_chain_cuts: BalanceChainCuts,
     /// Attempt a capacity-aware primal schedule in the bound-only mode.
     pub balance_chain_heuristic: bool,
+    /// Opt in to branch-and-price for eligible weighted production-stock chains.
+    pub weighted_stock_search: bool,
     /// Allow a certified incumbent to supply finite bounds for MIP admission.
     /// Requires presolve and root propagation.
     pub objective_cutoff_bounds: bool,
     /// Admit a serial MIP with bounded discrete and one-sided continuous
     /// columns after root inference. Uses checked open-domain certificates.
     pub one_sided_mip: bool,
+    /// Try shrinking dual prices before checking them on open domains.
+    pub one_sided_shrink_first: bool,
     /// Choose bounded root separation for general MIPs.
     pub adaptive_root: bool,
     /// Exact big-M coefficient tightening on unfixed binary columns of
@@ -283,6 +294,10 @@ pub struct NativeOptions {
     pub root_cut_family_quota: bool,
     /// Root separation rounds for recognized lot-sizing balances, at most 32.
     pub lot_sizing_cut_rounds: usize,
+    /// Interval cuts selected per lot-sizing root round, 1 through 512.
+    pub lot_sizing_cut_limit: usize,
+    /// Maximum number of tight zero-price root cuts to keep after lot-sizing separation.
+    pub lot_sizing_zero_dual_limit: Option<usize>,
     /// Maximum binary word length for root ordering of matrix-identical blocks.
     pub block_symmetry_bits: usize,
     /// Root cut rounds for GMI/MIR, 0 through 50. Rounds also stop after
@@ -460,6 +475,7 @@ impl Default for NativeOptions {
             choice_order_presolve: false,
             incumbent_heuristic: true,
             rational_certification: true,
+            large_rational_witness: false,
             feasibility_jump: false,
             feasibility_jump_steps: 2000,
             local_mip_effort: 0,
@@ -475,10 +491,13 @@ impl Default for NativeOptions {
             root_separation: false,
             mip_presolve: true,
             integer_equality_presolve: false,
+            integral_slack_reduction: false,
             balance_chain_cuts: BalanceChainCuts::Off,
             balance_chain_heuristic: false,
+            weighted_stock_search: false,
             objective_cutoff_bounds: false,
             one_sided_mip: false,
+            one_sided_shrink_first: false,
             adaptive_root: false,
             coefficient_tightening: true,
             dual_presolve: false,
@@ -488,6 +507,8 @@ impl Default for NativeOptions {
             flow_cover_cuts: false,
             root_cut_family_quota: false,
             lot_sizing_cut_rounds: 0,
+            lot_sizing_cut_limit: 96,
+            lot_sizing_zero_dual_limit: None,
             block_symmetry_bits: 0,
             mip_cut_rounds: 8,
             mip_cut_limit: 16,
@@ -621,6 +642,15 @@ impl NativeOptions {
             (
                 self.lot_sizing_cut_rounds <= 32,
                 "lot_sizing_cut_rounds must be at most 32",
+            ),
+            (
+                (1..=512).contains(&self.lot_sizing_cut_limit),
+                "lot_sizing_cut_limit must lie in 1..=512",
+            ),
+            (
+                self.lot_sizing_zero_dual_limit
+                    .is_none_or(|limit| limit <= 512),
+                "lot_sizing_zero_dual_limit must be at most 512",
             ),
             (
                 (1..=64).contains(&self.mip_cut_limit),
@@ -1869,6 +1899,8 @@ impl NativeSolver {
         // can delay the first incumbent. Strengthen only the returned bound
         // on these models, preserving the original branching and fixing.
         let tree_lattice = lattice && model.kinds().iter().all(|k| k.is_integral());
+        let mixed_lattice = lattice && !tree_lattice && settings.mixed_lattice_pruning;
+        let cutoff_lattice = tree_lattice || mixed_lattice;
         #[cfg(feature = "decision-capture")]
         decision_capture::search_header(model, original_model, lattice, tree_lattice);
         #[cfg(feature = "decision-capture")]
@@ -2216,14 +2248,18 @@ impl NativeSolver {
             };
             #[cfg(feature = "decision-capture")]
             decision_capture::begin_node();
-            let (mut s, mut cutoff) = if warm
-                && settings.dual_cutoff_interval > 0
-                && pool.upper.is_finite()
-            {
-                lp.solve_verified_cutoff(&mut budget, model, node_bounds, pool.upper, tree_lattice)?
-            } else {
-                (lp.solve(&mut budget, !warm)?, None)
-            };
+            let (mut s, mut cutoff) =
+                if warm && settings.dual_cutoff_interval > 0 && pool.upper.is_finite() {
+                    lp.solve_verified_cutoff(
+                        &mut budget,
+                        model,
+                        node_bounds,
+                        pool.upper,
+                        cutoff_lattice,
+                    )?
+                } else {
+                    (lp.solve(&mut budget, !warm)?, None)
+                };
             let simplex_cutoff = cutoff.is_some();
             let mut checked_solution = None;
             let mut checked_bound = None;
@@ -2244,12 +2280,21 @@ impl NativeSolver {
                                         .map(|(c, v)| c * v)
                                         .sum::<f64>(),
                             );
+                            let screen = incumbent::cutoff_screen(pool.upper, cutoff_lattice);
                             let margin = 1e-8 * (1. + pool.upper.abs());
-                            if objective >= pool.upper - margin {
+                            if objective >= screen - margin {
                                 let bound =
                                     node_dual_bound(model, node_bounds, &duals, tree_lattice)?;
                                 checked_bound = Some(bound);
-                                cutoff = bound.filter(|&b| b >= pool.upper);
+                                cutoff = bound
+                                    .map(|b| {
+                                        if mixed_lattice {
+                                            incumbent::lattice_ceil(b)
+                                        } else {
+                                            b
+                                        }
+                                    })
+                                    .filter(|&b| b >= pool.upper);
                                 #[cfg(feature = "decision-capture")]
                                 if let Some(b) = cutoff {
                                     decision_capture::push(decision_capture::Proof {
@@ -2423,7 +2468,7 @@ impl NativeSolver {
                     decision_capture::write(
                         "cutoff",
                         format!(
-                            "\"path\":\"{path}\",\"lattice\":{tree_lattice},\"bound\":{},{},\"proofs\":{}",
+                            "\"path\":\"{path}\",\"lattice\":{cutoff_lattice},\"bound\":{},{},\"proofs\":{}",
                             decision_capture::hex(bound),
                             decision_capture::context(
                                 result.nodes,
@@ -2788,7 +2833,6 @@ impl NativeSolver {
             // With mixed_lattice_pruning, a mixed model whose objective is
             // integral on every feasible point prunes on the lattice-rounded
             // node bound; queue priorities keep the raw bound.
-            let mixed_lattice = lattice && !tree_lattice && settings.mixed_lattice_pruning;
             let prune_bound = if mixed_lattice {
                 bound.map(incumbent::lattice_ceil)
             } else {
@@ -3126,12 +3170,15 @@ impl NativeSolver {
                 // Dive into the child nearer to the LP value, which starts
                 // from the unchanged factorized basis; the other waits.
                 let (next, other) = if prefer_up { (up, down) } else { (down, up) };
+                let mut sibling_basis = None;
                 if let Some(mut other) = other {
                     let size = lp.snapshot_bytes();
                     if settings.node_reoptimization
                         && snapshot_bytes + size <= SNAPSHOT_BUDGET_BYTES
                     {
-                        other.basis = Some(Arc::new(lp.snapshot()));
+                        let basis = Arc::new(lp.snapshot());
+                        sibling_basis = Some(Arc::clone(&basis));
+                        other.basis = Some(basis);
                         snapshot_bytes += size;
                     }
                     serial += 1;
@@ -3143,10 +3190,20 @@ impl NativeSolver {
                 }
                 match next {
                     // A bounded dive returns to the best-bound queue.
-                    Some(next)
+                    Some(mut next)
                         if settings.dive_node_limit > 0
                             && consecutive_dive >= settings.dive_node_limit =>
                     {
+                        let size = lp.snapshot_bytes();
+                        if settings.node_reoptimization
+                            && snapshot_bytes + size <= SNAPSHOT_BUDGET_BYTES
+                        {
+                            // Both siblings were generated from the same LP.
+                            // Charge each queued reference to keep budget accounting local.
+                            next.basis =
+                                Some(sibling_basis.unwrap_or_else(|| Arc::new(lp.snapshot())));
+                            snapshot_bytes += size;
+                        }
                         serial += 1;
                         open.push(Open {
                             key: next.bound.unwrap_or(f64::NEG_INFINITY),
@@ -4198,6 +4255,16 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
         ("flow_cover_cuts", s.flow_cover_cuts.to_string()),
         ("root_cut_family_quota", s.root_cut_family_quota.to_string()),
         ("lot_sizing_cut_rounds", s.lot_sizing_cut_rounds.to_string()),
+        ("lot_sizing_cut_limit", s.lot_sizing_cut_limit.to_string()),
+        (
+            "lot_sizing_zero_dual_limit",
+            s.lot_sizing_zero_dual_limit
+                .map_or_else(|| "none".into(), |limit| limit.to_string()),
+        ),
+        (
+            "one_sided_shrink_first",
+            s.one_sided_shrink_first.to_string(),
+        ),
         ("block_symmetry_bits", s.block_symmetry_bits.to_string()),
         ("one_sided_mip", s.one_sided_mip.to_string()),
         ("mip_cut_rounds", s.mip_cut_rounds.to_string()),
@@ -4304,12 +4371,17 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
             "rational_certification",
             s.rational_certification.to_string(),
         ),
+        (
+            "large_rational_witness",
+            s.large_rational_witness.to_string(),
+        ),
         ("feasibility_jump", s.feasibility_jump.to_string()),
         (
             "feasibility_jump_steps",
             s.feasibility_jump_steps.to_string(),
         ),
         ("objective_lattice", s.objective_lattice.to_string()),
+        ("weighted_stock_search", s.weighted_stock_search.to_string()),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))
@@ -4322,6 +4394,9 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
     }
     if s.balance_chain_heuristic {
         options.push(("balance_chain_heuristic".into(), "true".into()));
+    }
+    if s.integral_slack_reduction {
+        options.push(("integral_slack_reduction".into(), "true".into()));
     }
     if s.component_progress != ComponentProgress::Off {
         options.push((
@@ -4388,6 +4463,13 @@ impl LpIpSolver for NativeSolver {
                 }
                 if self.settings.tree_threads > 1 {
                     if let Some(r) = tree::solve(self, model, options, start, cancel, None, None)? {
+                        return Ok(r);
+                    }
+                }
+                if self.settings.weighted_stock_search {
+                    if let Some(r) =
+                        weighted_stock::solve(model, options, start, &self.settings, cancel, began)?
+                    {
                         return Ok(r);
                     }
                 }

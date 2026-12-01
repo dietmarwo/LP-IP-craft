@@ -108,6 +108,34 @@ impl Certificates {
         let mut best = (inherited, "inherited");
         let valid = |prices: &[f64]| prices.iter().all(|p| p.is_finite());
         let prepare = |prices: &[f64]| PreparedDualPrices::new(model, prices);
+        let near = |bound: Option<f64>| {
+            bound
+                .zip(objective)
+                .is_some_and(|(b, z)| b >= z - 1e-9 * (1. + z.abs()))
+        };
+        let can_shrink = || {
+            model.objective().iter().enumerate().all(|(j, &c)| {
+                let c = oriented(model, c);
+                (bounds.upper[j].is_finite() || c > 0.) && (bounds.lower[j].is_finite() || c < 0.)
+            })
+        };
+        if budget.settings.one_sided_shrink_first
+            && objective.is_some()
+            && valid(prices)
+            && can_shrink()
+            && budget.stop().is_none()
+        {
+            self.blends += 1;
+            let adjusted: Vec<_> = prices.iter().map(|&y| (1. - 1e-11) * y).collect();
+            let prepared = prepare(&adjusted)?;
+            let bound = prepared.bound(bounds)?.bound.map(|v| oriented(model, v));
+            if let Some(value) = bound.filter(|&v| near(Some(v))) {
+                if self.record(node, value, &adjusted, "blend", &mut best) {
+                    self.remember(node.depth, &adjusted, prepared);
+                }
+                return Ok(self.finish(node.depth, best));
+            }
+        }
         if valid(prices) {
             let prepared = prepare(prices)?;
             let current = prepared.bound(bounds)?;
@@ -145,11 +173,6 @@ impl Certificates {
         } else if self.first_failure.is_none() && budget.settings.mip_diagnostics {
             self.first_failure = Some("nonfinite_row_duals".into());
         }
-        let near = |bound: Option<f64>| {
-            bound
-                .zip(objective)
-                .is_some_and(|(b, z)| b >= z - 1e-9 * (1. + z.abs()))
-        };
         for cached in [self.last_prices.as_deref(), self.root_prices.as_deref()]
             .into_iter()
             .flatten()
@@ -171,10 +194,7 @@ impl Certificates {
         if objective.is_some() && valid(prices) && budget.stop().is_none() && !near(best.0) {
             // Shrink toward zero when the oriented objective already points
             // into the finite ends. Otherwise try a previously checked dual.
-            let can_shrink = model.objective().iter().enumerate().all(|(j, &c)| {
-                let c = oriented(model, c);
-                (bounds.upper[j].is_finite() || c > 0.) && (bounds.lower[j].is_finite() || c < 0.)
-            });
+            let can_shrink = can_shrink();
             let anchor = self.root_prices.as_ref().map(|cache| &cache.prices);
             if can_shrink || anchor.is_some() {
                 let mut repaired = Vec::with_capacity(prices.len());
