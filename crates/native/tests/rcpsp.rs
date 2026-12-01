@@ -75,18 +75,24 @@ fn all_search_modes_match_independent_enumeration() {
             Propagation::EnergyFilter,
         ] {
             for branching in [Branching::Earliest, Branching::Bisect, Branching::Conflict] {
-                let options = Options {
-                    propagation,
-                    branching,
-                    descending: trial % 2 == 0,
-                    heuristic: ScheduleHeuristic::Index,
-                    ..Options::default()
-                };
-                let result = project.solve(&options, None, &cancel).unwrap();
-                assert_eq!(result.status, Status::Optimal, "{trial}: {options:?}");
-                assert_eq!(result.lower_bound, expected, "{trial}: {options:?}");
-                assert_eq!(result.makespan, Some(expected));
-                assert_eq!(project.check(&result.starts.unwrap()), Some(expected));
+                for (disjunctive_pairs, unary_edges) in
+                    [(false, false), (true, false), (false, true), (true, true)]
+                {
+                    let options = Options {
+                        propagation,
+                        branching,
+                        descending: trial % 2 == 0,
+                        heuristic: ScheduleHeuristic::Index,
+                        disjunctive_pairs,
+                        unary_edges,
+                        ..Options::default()
+                    };
+                    let result = project.solve(&options, None, &cancel).unwrap();
+                    assert_eq!(result.status, Status::Optimal, "{trial}: {options:?}");
+                    assert_eq!(result.lower_bound, expected, "{trial}: {options:?}");
+                    assert_eq!(result.makespan, Some(expected));
+                    assert_eq!(project.check(&result.starts.unwrap()), Some(expected));
+                }
             }
         }
     }
@@ -131,8 +137,8 @@ fn verifies_starts_and_preserves_bound_at_limits() {
 
 /// Larger random projects with zero-duration milestones: no enumeration is
 /// possible, but all twelve propagation and branching modes, both deadline
-/// orders and every heuristic must agree on a checked optimum, and no mode
-/// may refute a deadline at or above it.
+/// orders, the heuristics and the pair and edge options must agree on a
+/// checked optimum, and no mode may refute a deadline at or above it.
 #[test]
 fn search_modes_agree_on_larger_projects_with_milestones() {
     let cancel = CancellationToken::default();
@@ -182,16 +188,19 @@ fn search_modes_agree_on_larger_projects_with_milestones() {
             Propagation::EnergyFilter,
         ] {
             for branching in [Branching::Earliest, Branching::Bisect, Branching::Conflict] {
-                for (descending, heuristic) in [
-                    (true, ScheduleHeuristic::Index),
-                    (false, ScheduleHeuristic::Justify),
-                    (false, ScheduleHeuristic::Local),
+                for (descending, heuristic, disjunctive_pairs, unary_edges) in [
+                    (true, ScheduleHeuristic::Index, false, false),
+                    (false, ScheduleHeuristic::Justify, true, false),
+                    (false, ScheduleHeuristic::Local, false, true),
+                    (true, ScheduleHeuristic::Justify, true, true),
                 ] {
                     let options = Options {
                         propagation,
                         branching,
                         descending,
                         heuristic,
+                        disjunctive_pairs,
+                        unary_edges,
                         trials: 8,
                         node_limit: if matches!(propagation, Propagation::Precedence) {
                             10_000
@@ -228,6 +237,6 @@ fn search_modes_agree_on_larger_projects_with_milestones() {
         stopped += bracketing.len();
     }
     // Most projects need the deadline search, not only the bounds
-    // (seed-fixed: 514 searched solves, 62 precedence-only stops).
-    assert!(searched >= 400 && stopped <= 100, "{searched} {stopped}");
+    // (seed-fixed: 746 searched solves, 22 precedence-only stops).
+    assert!(searched >= 600 && stopped <= 60, "{searched} {stopped}");
 }

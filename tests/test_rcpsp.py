@@ -38,15 +38,16 @@ def test_readme_example():
     assert out["workload_bound"] == 5 and out["critical_path_length"] == 3
 
 
+@pytest.mark.parametrize("resources", [{}, dict(disjunctive_pairs=True), dict(unary_edges=True)])
 @pytest.mark.parametrize("branching", ["bisect", "earliest", "conflict"])
 @pytest.mark.parametrize("propagation", ["precedence", "timetable", "energetic", "energy_filter"])
-def test_search_modes_reach_the_brute_force_optimum(branching, propagation):
+def test_search_modes_reach_the_brute_force_optimum(branching, propagation, resources):
     # The structural bounds give 6 and the optimum is 7, so the search must
     # refute the deadline 6 (in every mode with the index schedule as start).
     project = ([1, 3, 3, 1], [[1, 0], [2, 0], [1, 2], [2, 1]], [2, 3], [(0, 1)])
     assert brute_force(*project) == 7
     out = solve(*project, heuristic="index", trials=0, branching=branching,
-                propagation=propagation, descending=False)
+                propagation=propagation, descending=False, **resources)
     assert max(out["critical_path_length"], out["workload_bound"]) == 6
     assert out["status"] == "optimal" and out["makespan"] == out["lower_bound"] == 7
     assert makespan(*project, out["starts"]) == 7

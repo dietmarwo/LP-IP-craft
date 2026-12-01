@@ -91,8 +91,21 @@ def one(job):
         checked_makespan(project, warm)
     pre = None
     arrays = None
+    prepass_metrics = {}
     if presolver is not None:
         pre = schedule_call(project, cap - (perf_counter() - begin), warm, dict(node_limit=0) | presolver)
+        if job.get("j60_profile"):
+            initial = pre["makespan"]
+            lower = pre["lower_bound"]
+            triggered = initial is not None and 1 <= initial - lower <= 2
+            extra = 0.
+            if triggered and job["j60_profile"] in ("adaptive", "adaptive-pairs"):
+                before = perf_counter()
+                pre = schedule_call(project, cap - (before - begin), pre["starts"],
+                                    dict(node_limit=0, heuristic="justify", trials=4096))
+                extra = perf_counter() - before
+            prepass_metrics = dict(pre256=initial, prelb=lower, prebest=pre["makespan"],
+                                   trigger=triggered, extra_sec=extra)
     if arm == "schedule" and (pre is None or pre["status"] != "optimal"):
         start = pre["starts"] if pre is not None else warm
         before = perf_counter()
@@ -155,7 +168,7 @@ def one(job):
     proof = (mode != "lp" and answer["status"] == "optimal" and upper is not None
              and answer["starts"] is not None and lower is not None and abs(upper-lower) <= 1e-6
              and measured <= cap)
-    return job | answer | dict(proof=proof, parse_seconds=parsed-begin, prepare_seconds=preparation-parsed,
+    return job | answer | prepass_metrics | dict(proof=proof, parse_seconds=parsed-begin, prepare_seconds=preparation-parsed,
                                elapsed=elapsed, measured=measured, cpu_seconds=cpu_seconds,
                                peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                                input_sha256=sha256(raw).hexdigest())
@@ -216,18 +229,25 @@ def freeze_data(data, output):
 # The race profile: a shared 256-trial prepass for every engine, then the
 # scheduler's deadline search with overload-cover branching.
 PREPASS = {"heuristic": "justify", "trials": 256}
-SCHEDULE = {"node_limit": 30_000_000, "heuristic": "index", "trials": 0,
+# Pair branching is pinned off: the recorded races predate it.
+SCHEDULE = {"node_limit": 30_000_000, "heuristic": "index", "trials": 0, "disjunctive_pairs": False,
             "branching": "conflict", "descending": False}
 SPLITS = {"holdout": range(7, 11), "tuning": range(1, 7), "all": range(1, 11)}
 
 
-def race_jobs(split, arms, cap):
+def race_jobs(split, arms, cap, j60_profile=None):
     """Instances 7-10 of every parameter group are the held-out split."""
-    names = [f"j{n}{p}_{i}" for n in (30, 60) for p in range(1, 49) for i in SPLITS[split]]
+    families = (60,) if j60_profile else (30, 60)
+    names = [f"j{n}{p}_{i}" for n in families for p in range(1, 49) for i in SPLITS[split]]
     Random(0).shuffle(names)
-    return [dict(name=name, arm=arm, track="end", formulation="pulse", mode="cold", cap=cap,
-                 shared_prepass=PREPASS, settings=SCHEDULE if arm == "schedule" else {}, rep=0)
+    settings = SCHEDULE | {"disjunctive_pairs": True} if j60_profile == "adaptive-pairs" else SCHEDULE
+    jobs = [dict(name=name, arm=arm, track="end", formulation="pulse", mode="cold", cap=cap,
+                 shared_prepass=PREPASS, settings=settings if arm == "schedule" else {}, rep=0)
             for name in names for arm in arms]
+    if j60_profile:
+        for job in jobs:
+            job["j60_profile"] = j60_profile
+    return jobs
 
 
 def adjudicate(record, expected):
@@ -299,11 +319,15 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--jobs", type=Path)
     parser.add_argument("--split", choices=sorted(SPLITS), help="generate the race job list")
+    parser.add_argument("--j60-profile", choices=("fixed", "adaptive", "adaptive-pairs"),
+                        help="generate only J60 with the selected prepass and native proof search")
     parser.add_argument("--arms", nargs="+", default=["schedule", "highs", "gurobi"])
     parser.add_argument("--cap", type=float, default=15.0)
     parser.add_argument("--tag", default="results")
     parser.add_argument("--cpus", nargs="+", type=int)
     args = parser.parse_args()
+    if args.j60_profile and (not args.split or args.jobs):
+        parser.error("--j60-profile requires --split and generates its own job list")
     if args.worker:
         job = json.load(sys.stdin)
         if hasattr(os, "sched_setaffinity"):
@@ -316,7 +340,7 @@ def main():
         freeze_data(args.data, args.output)
     jobs = json.loads(args.jobs.read_text()) if args.jobs else None
     if args.split:
-        jobs = race_jobs(args.split, args.arms, args.cap)
+        jobs = race_jobs(args.split, args.arms, args.cap, args.j60_profile)
     if jobs is not None:
         run_jobs(args.output.resolve(), jobs, args.cpus or sorted(os.sched_getaffinity(0)), args.tag)
 

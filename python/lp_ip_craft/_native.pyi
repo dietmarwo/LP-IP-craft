@@ -114,4 +114,6 @@ def solve_rcpsp(
     branching: str = "conflict",
     descending: bool = False,
     seed: int = 0,
+    disjunctive_pairs: bool = True,
+    unary_edges: bool = False,
 ) -> dict[str, Any]: ...
