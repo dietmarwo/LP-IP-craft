@@ -298,8 +298,8 @@ impl Lp {
         let mut lower = vec![0.0; n + m];
         let mut upper = vec![0.0; n + m];
         for (k, &i) in rows.iter().enumerate() {
-            lower[n + k] = scaled(model.rows().lower[i] - shift[k], row_scale[k])?;
-            upper[n + k] = scaled(model.rows().upper[i] - shift[k], row_scale[k])?;
+            lower[n + k] = scaled(model.rows().lower[i] - shift[k], row_scale[k], Side::Lower)?;
+            upper[n + k] = scaled(model.rows().upper[i] - shift[k], row_scale[k], Side::Upper)?;
         }
         let feasibility = 0.1 * controls.feasibility;
         let dual = 0.1 * controls.dual;
@@ -478,15 +478,15 @@ impl Lp {
 
     /// Replaces the bounds of LP row `k` (original units). The basis is kept.
     pub fn set_row_bounds(&mut self, k: usize, lower: f64, upper: f64) -> Result<()> {
-        let l = scaled(lower - self.shift[k], self.row_scale[k])?;
-        let u = scaled(upper - self.shift[k], self.row_scale[k])?;
+        let l = scaled(lower - self.shift[k], self.row_scale[k], Side::Lower)?;
+        let u = scaled(upper - self.shift[k], self.row_scale[k], Side::Upper)?;
         self.assign_bounds(self.n + k, l, u);
         Ok(())
     }
 
     fn set_lp_bound(&mut self, j: usize, lower: f64, upper: f64) -> Result<()> {
-        let l = scaled(lower, 1.0 / self.col_scale[j])?;
-        let u = scaled(upper, 1.0 / self.col_scale[j])?;
+        let l = scaled(lower, 1.0 / self.col_scale[j], Side::Lower)?;
+        let u = scaled(upper, 1.0 / self.col_scale[j], Side::Upper)?;
         self.assign_bounds(j, l, u);
         Ok(())
     }
@@ -1993,18 +1993,35 @@ impl Lp {
 }
 
 /// `v * scale` for a finite or infinite bound; finite bounds must stay finite.
-fn scaled(v: f64, scale: f64) -> Result<f64> {
+#[derive(Clone, Copy)]
+enum Side {
+    Lower,
+    Upper,
+}
+
+/// A bound times a power-of-two scale. The product is exact unless it is
+/// subnormal; an inexact one, an underflow to zero included, moves outward
+/// by one subnormal step, so the scaled LP still relaxes the bound.
+fn scaled(v: f64, scale: f64, side: Side) -> Result<f64> {
     if !v.is_finite() {
         return Ok(v);
     }
     let s = v * scale;
-    if s.is_finite() && (s != 0.0 || v == 0.0) {
-        Ok(s)
-    } else {
-        Err(Error::Unsupported(
+    if !s.is_finite() {
+        return Err(Error::Unsupported(
             "bound out of range after power-of-two scaling".into(),
-        ))
+        ));
     }
+    if s / scale == v {
+        return Ok(s);
+    }
+    // |s| is subnormal, where neighbours are one smallest step apart.
+    let step = f64::from_bits(1);
+    Ok(match side {
+        Side::Lower if s / scale > v => s - step,
+        Side::Upper if s / scale < v => s + step,
+        _ => s,
+    })
 }
 
 /// Geometric-mean row and column scaling followed by column equilibration,
@@ -2203,6 +2220,37 @@ mod tests {
         }
         assert!((lp.d[1] - d1).abs() < 1e-15);
         assert!((lp.d[n] - (lp.cost[n] + lp.pi[0])).abs() < 1e-15);
+    }
+
+    #[test]
+    fn subnormal_bounds_round_outward_after_scaling() {
+        let tiny = f64::from_bits(1);
+        let quarter = 0.25;
+        // Exact products, subnormal ones included, are kept.
+        assert_eq!(scaled(8. * tiny, quarter, Side::Lower).unwrap(), 2. * tiny);
+        assert_eq!(scaled(-3., quarter, Side::Upper).unwrap(), -0.75);
+        // Underflow and inexact subnormal products move outward.
+        assert_eq!(scaled(tiny, quarter, Side::Lower).unwrap(), 0.);
+        assert_eq!(scaled(tiny, quarter, Side::Upper).unwrap(), tiny);
+        assert_eq!(scaled(-tiny, quarter, Side::Lower).unwrap(), -tiny);
+        assert_eq!(scaled(-tiny, quarter, Side::Upper).unwrap(), 0.);
+        assert_eq!(scaled(3. * tiny, 0.5, Side::Lower).unwrap(), tiny);
+        assert_eq!(scaled(3. * tiny, 0.5, Side::Upper).unwrap(), 2. * tiny);
+        assert!(scaled(f64::MAX, 4., Side::Upper).is_err());
+        // A row bound of the smallest subnormal under a 1/1024 row scale.
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![1., 1.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; 2], vec![1.; 2]),
+            kinds: vec![VariableKind::Continuous; 2],
+            matrix: CsrMatrix::from_dense(1, 2, &[1024., 1024.]).unwrap(),
+            rows: Bounds::new(vec![tiny], vec![f64::INFINITY]),
+        })
+        .unwrap();
+        let (status, lp) = solve(&model);
+        assert_eq!(status, Status::Optimal);
+        assert!(lp.lower[2] <= tiny * lp.row_scale[0]);
     }
 
     #[test]
