@@ -406,6 +406,11 @@ pub(crate) fn run(
             break;
         }
         let old_rows = model.m();
+        #[cfg(feature = "decision-capture")]
+        for cut in &cuts {
+            let columns: Vec<usize> = cut.terms.iter().map(|t| t.0).collect();
+            decision_capture::write("group_conflict_cut", format!("\"columns\":{columns:?}"));
+        }
         certified_cuts::append(model, &cuts)?;
         stats.added += cuts.len() as u64;
         stats.rounds += 1;
