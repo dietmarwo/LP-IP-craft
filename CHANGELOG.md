@@ -72,6 +72,15 @@ such as (#5) are pull requests.
   interval energy, start-domain or overload-cover splits) whose refuted
   deadlines raise the lower bound. Every schedule, also from the search, is
   checked before it is returned.
+- Scheduler options `disjunctive_pairs` (on by default) and `unary_edges`
+  (off), contributed: branching on both orders of two overlapping activities
+  that cannot run together on a resource, and edge finding on sets of
+  activities that must run one at a time. With pair branching and an
+  adaptive second prepass (`run.py --j60-profile`), the J60 held-out race
+  gives 155 proofs per repeat (three repeats) against 148 before, HiGHS 144
+  and, on the 156 licensed models, Gurobi 146. On all 960 instances at 15 s
+  both together prove J30 468 and J60 384 (before 434 and 366) and lose no
+  proof; pair branching alone proves 51 of the 52 new cases.
 - PSPLIB J30/J60 benchmark of the scheduler
   ([`benchmarks/psplib`](benchmarks/psplib/README.md)): all 960 instances,
   15 s, one thread, the same 256-trial prepass for every engine, then the

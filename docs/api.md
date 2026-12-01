@@ -502,6 +502,8 @@ The solver works in three stages:
 | `trials` | 256 | Priority lists after the index schedule; `trials` in the result counts the serial schedules built |
 | `propagation` | `"energetic"` | `"precedence"`, `"timetable"` (compulsory parts), `"energetic"` (also non-overlapping pairs and root interval energy), `"energy_filter"` (also tightens root windows by energy) |
 | `branching` | `"conflict"` | `"conflict"` branches over the activities that overload a period, which partitions the schedules of the node; `"bisect"` or `"earliest"` split one start domain |
+| `disjunctive_pairs` | true | When the earliest schedule overlaps two activities whose combined demand exceeds a capacity, branch on both orders and keep the chosen order in descendants; otherwise `branching` applies |
+| `unary_edges` | false | Edge finding in both time directions on sets of activities that must run one at a time on a resource |
 | `descending` | false | False bisects between bound and incumbent; true tests the deadline one below the incumbent |
 | `node_limit`, `time_limit_seconds`, `seed` | 100000, none, 0 | Limits return the best checked schedule and the proved bound; `node_limit=0` skips the deadline search |
 
@@ -511,8 +513,10 @@ The result holds `status`, `starts`, `makespan`, `lower_bound`,
 project may have up to 256 activities and 32 resources, and the durations may
 sum to at most 20,000; an activity of positive duration whose demand exceeds a
 capacity is rejected. The defaults are the profile of the PSPLIB benchmark
-in one call; on the 960 J30/J60 instances that profile proves 795 optima
-within 15 s per instance ([`benchmarks/psplib`](../benchmarks/psplib/README.md)).
+in one call. With the benchmark's adaptive prepass, that profile proves 852
+of the 960 J30/J60 instances within 15 s per instance on a 2-vCPU host, against
+800 without pair branching and the second prepass
+([`benchmarks/psplib`](../benchmarks/psplib/README.md)).
 
 ## Native 0.25 packing and parallel search
 

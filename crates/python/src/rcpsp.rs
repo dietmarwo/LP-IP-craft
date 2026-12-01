@@ -7,7 +7,7 @@ use pyo3::prelude::*;
 #[pyfunction]
 #[pyo3(signature = (durations, demands, capacities, arcs, *, start=None, time_limit_seconds=None,
                     node_limit=100_000, trials=256, heuristic="justify", propagation="energetic",
-                    branching="conflict", descending=false, seed=0))]
+                    branching="conflict", descending=false, seed=0, disjunctive_pairs=true, unary_edges=false))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_rcpsp<'py>(
     py: Python<'py>,
@@ -24,6 +24,8 @@ pub(crate) fn solve_rcpsp<'py>(
     branching: &str,
     descending: bool,
     seed: u64,
+    disjunctive_pairs: bool,
+    unary_edges: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let heuristic = match heuristic {
         "index" => ScheduleHeuristic::Index,
@@ -54,6 +56,8 @@ pub(crate) fn solve_rcpsp<'py>(
         node_limit,
         trials,
         seed,
+        disjunctive_pairs,
+        unary_edges,
     };
     let answer = py
         .detach(move || {

@@ -49,13 +49,20 @@ pub struct Options {
     pub node_limit: u64,
     pub time_limit_seconds: Option<f64>,
     pub seed: u64,
+    /// Branch on both orders of two overlapping activities that cannot run
+    /// together on some resource, and keep the chosen order in descendants.
+    pub disjunctive_pairs: bool,
+    /// Edge finding in both time directions on sets of activities that must
+    /// run one at a time on a resource.
+    pub unary_edges: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        // The PSPLIB race profile in one call: on instances 7 and 8 of all
-        // 96 J30/J60 groups it proves 153 of 192 within 3 s, against 145
-        // with 32 trials, bisection and descending deadlines.
+        // The PSPLIB race profile in one call, with pair branching: on
+        // instances 7 and 8 of all 96 J30/J60 groups it proves 167 of 192
+        // within 3 s, against 153 without pairs and 145 with 32 trials,
+        // bisection and descending deadlines.
         Self {
             heuristic: ScheduleHeuristic::Justify,
             trials: 256,
@@ -65,6 +72,8 @@ impl Default for Options {
             node_limit: 100_000,
             time_limit_seconds: None,
             seed: 0,
+            disjunctive_pairs: true,
+            unary_edges: false,
         }
     }
 }
@@ -315,6 +324,7 @@ impl Project {
             cancel,
             began,
             conflicts: Vec::new(),
+            cliques: Vec::new(),
             outcome: &mut outcome,
         };
         search.heuristics(&early);
@@ -401,12 +411,16 @@ impl Project {
     }
 }
 
+// Earliest starts, latest starts, root marker, and inherited pair orders.
+type DeadlineNode = (Vec<usize>, Vec<usize>, bool, Vec<(usize, usize)>);
+
 struct Search<'a> {
     problem: &'a Project,
     options: &'a Options,
     cancel: &'a CancellationToken,
     began: Instant,
     conflicts: Vec<(usize, usize)>,
+    cliques: Vec<Vec<usize>>,
     outcome: &'a mut Outcome,
 }
 
@@ -541,10 +555,12 @@ impl Search<'_> {
 
     fn prove(&mut self, mut upper: usize) {
         let project = self.problem;
-        if matches!(
-            self.options.propagation,
-            Propagation::Energetic | Propagation::EnergyFilter
-        ) {
+        if self.options.disjunctive_pairs
+            || matches!(
+                self.options.propagation,
+                Propagation::Energetic | Propagation::EnergyFilter
+            )
+        {
             for (i, left) in project
                 .demands
                 .iter()
@@ -568,6 +584,37 @@ impl Search<'_> {
                     }
                 }
             }
+        }
+        if self.options.unary_edges {
+            // On each original resource, every threshold clique includes tasks with
+            // height > C/2 and at most one lower task conflicting with every chosen high task.
+            for (r, &capacity) in project.capacities.iter().enumerate() {
+                let heavy: Vec<_> = (0..project.durations.len())
+                    .filter(|&i| project.durations[i] > 0 && project.demands[i][r] > capacity / 2)
+                    .collect();
+                if heavy.len() >= 3 {
+                    self.cliques.push(heavy.clone());
+                }
+                for (i, row) in project.demands.iter().enumerate() {
+                    let h = row[r];
+                    if h == 0 || h > capacity / 2 || project.durations[i] == 0 {
+                        continue;
+                    }
+                    let mut clique: Vec<_> = heavy
+                        .iter()
+                        .copied()
+                        .filter(|&j| project.demands[j][r] > capacity - h)
+                        .collect();
+                    if clique.len() < 2 {
+                        continue;
+                    }
+                    clique.push(i);
+                    clique.sort_unstable();
+                    self.cliques.push(clique);
+                }
+            }
+            self.cliques.sort();
+            self.cliques.dedup();
         }
         let (early, _) = project.graph.longest(&project.durations);
         let (tail, _) = project.graph.reversed().longest(&project.durations);
@@ -614,10 +661,10 @@ impl Search<'_> {
     }
 
     fn decide(&mut self, deadline: usize, early: Vec<usize>, late: Vec<usize>) -> Decision {
-        let mut stack = vec![(early, late, true)];
+        let mut stack = vec![(early, late, true, Vec::new())];
         let project = self.problem;
         let mut profile = vec![vec![0i64; deadline + 1]; project.capacities.len()];
-        while let Some((mut early, mut late, root)) = stack.pop() {
+        while let Some((mut early, mut late, root, extra)) = stack.pop() {
             if let Some(status) = self.stop() {
                 return Decision::Stopped(status);
             }
@@ -625,7 +672,7 @@ impl Search<'_> {
                 return Decision::Stopped(Status::NodeLimit);
             }
             self.outcome.nodes += 1;
-            match self.propagate(&mut early, &mut late, &mut profile, root) {
+            match self.propagate(&mut early, &mut late, &mut profile, root, &extra) {
                 Ok(false) => continue,
                 Ok(true) => (),
                 Err(status) => return Decision::Stopped(status),
@@ -636,8 +683,34 @@ impl Search<'_> {
                 let makespan = project.makespan(&early);
                 return Decision::Feasible(early, makespan);
             };
+            if self.options.disjunctive_pairs {
+                // Select a genuinely overlapping pair in the earliest schedule.
+                let pair = self
+                    .conflicts
+                    .iter()
+                    .copied()
+                    .filter(|&(i, j)| {
+                        early[i] < early[j] + project.durations[j]
+                            && early[j] < early[i] + project.durations[i]
+                    })
+                    .min_by_key(|&(i, j)| {
+                        let a = late[j].saturating_sub(early[i] + project.durations[i]);
+                        let b = late[i].saturating_sub(early[j] + project.durations[j]);
+                        (a.min(b), a.max(b), i, j)
+                    });
+                if let Some((i, j)) = pair {
+                    let (i, j) = if early[i] <= early[j] { (i, j) } else { (j, i) };
+                    let mut opposite = extra.clone();
+                    opposite.push((j, i));
+                    stack.push((early.clone(), late.clone(), false, opposite));
+                    let mut preferred = extra;
+                    preferred.push((i, j));
+                    stack.push((early, late, false, preferred));
+                    continue;
+                }
+            }
             if matches!(self.options.branching, Branching::Conflict) {
-                self.branch_conflict(resource, time, &early, late, &mut stack);
+                self.branch_conflict(resource, time, &early, late, &extra, &mut stack);
                 continue;
             }
             let Some(i) = (0..early.len())
@@ -660,9 +733,9 @@ impl Search<'_> {
             };
             let mut later = early.clone();
             later[i] = split + 1;
-            stack.push((later, late.clone(), false));
+            stack.push((later, late.clone(), false, extra.to_vec()));
             late[i] = split;
-            stack.push((early, late, false));
+            stack.push((early, late, false, extra));
         }
         Decision::Infeasible
     }
@@ -673,7 +746,8 @@ impl Search<'_> {
         time: usize,
         early: &[usize],
         mut late: Vec<usize>,
-        stack: &mut Vec<(Vec<usize>, Vec<usize>, bool)>,
+        extra: &[(usize, usize)],
+        stack: &mut Vec<DeadlineNode>,
     ) {
         let p = self.problem;
         let mut cover = Vec::new();
@@ -700,7 +774,7 @@ impl Search<'_> {
             }
             let mut later = early.to_vec();
             later[i] = time + 1;
-            stack.push((later, late.clone(), false));
+            stack.push((later, late.clone(), false, extra.to_vec()));
             late[i] = time;
             mandatory += u64::from(demand);
         }
@@ -713,6 +787,7 @@ impl Search<'_> {
         late: &mut [usize],
         profile: &mut [Vec<i64>],
         root: bool,
+        extra: &[(usize, usize)],
     ) -> std::result::Result<bool, Status> {
         let p = self.problem;
         loop {
@@ -736,6 +811,12 @@ impl Search<'_> {
                 return Ok(false);
             }
             let mut changed = false;
+            for &(i, j) in extra {
+                let Some(latest) = late[j].checked_sub(p.durations[i]) else {
+                    return Ok(false);
+                };
+                changed |= tighten(i, j, early, late, p.durations[i], latest);
+            }
             for &(i, j) in &self.conflicts {
                 if early[i] + p.durations[i] > late[j] {
                     let Some(t) = late[i].checked_sub(p.durations[j]) else {
@@ -808,6 +889,26 @@ impl Search<'_> {
                     changed |= e != early[i] || l != late[i];
                     early[i] = e;
                     late[i] = l;
+                }
+            }
+            if !changed && self.options.unary_edges {
+                for clique in &self.cliques {
+                    if let Some(status) = self.stop() {
+                        return Err(status);
+                    }
+                    for reverse in [false, true] {
+                        match unary_filter(
+                            clique,
+                            early,
+                            late,
+                            &p.durations,
+                            profile[0].len() - 1,
+                            reverse,
+                        ) {
+                            None => return Ok(false),
+                            Some(c) => changed |= c,
+                        }
+                    }
                 }
             }
             if !changed {
@@ -938,4 +1039,72 @@ fn next_random(state: &mut u64) -> u64 {
     value = (value ^ (value >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     value = (value ^ (value >> 27)).wrapping_mul(0x94d049bb133111eb);
     value ^ (value >> 31)
+}
+
+// Earliest completion of mutually disjoint jobs with release dates is at least the
+// finish time of a non-idling release-order schedule. Inserting one further job
+// in that order yields a lower bound for the union.
+fn unary_filter(
+    clique: &[usize],
+    early: &mut [usize],
+    late: &mut [usize],
+    dur: &[usize],
+    h: usize,
+    reverse: bool,
+) -> Option<bool> {
+    let mut jobs: Vec<_> = clique
+        .iter()
+        .map(|&i| {
+            let (r, e) = if reverse {
+                (h - late[i] - dur[i], h - early[i])
+            } else {
+                (early[i], late[i] + dur[i])
+            };
+            (r, e, dur[i], i)
+        })
+        .collect();
+    jobs.sort_unstable();
+    let mut ends: Vec<_> = jobs.iter().map(|j| j.1).collect();
+    ends.sort_unstable();
+    ends.dedup();
+    let mut changed = false;
+    for deadline in ends {
+        let mut finish = 0;
+        for &(release, end, length, _) in &jobs {
+            if end <= deadline {
+                finish = finish.max(release) + length;
+            }
+        }
+        if finish > deadline {
+            return None;
+        }
+        for &(release, end, length, i) in &jobs {
+            if end <= deadline || release >= finish {
+                continue;
+            }
+            let mut all = 0;
+            for &(r, e, d, j) in &jobs {
+                if e <= deadline || i == j {
+                    all = all.max(r) + d;
+                }
+            }
+            if all <= deadline {
+                continue;
+            }
+            if reverse {
+                let l = h.checked_sub(finish + length)?;
+                if late[i] > l {
+                    late[i] = l;
+                    changed = true;
+                }
+            } else if early[i] < finish {
+                early[i] = finish;
+                changed = true;
+            }
+            if early[i] > late[i] {
+                return None;
+            }
+        }
+    }
+    Some(changed)
 }

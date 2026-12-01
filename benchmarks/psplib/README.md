@@ -80,6 +80,50 @@ and engine with the checked schedule) and the summaries. `check_results.py`
 replays every schedule and proof against the original instances and the
 published references and recomputes the counts above.
 
+### J60 with pair branching and an adaptive prepass
+
+`disjunctive_pairs` (now on by default) branches on both orders of two
+overlapping activities that cannot run together on a resource. The adaptive
+prepass gives every engine a second, 4,096-list schedule search when the first
+schedule is one or two units above the structural bound; both passes are
+charged to the same 15 s. A contributed three-repeat comparison on the J60
+held-out instances ([log](results/j60-adaptive-pairs-log.md)):
+
+| Pipeline, adaptive prepass | Pairs | Proofs per repeat | Reference proofs per repeat | PAR-2 ratio [95%] |
+| --- | ---: | ---: | ---: | --- |
+| pair branching / previous scheduler | 192 | 155 | 148 | 0.850 [0.663–0.982] |
+| pair branching / HiGHS | 192 | 155 | 144 | 0.753 [0.550–0.905] |
+| pair branching / Gurobi (license-accepted) | 156 | 148 | 146 | 0.738 [0.237–0.960] |
+
+All three repeats gave the same proof counts. The adaptive prepass alone added
+one native proof (`j6010_7`); pair branching added seven. Against Gurobi the
+proof-rate interval reaches zero, and without the four instances inspected
+before the run both prove 144 of 152. `results/j60-adaptive-pairs15.jsonl.gz`
+is a one-repeat check of the same profile on the merged code (scheduler 155,
+HiGHS 145, Gurobi 146 of 156) and replays with `check_results.py`.
+
+On all 960 instances (15 s, scheduler only, a 2-vCPU host, parsed and
+audited with `benchmarks/scheduling/psplib.py`), pair branching with the adaptive prepass
+proved 468 J30 and 384 J60 instances against 434 and 366 without them, with
+no lost proof. Pair branching alone accounts for 51 of the 52 new proofs.
+
+To rerun the J60 comparison, generate one profile per tag:
+
+```sh
+for profile in fixed adaptive adaptive-pairs; do
+    python3 benchmarks/psplib/run.py --data benchmarks/scheduling/data \
+        --output /tmp/psplib-j60 --split holdout --j60-profile "$profile" --tag "$profile"
+    python3 benchmarks/psplib/check_results.py --data benchmarks/scheduling/data \
+        "/tmp/psplib-j60/$profile.jsonl"
+done
+```
+
+`fixed` is the race profile above; `adaptive` adds the second prepass for all
+engines and `adaptive-pairs` also turns on pair branching in the scheduler.
+The records add the first and final prepass makespans (`pre256`, `prebest`),
+the structural bound (`prelb`), whether the second pass ran (`trigger`) and
+its time (`extra_sec`).
+
 ## Reproduce the benchmark
 
 The PSPLIB data are not part of the repository. Download them with the pinned
