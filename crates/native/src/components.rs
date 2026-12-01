@@ -27,7 +27,7 @@ struct Part {
     model: Model,
     start: Option<WarmStart>,
 }
-fn root(parent: &mut [usize], mut j: usize) -> usize {
+pub(super) fn root(parent: &mut [usize], mut j: usize) -> usize {
     while parent[j] != j {
         parent[j] = parent[parent[j]];
         j = parent[j];

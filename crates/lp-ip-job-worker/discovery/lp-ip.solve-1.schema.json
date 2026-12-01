@@ -77,6 +77,13 @@
       "type": "boolean",
       "default": false
     },
+    "block_symmetry_bits": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8,
+      "default": 0,
+      "description": "Order binary prefixes of interchangeable blocks in cold MIP solves with presolve."
+    },
     "lot_sizing_cut_rounds": {
       "type": "integer",
       "minimum": 0,

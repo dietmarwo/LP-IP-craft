@@ -380,6 +380,7 @@ pub(crate) fn solve_observed(
             && !solver.settings.gmi_cuts
             && !solver.settings.mir_cuts
             && !solver.settings.flow_cover_cuts
+            && solver.settings.block_symmetry_bits == 0
             && solver.settings.lot_sizing_cut_rounds == 0
             && !solver.settings.root_heuristics
             && !solver.settings.grouped_heuristics
@@ -463,6 +464,20 @@ pub(crate) fn solve_observed(
         rows: (0..model.m()).collect(),
         owners: Vec::new(),
     });
+    let symmetry_rows =
+        if solver.settings.block_symmetry_bits > 0 && model.is_mip() && start.is_none() {
+            let cuts = crate::block_symmetry::order(
+                &reduced.model,
+                solver.settings.block_symmetry_bits,
+                &budget,
+            );
+            if !cuts.is_empty() {
+                certified_cuts::append(&mut reduced.model, &cuts)?;
+            }
+            cuts.len()
+        } else {
+            0
+        };
     let mut inferred = if solver.settings.root_propagation && model.is_mip() {
         infer_bounds(
             &mut reduced.model,
@@ -541,8 +556,23 @@ pub(crate) fn solve_observed(
     let capped = (cutoff_sides > 0).then(|| reduced.model.clone());
     // Check open domains before running optional root transformations. The
     // legacy finite route may still close every side in regular MIP presolve.
-    let one_sided =
-        solver.settings.one_sided_mip && one_sided::admitted(&reduced.model, &solver.settings)?;
+    let one_sided = if solver.settings.one_sided_mip {
+        match one_sided::admitted(&reduced.model, &solver.settings) {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                let stopped = Budget {
+                    pivots: admission_work.1,
+                    ..budget
+                };
+                let mut result = stopped.admission_failure(error, model, options, start)?;
+                result.nodes = admission_work.0;
+                result.backend.conversion_seconds = result.backend.total_seconds;
+                return Ok(result);
+            }
+        }
+    } else {
+        false
+    };
     let mut presolve_stats = if model.is_mip()
         && (solver.settings.mip_presolve
             || solver.settings.coefficient_tightening
@@ -559,7 +589,7 @@ pub(crate) fn solve_observed(
             presolve_stats = mip_presolve::Stats::default();
         }
     }
-    let removed_rows = model.m() - reduced.model.m();
+    let removed_rows = model.m() + symmetry_rows - reduced.model.m();
     let ordered = if solver.settings.ordered_group_cuts && model.is_mip() {
         let budget = Budget {
             start: began,
@@ -919,6 +949,12 @@ pub(crate) fn solve_observed(
         .find(|(key, _)| key == "lot_sizing_cut_rounds")
     {
         *rounds = solver.settings.lot_sizing_cut_rounds.to_string();
+    }
+    if solver.settings.block_symmetry_bits > 0 {
+        result.backend.effective_options.push((
+            "diagnostics.block_symmetry_rows".into(),
+            symmetry_rows.to_string(),
+        ));
     }
     ChainPass {
         mode,
@@ -1720,6 +1756,37 @@ fn infer_bounds(
 mod propagation_tests {
     use super::*;
     use lp_ip_craft::{ModelData, VariableKind};
+    #[test]
+    fn exhausted_budget_on_open_input_keeps_checked_start() {
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![1., 1.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![f64::NEG_INFINITY, 0.], vec![f64::INFINITY, 1.]),
+            kinds: vec![VariableKind::Continuous, VariableKind::Binary],
+            matrix: CsrMatrix::from_dense(1, 2, &[1., 1.]).unwrap(),
+            rows: Bounds::fixed(vec![1.]),
+        })
+        .unwrap();
+        let start = WarmStart::from_primal(vec![0., 1.]);
+        let settings = NativeOptions {
+            one_sided_mip: true,
+            time_limit_seconds: Some(0.),
+            ..NativeOptions::default()
+        };
+        let result = NativeSolver::new(settings)
+            .solve(
+                &model,
+                &Options::default(),
+                Some(&start),
+                &CancellationToken::default(),
+            )
+            .unwrap();
+        assert_eq!(result.status, Status::TimeLimit);
+        assert_eq!(result.candidate, Some(start.primal));
+        assert_eq!(result.best_bound, None);
+    }
+
     #[test]
     fn decimal_rows_keep_the_integer_point_the_check_accepts() {
         let m = Model::new(ModelData {

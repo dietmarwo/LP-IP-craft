@@ -50,6 +50,7 @@ pub(crate) struct SearchDiagnostics {
     candidate: Option<f64>,
     certified: Option<f64>,
     global_bound: Option<f64>,
+    terminal_frontier: Option<String>,
     root_status: &'static str,
     root_objective: Option<f64>,
     root_bound: Option<f64>,
@@ -105,6 +106,7 @@ impl SearchDiagnostics {
             candidate: None,
             certified: None,
             global_bound: None,
+            terminal_frontier: None,
             root_status: "not_solved",
             root_objective: None,
             root_bound: None,
@@ -259,6 +261,40 @@ impl SearchDiagnostics {
             self.event("certified_incumbent", source, at);
         }
     }
+    pub fn finish_frontier(
+        &mut self,
+        pending: impl Iterator<Item = Option<f64>>,
+        closed: f64,
+        all_closed_bounds_known: bool,
+        unresolved: f64,
+        certified_upper: f64,
+    ) {
+        let (nodes, unknown, min) = pending.fold(
+            (0, 0, f64::INFINITY),
+            |(nodes, unknown, min), bound| match bound {
+                Some(bound) => (nodes + 1, unknown, min.min(bound)),
+                None => (nodes + 1, unknown + 1, min),
+            },
+        );
+        self.terminal_frontier = Some(format!(
+            concat!(
+                "{{\"orientation\":\"minimize\",\"pending_nodes\":{},",
+                "\"pending_unknown_bounds\":{},\"pending_finite_bound\":{},",
+                "\"closed_bound\":{},\"all_closed_bounds_known\":{},",
+                "\"unresolved_present\":{},\"unresolved_bound\":{},",
+                "\"certified_upper\":{}}}"
+            ),
+            nodes,
+            unknown,
+            number(Some(min)),
+            number(Some(closed)),
+            all_closed_bounds_known,
+            unresolved != f64::INFINITY,
+            number(Some(unresolved)),
+            number(Some(certified_upper)),
+        ));
+    }
+
     pub fn finish(
         mut self,
         result: &mut SolveResult,
@@ -288,6 +324,9 @@ impl SearchDiagnostics {
         .unwrap();
         write!(json, "\"totals\":{{\"tree_nodes_visited\":{},\"max_depth\":{},\"max_open_nodes\":{},\"node_lp_solves\":{},\"node_lp_pivots\":{},\"node_lp_seconds\":{},\"other_lp_pivots\":{},\"inherited_bound_prunes\":{},\"solved_bound_prunes\":{},\"infeasible_node_lps\":{},\"integral_leaves\":{},\"heuristic_calls\":{},\"rounding_attempts\":{},\"accepted_candidates\":{},\"candidate_improvements\":{},\"certified_improvements\":{},\"original_check_rejections\":{}}},", self.tree_nodes, self.max_depth, self.max_open, self.node_lp_solves, self.node_lp_pivots, self.node_lp_seconds, result.iterations.saturating_sub(self.node_lp_pivots), self.inherited_prunes, self.solved_prunes, self.infeasible_lps, self.integral_leaves, self.heuristic_calls, self.rounding_attempts, self.accepted_candidates, self.candidate_improvements, self.certified_improvements, self.original_check_rejections).unwrap();
         write!(json, "\"propagation\":{{\"enabled\":{},\"eligible_rows\":{},\"eligible_terms\":{},\"ineligible_rows\":{},\"rows_dequeued\":{},\"terms_examined\":{},\"slack_skips\":{},\"bound_changes\":{},\"work_limit_exits\":{},\"infeasibilities\":{}}},", propagation.is_some(), p.eligible_rows, p.eligible_terms, search_model.m().saturating_sub(p.eligible_rows), p.rows_dequeued, p.terms_examined, p.slack_skips, p.bound_changes, p.work_limit_exits, p.infeasibilities).unwrap();
+        if let Some(frontier) = &self.terminal_frontier {
+            write!(json, "\"terminal_frontier\":{frontier},").unwrap();
+        }
         write!(json, "\"terminal\":{{\"status\":\"{}\",\"nodes\":{},\"pivots\":{},\"elapsed_seconds\":{},\"returned_objective\":{},\"best_bound\":{},\"certified_incumbent_bound\":{},{} }},", result.status.as_str(), result.nodes, result.iterations, terminal.seconds, number(result.evaluation.as_ref().map(|e| e.objective)), number(result.best_bound), number(self.certified), self.gap(self.certified, result.best_bound)).unwrap();
         write!(
             json,
