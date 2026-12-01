@@ -7,6 +7,9 @@ pub(crate) struct Stats {
     pub gmi: u64,
     pub small_gap_skips: u64,
     pub mir: u64,
+    pub flow_covers: u64,
+    pub lot_sizing_cuts: u64,
+    pub lot_sizing_pivots: u64,
     pub choice_mass: u64,
     pub choice_precedence_rows: u64,
     pub choice_precedence_signs: u64,
@@ -18,6 +21,7 @@ pub(crate) struct Stats {
     pub lifted: u64,
     pub exact_work: u64,
     pub gmi_work: u64,
+    pub flow_work: u64,
     pub candidates: u64,
     pub rejected: u64,
     pub vubs: u64,
@@ -49,6 +53,7 @@ pub(crate) fn run(
     cancel: &CancellationToken,
     began: Instant,
     policy: Option<&root_policy::Policy>,
+    lot_sizing: Option<lot_sizing::Separator>,
     mut pilot: Option<&mut local_mip_bench::Trace<'_>>,
 ) -> Result<Stats> {
     let mut stats = Stats {
@@ -99,9 +104,60 @@ pub(crate) fn run(
         }
         Err(e) => return Err(e),
     };
+    let cuts_from = model.m();
+    if let Some(mut separator) = lot_sizing {
+        #[cfg(feature = "decision-capture")]
+        decision_capture::model_record("LPIP_WINDOW_FILE", "root", model);
+        let stage = Instant::now();
+        for round in 0..settings.lot_sizing_cut_rounds {
+            if budget.stop().is_some()
+                || budget.settings.node_limit.is_some_and(|n| stats.nodes >= n)
+            {
+                break;
+            }
+            stats.nodes += 1;
+            if lp.solve(&mut budget, round == 0)? != Status::Optimal {
+                break;
+            }
+            let x = lp.point();
+            if x.iter().any(|v| !v.is_finite()) {
+                break;
+            }
+            let cuts = separator.separate(&x, &budget);
+            if cuts.is_empty() {
+                break;
+            }
+            #[cfg(feature = "decision-capture")]
+            decision_capture::window_batch(round, budget.pivots, &cuts);
+            let old_rows = model.m();
+            certified_cuts::append(model, &cuts)?;
+            stats.lot_sizing_cuts += cuts.len() as u64;
+            match lp.extend_rows(model, old_rows) {
+                Ok(extended) => {
+                    lp = extended;
+                    stats.basis_reuses += 1;
+                }
+                Err(_) => {
+                    // The appended rows are valid even if the warm basis
+                    // cannot be recovered. Let the search rebuild the LP.
+                    stats.stop = "lot_sizing_basis_extension";
+                    stats.pivots = budget.pivots;
+                    stats.lot_sizing_pivots = budget.pivots;
+                    return Ok(stats);
+                }
+            }
+        }
+        stats.lot_sizing_pivots = budget.pivots;
+        stats.stages.push(format!(
+            "{{\"stage\":\"lot_sizing\",\"seconds\":{},\"cuts\":{},\"pivots\":{}}}",
+            stage.elapsed().as_secs_f64(),
+            stats.lot_sizing_cuts,
+            stats.lot_sizing_pivots
+        ));
+    }
     let generic_rounds = policy.map_or_else(
         || {
-            if settings.gmi_cuts || settings.mir_cuts {
+            if settings.gmi_cuts || settings.mir_cuts || settings.flow_cover_cuts {
                 settings.mip_cut_rounds
             } else {
                 0
@@ -135,7 +191,6 @@ pub(crate) fn run(
     stats.stop = "round_limit";
     // Rows from here on are root cuts; `last` is the latest accepted optimum
     // and the row count it belongs to.
-    let cuts_from = model.m();
     let mut last: Option<(usize, Vec<f64>)> = None;
     for round in 0..=rounds {
         if budget.stop().is_some() || budget.settings.node_limit.is_some_and(|n| stats.nodes >= n) {
@@ -146,7 +201,7 @@ pub(crate) fn run(
         stats.nodes += 1;
         let t = Instant::now();
         let status = lp
-            .solve(&mut budget, round == 0)
+            .solve(&mut budget, round == 0 && stats.lot_sizing_cuts == 0)
             .unwrap_or(Status::NumericalFailure);
         if let Some(trace) = &mut pilot {
             trace.stage("presolve_root_lp", (stats.nodes, budget.pivots), before, t);
@@ -164,7 +219,28 @@ pub(crate) fn run(
         }
         let objective = check::evaluate(model, &x, &options.tolerances)?.objective;
         last = Some((model.m(), x.clone()));
-        let bound = safe_dual_bound_with_bounds(model, model.variables(), &duals.row_duals)?.bound;
+        let bound = if settings.one_sided_mip && one_sided::open_sides(model) > 0 {
+            // Each round can append rows, so its certificate uses the exact
+            // matrix of this solve. Only the scalar bound survives a rewrite.
+            one_sided::Certificates::default()
+                .bound(
+                    &one_sided::Node {
+                        model,
+                        bounds: model.variables(),
+                        #[cfg(feature = "decision-capture")]
+                        index: stats.nodes,
+                        depth: 0,
+                    },
+                    &duals.row_duals,
+                    None,
+                    Some(oriented(model, objective)),
+                    options,
+                    &mut budget,
+                )?
+                .map(|b| oriented(model, b))
+        } else {
+            safe_dual_bound_with_bounds(model, model.variables(), &duals.row_duals)?.bound
+        };
         if let Some(b) = bound {
             stats.bound = Some(stats.bound.map_or(b, |old| {
                 if model.sense() == Sense::Minimize {
@@ -296,12 +372,14 @@ pub(crate) fn run(
         }
         stats.exact_work += cuts.work;
         stats.gmi_work += cuts.gmi_work;
+        stats.flow_work += cuts.flow_work;
         stats.candidates += cuts.candidates;
         stats.rejected += cuts.rejected;
         stats.vubs = stats.vubs.max(cuts.vubs);
         let old_rows = model.m();
         stats.gmi += selected.iter().filter(|c| c.family == "gmi").count() as u64;
         stats.mir += selected.iter().filter(|c| c.family == "mir").count() as u64;
+        stats.flow_covers += selected.iter().filter(|c| c.family == "flow_cover").count() as u64;
         certified_cuts::append(model, &selected)?;
         if settings.root_separation && (round < generic_rounds || choice_mass.is_none()) {
             let c = cuts::separate(model, &x, settings.cover_lifting, cancel)?;

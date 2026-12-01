@@ -187,6 +187,7 @@ pub(crate) struct Lp {
     next_id: u64,
     basis_id: Option<u64>,
     ray: Option<Vec<f64>>,
+    recession: Option<Vec<f64>>,
     iteration_guard: u64,
     pub stats: Stats,
 }
@@ -373,6 +374,7 @@ impl Lp {
             next_id: 0,
             basis_id: None,
             ray: None,
+            recession: None,
             iteration_guard: 50 * (n + m) as u64 + 10_000,
             stats: Stats::default(),
         };
@@ -732,6 +734,23 @@ impl Lp {
             hi_size += b.abs();
         }
         hi < -1e-9 * hi_size || lo > 1e-9 * lo_size
+    }
+
+    /// Advisory Farkas row in original coordinates. Its sign and margin
+    /// must be checked over the original model and the node box.
+    pub fn infeasibility_prices(&self, model: &Model) -> Option<Vec<f64>> {
+        let rho = self.ray.as_ref()?;
+        let mut prices = vec![0.; model.m()];
+        for (k, &i) in self.rows.iter().enumerate() {
+            prices[i] = rho[k] * self.row_scale[k];
+        }
+        prices.iter().all(|p| p.is_finite()).then_some(prices)
+    }
+
+    /// Direction from the auxiliary homogeneous LP, requiring independent
+    /// verification before it can support an unboundedness claim.
+    pub fn recession(&self) -> Option<&[f64]> {
+        self.recession.as_deref()
     }
 
     fn lu(&mut self) -> &mut Lu {
@@ -1684,6 +1703,13 @@ impl Lp {
                 outcome = Outcome::Restart;
             }
         }
+        if budget.settings.one_sided_mip && matches!(outcome, Outcome::Optimal) {
+            let mut direction = vec![0.; self.col_of.len()];
+            for (j, &c) in self.cols.iter().enumerate() {
+                direction[c] = self.x[j] * self.col_scale[j];
+            }
+            self.recession = Some(direction);
+        }
         self.lower = true_lower;
         self.upper = true_upper;
         for j in 0..self.n + self.m {
@@ -1896,6 +1922,7 @@ impl Lp {
         cutoff: Option<&mut Cutoff<'_>>,
     ) -> Result<Status> {
         self.ray = None;
+        self.recession = None;
         self.basis_id = None;
         if let Some(s) = budget.stop() {
             return Ok(s);

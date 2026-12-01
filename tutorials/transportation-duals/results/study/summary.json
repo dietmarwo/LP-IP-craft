@@ -1,7 +1,7 @@
 {
   "chapter": "LP5",
   "preset": "study",
-  "seconds": 0.006043672561645508,
+  "seconds": 0.006012916564941406,
   "result": {
     "costs": [
       [
@@ -137,6 +137,10 @@
           "mip_presolve_rounds": "8",
           "gmi_cuts": "false",
           "mir_cuts": "false",
+          "flow_cover_cuts": "false",
+          "root_cut_family_quota": "false",
+          "lot_sizing_cut_rounds": "0",
+          "one_sided_mip": "false",
           "mip_cut_rounds": "8",
           "mip_cut_limit": "16",
           "cut_exact_work": "4000000",
@@ -289,10 +293,10 @@
           "diagnostics.objective_lattice": "false",
           "numeric_threads": "1"
         },
-        "total_seconds": 0.000168217,
-        "conversion_seconds": 1.413e-05,
-        "solve_seconds": 4.3585e-05,
-        "check_seconds": 1.0032e-05,
+        "total_seconds": 0.000220141,
+        "conversion_seconds": 1.609e-05,
+        "solve_seconds": 4.5216e-05,
+        "check_seconds": 8.622e-06,
         "time_budget_exceeded": false
       },
       "independent": {
@@ -427,6 +431,10 @@
           "mip_presolve_rounds": "8",
           "gmi_cuts": "false",
           "mir_cuts": "false",
+          "flow_cover_cuts": "false",
+          "root_cut_family_quota": "false",
+          "lot_sizing_cut_rounds": "0",
+          "one_sided_mip": "false",
           "mip_cut_rounds": "8",
           "mip_cut_limit": "16",
           "cut_exact_work": "4000000",
@@ -579,10 +587,10 @@
           "diagnostics.objective_lattice": "false",
           "numeric_threads": "1"
         },
-        "total_seconds": 0.000116297,
-        "conversion_seconds": 7.913999999999999e-06,
-        "solve_seconds": 3.2565e-05,
-        "check_seconds": 6.412e-06,
+        "total_seconds": 0.000117518,
+        "conversion_seconds": 8.57e-06,
+        "solve_seconds": 3.1489e-05,
+        "check_seconds": 5.595e-06,
         "time_budget_exceeded": false
       },
       "independent": {
@@ -693,6 +701,10 @@
           "mip_presolve_rounds": "8",
           "gmi_cuts": "false",
           "mir_cuts": "false",
+          "flow_cover_cuts": "false",
+          "root_cut_family_quota": "false",
+          "lot_sizing_cut_rounds": "0",
+          "one_sided_mip": "false",
           "mip_cut_rounds": "8",
           "mip_cut_limit": "16",
           "cut_exact_work": "4000000",
@@ -857,6 +869,9 @@
           "diagnostics.gmi_cuts": "0",
           "diagnostics.root_small_gap_skips": "0",
           "diagnostics.mir_cuts": "0",
+          "diagnostics.flow_cover_cuts": "0",
+          "diagnostics.lot_sizing_cuts": "0",
+          "diagnostics.lot_sizing_pivots": "0",
           "diagnostics.choice_mass_cuts": "0",
           "diagnostics.choice_precedence_rows": "0",
           "diagnostics.choice_precedence_signs": "0",
@@ -897,10 +912,10 @@
           "singleton_removed_rows": "0",
           "numeric_threads": "1"
         },
-        "total_seconds": 0.000223381,
-        "conversion_seconds": 6.1943e-05,
-        "solve_seconds": 3.6913e-05,
-        "check_seconds": 7.5718e-05,
+        "total_seconds": 0.000219533,
+        "conversion_seconds": 6.3013e-05,
+        "solve_seconds": 3.8367e-05,
+        "check_seconds": 5.7739e-05,
         "time_budget_exceeded": false
       },
       "independent": {
@@ -1037,6 +1052,10 @@
               "mip_presolve_rounds": "8",
               "gmi_cuts": "false",
               "mir_cuts": "false",
+              "flow_cover_cuts": "false",
+              "root_cut_family_quota": "false",
+              "lot_sizing_cut_rounds": "0",
+              "one_sided_mip": "false",
               "mip_cut_rounds": "8",
               "mip_cut_limit": "16",
               "cut_exact_work": "4000000",
@@ -1189,10 +1208,10 @@
               "diagnostics.objective_lattice": "false",
               "numeric_threads": "1"
             },
-            "total_seconds": 0.000139136,
-            "conversion_seconds": 9.04e-06,
-            "solve_seconds": 3.0477e-05,
-            "check_seconds": 1.3392e-05,
+            "total_seconds": 0.000113793,
+            "conversion_seconds": 7.547e-06,
+            "solve_seconds": 2.6504e-05,
+            "check_seconds": 6.212e-06,
             "time_budget_exceeded": false
           },
           "independent": {
@@ -1328,6 +1347,10 @@
               "mip_presolve_rounds": "8",
               "gmi_cuts": "false",
               "mir_cuts": "false",
+              "flow_cover_cuts": "false",
+              "root_cut_family_quota": "false",
+              "lot_sizing_cut_rounds": "0",
+              "one_sided_mip": "false",
               "mip_cut_rounds": "8",
               "mip_cut_limit": "16",
               "cut_exact_work": "4000000",
@@ -1480,10 +1503,10 @@
               "diagnostics.objective_lattice": "false",
               "numeric_threads": "1"
             },
-            "total_seconds": 9.9588e-05,
-            "conversion_seconds": 7.302e-06,
-            "solve_seconds": 2.3446e-05,
-            "check_seconds": 5.221e-06,
+            "total_seconds": 0.000111252,
+            "conversion_seconds": 7.709e-06,
+            "solve_seconds": 2.6239e-05,
+            "check_seconds": 6.286e-06,
             "time_budget_exceeded": false
           },
           "independent": {
@@ -1619,6 +1642,10 @@
               "mip_presolve_rounds": "8",
               "gmi_cuts": "false",
               "mir_cuts": "false",
+              "flow_cover_cuts": "false",
+              "root_cut_family_quota": "false",
+              "lot_sizing_cut_rounds": "0",
+              "one_sided_mip": "false",
               "mip_cut_rounds": "8",
               "mip_cut_limit": "16",
               "cut_exact_work": "4000000",
@@ -1771,10 +1798,10 @@
               "diagnostics.objective_lattice": "false",
               "numeric_threads": "1"
             },
-            "total_seconds": 9.5404e-05,
-            "conversion_seconds": 6.55e-06,
-            "solve_seconds": 2.1154e-05,
-            "check_seconds": 4.783e-06,
+            "total_seconds": 0.000150363,
+            "conversion_seconds": 7.1440000000000005e-06,
+            "solve_seconds": 2.3567e-05,
+            "check_seconds": 4.6332e-05,
             "time_budget_exceeded": false
           },
           "independent": {
@@ -1910,6 +1937,10 @@
               "mip_presolve_rounds": "8",
               "gmi_cuts": "false",
               "mir_cuts": "false",
+              "flow_cover_cuts": "false",
+              "root_cut_family_quota": "false",
+              "lot_sizing_cut_rounds": "0",
+              "one_sided_mip": "false",
               "mip_cut_rounds": "8",
               "mip_cut_limit": "16",
               "cut_exact_work": "4000000",
@@ -2062,10 +2093,10 @@
               "diagnostics.objective_lattice": "false",
               "numeric_threads": "1"
             },
-            "total_seconds": 0.000115669,
-            "conversion_seconds": 5.3429999999999995e-06,
-            "solve_seconds": 1.9545e-05,
-            "check_seconds": 2.7399e-05,
+            "total_seconds": 0.000105741,
+            "conversion_seconds": 6.5510000000000005e-06,
+            "solve_seconds": 2.1475e-05,
+            "check_seconds": 4.504e-06,
             "time_budget_exceeded": false
           },
           "independent": {
@@ -2211,6 +2242,10 @@
           "mip_presolve_rounds": "8",
           "gmi_cuts": "false",
           "mir_cuts": "false",
+          "flow_cover_cuts": "false",
+          "root_cut_family_quota": "false",
+          "lot_sizing_cut_rounds": "0",
+          "one_sided_mip": "false",
           "mip_cut_rounds": "8",
           "mip_cut_limit": "16",
           "cut_exact_work": "4000000",
@@ -2363,10 +2398,10 @@
           "diagnostics.objective_lattice": "false",
           "numeric_threads": "1"
         },
-        "total_seconds": 0.000100297,
-        "conversion_seconds": 7.097e-06,
-        "solve_seconds": 2.5023e-05,
-        "check_seconds": 5.065e-06,
+        "total_seconds": 9.8511e-05,
+        "conversion_seconds": 6.953e-06,
+        "solve_seconds": 2.2409e-05,
+        "check_seconds": 4.769e-06,
         "time_budget_exceeded": false
       },
       "independent": {

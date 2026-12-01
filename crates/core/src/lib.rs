@@ -47,7 +47,8 @@ mod solver;
 mod sparse;
 
 pub use bound::{
-    PreparedDualBound, SafeBoundStatus, SafeDualBound, safe_dual_bound, safe_dual_bound_with_bounds,
+    PreparedDualBound, PreparedDualPrices, SafeBoundStatus, SafeDualBound, safe_dual_bound,
+    safe_dual_bound_with_bounds, safe_farkas_margin,
 };
 pub use check::evaluate;
 pub use dummy::DummySolver;

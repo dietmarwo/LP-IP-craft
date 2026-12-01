@@ -1,0 +1,8 @@
+{"group": "test", "file": "test-lotsize-101.json", "rounds": 0, "seconds": 0.026409177999084932, "status": "optimal", "objective": 3109.0, "expected": 3109.0, "bound": 3108.9999999999773, "nodes": 2202, "rows": 0}
+{"group": "test", "file": "test-lotsize-101.json", "rounds": 16, "seconds": 0.001904508000734495, "status": "optimal", "objective": 3109.0, "expected": 3109.0, "bound": 3108.999999999968, "nodes": 5, "rows": 186}
+{"group": "test", "file": "test-lotsize-102.json", "rounds": 0, "seconds": 0.10063674900084152, "status": "optimal", "objective": 2831.0, "expected": 2831.0, "bound": 2830.999999999974, "nodes": 8354, "rows": 0}
+{"group": "test", "file": "test-lotsize-102.json", "rounds": 16, "seconds": 0.003090344998781802, "status": "optimal", "objective": 2831.0, "expected": 2831.0, "bound": 2830.999999999967, "nodes": 13, "rows": 260}
+{"group": "test", "file": "test-lotsize-103.json", "rounds": 0, "seconds": 0.013189987001169357, "status": "optimal", "objective": 3709.0, "expected": 3709.0, "bound": 3708.999999999968, "nodes": 1067, "rows": 0}
+{"group": "test", "file": "test-lotsize-103.json", "rounds": 16, "seconds": 0.00337288599985186, "status": "optimal", "objective": 3709.0, "expected": 3709.0, "bound": 3708.9999999999636, "nodes": 11, "rows": 318}
+{"group": "test", "file": "test-lotsize-104.json", "rounds": 0, "seconds": 0.013254522000352154, "status": "optimal", "objective": 3429.0, "expected": 3429.0, "bound": 3428.999999999976, "nodes": 1094, "rows": 0}
+{"group": "test", "file": "test-lotsize-104.json", "rounds": 16, "seconds": 0.0026394129999971483, "status": "optimal", "objective": 3428.999999999999, "expected": 3429.0, "bound": 3428.9999999999654, "nodes": 23, "rows": 180}

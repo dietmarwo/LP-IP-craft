@@ -15,6 +15,28 @@ such as (#5) are pull requests.
 
 ### Added
 
+- Opt-in serial MIP search for bounded discrete variables and one-sided
+  continuous variables. `one_sided_mip` retains original infinite sides,
+  inherits checked node bounds and checks Farkas and recession evidence.
+  Available in Rust, Python and the job worker.
+- Experimental root cut controls. `flow_cover_cuts` separates exact
+  single-node flow covers with nonnegative capacity slack.
+  `root_cut_family_quota` reserves slots for GMI and MIR when both run.
+- `lot_sizing_cut_rounds` separates interval-demand cuts on recognized
+  production, inventory and backlog chains. The root keeps the LP basis
+  between cut batches. The option is available in Rust, Python and the job
+  worker.
+- One-sided search reuses checked row-price enclosures across boxes and can
+  verify a nearby integral completion of a continuous incumbent.
+- MIPLIB 3 Test 2 runner for `pp08a`, `pp08aCUTS` and `set1ch` with open
+  continuous domains
+  ([`benchmarks/gurobi-gap`](benchmarks/gurobi-gap/README.md#test-2-open-continuous-domains)).
+  With per-model profiles all ten cold repeats of each model were checked
+  proofs. Median times were 0.50/0.36/0.14 s against HiGHS 1.16.0 at
+  1.12/0.96/0.30 s and Gurobi 14.0.0 at 0.40/0.22/0.07 s. The profiles are
+  tuned on these three models and do not transfer between them.
+  `validate_one_sided.py` checks the option against HiGHS on random
+  open-domain models in CI.
 - Exact checks of single search decisions
   ([`benchmarks/exact-decisions`](benchmarks/exact-decisions/README.md)).
   - **Scope.** 51 decisions from nine solves of four small frozen models:

@@ -181,3 +181,69 @@ pub(crate) fn search_header(model: &Model, original: &Model, lattice: bool, tree
         ),
     );
 }
+
+/// Capture improved feasible candidates on diagnostic builds for witness replay.
+pub(crate) fn incumbent(node: u64, source: &str, objective: f64, cutoff: f64, point: &[f64]) {
+    write_to("LPIP_INCUMBENT_FILE", || {
+        format!(
+            "{{\"node\":{node},\"source\":\"{source}\",\"objective\":{},\"cutoff\":{},\"point\":{}}}",
+            hex(objective),
+            hex(cutoff),
+            floats(point)
+        )
+    });
+}
+
+fn write_to(variable: &str, record: impl FnOnce() -> String) {
+    if let Some(path) = std::env::var_os(variable) {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{}", record());
+        }
+    }
+}
+
+/// A frozen CSR snapshot in solver coordinates for exact diagnostic replay.
+pub(crate) fn model_record(variable: &str, kind: &str, model: &Model) {
+    write_to(variable, || {
+        let a = model.matrix();
+        let sense = if model.sense() == Sense::Minimize {
+            "minimize"
+        } else {
+            "maximize"
+        };
+        format!(
+            "{{\"kind\":\"{kind}\",\"sense\":\"{sense}\",\"objective\":{},\"offset\":{},\"box\":{},\"rows\":{},\"indptr\":{:?},\"indices\":{:?},\"values\":{}}}",
+            floats(model.objective()),
+            hex(model.objective_offset()),
+            boxed(model.variables()),
+            boxed(model.rows()),
+            a.pattern.indptr,
+            a.pattern.indices,
+            floats(&a.values)
+        )
+    });
+}
+
+pub(crate) fn window_batch(round: usize, pivots: u64, cuts: &[crate::certified_cuts::Cut]) {
+    write_to("LPIP_WINDOW_FILE", || {
+        let rows: Vec<_> = cuts
+            .iter()
+            .map(|cut| {
+                let terms: Vec<_> = cut
+                    .terms
+                    .iter()
+                    .map(|(j, c)| format!("[{j},{c}]"))
+                    .collect();
+                format!("[[{}],{}]", terms.join(","), cut.rhs)
+            })
+            .collect();
+        format!(
+            "{{\"kind\":\"batch\",\"round\":{round},\"pivots\":{pivots},\"cuts\":[{}]}}",
+            rows.join(",")
+        )
+    });
+}

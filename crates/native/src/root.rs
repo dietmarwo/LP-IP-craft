@@ -379,6 +379,8 @@ pub(crate) fn solve_observed(
             && !solver.settings.dual_presolve
             && !solver.settings.gmi_cuts
             && !solver.settings.mir_cuts
+            && !solver.settings.flow_cover_cuts
+            && solver.settings.lot_sizing_cut_rounds == 0
             && !solver.settings.root_heuristics
             && !solver.settings.grouped_heuristics
             && !solver.settings.ordered_group_cuts
@@ -537,6 +539,10 @@ pub(crate) fn solve_observed(
         }
     }
     let capped = (cutoff_sides > 0).then(|| reduced.model.clone());
+    // Check open domains before running optional root transformations. The
+    // legacy finite route may still close every side in regular MIP presolve.
+    let one_sided =
+        solver.settings.one_sided_mip && one_sided::admitted(&reduced.model, &solver.settings)?;
     let mut presolve_stats = if model.is_mip()
         && (solver.settings.mip_presolve
             || solver.settings.coefficient_tightening
@@ -600,9 +606,16 @@ pub(crate) fn solve_observed(
         }
     }
     let policy = root_policy::Policy::choose(&reduced.model, &solver.settings);
+    let lot_sizing = if solver.settings.lot_sizing_cut_rounds > 0 && model.is_mip() {
+        lot_sizing::Separator::new(model, &budget)
+    } else {
+        None
+    };
     let advanced = policy.is_some()
+        || lot_sizing.is_some()
         || solver.settings.gmi_cuts
         || solver.settings.mir_cuts
+        || solver.settings.flow_cover_cuts
         || solver.settings.root_heuristics
         || solver.settings.grouped_heuristics
         || solver.settings.choice_mass_rounds > 0
@@ -722,10 +735,12 @@ pub(crate) fn solve_observed(
             }
         }
     }
-    let before_cuts =
-        ((policy.is_some() || capped.is_some() || solver.settings.choice_order_presolve)
-            && start.is_some())
-        .then(|| reduced.model.clone());
+    let before_cuts = ((one_sided
+        || policy.is_some()
+        || capped.is_some()
+        || solver.settings.choice_order_presolve)
+        && start.is_some())
+    .then(|| reduced.model.clone());
     let mut advanced_stats = if advanced && model.is_mip() {
         let remaining;
         let cut_settings = if admission_work.0 > 0 {
@@ -750,6 +765,7 @@ pub(crate) fn solve_observed(
             cancel,
             began,
             policy.as_ref(),
+            lot_sizing,
             pilot.as_deref_mut(),
         )?
     } else {
@@ -853,6 +869,8 @@ pub(crate) fn solve_observed(
     settings.dual_presolve = false;
     settings.gmi_cuts = false;
     settings.mir_cuts = false;
+    settings.flow_cover_cuts = false;
+    settings.lot_sizing_cut_rounds = 0;
     settings.root_heuristics = false;
     settings.grouped_heuristics = false;
     settings.ordered_group_cuts = false;
@@ -876,6 +894,15 @@ pub(crate) fn solve_observed(
     }
     // The reductions keep the columns and the objective, so the structural
     // bound of the user model also bounds the reduced one.
+    let known_bound = if one_sided {
+        let separated = advanced_stats.bound.map(|b| oriented(model, b));
+        match (chain_bound, separated) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
+    } else {
+        chain_bound
+    };
     let mut result = NativeSolver::new(settings).solve_bounded(
         &reduced.model,
         options,
@@ -883,8 +910,16 @@ pub(crate) fn solve_observed(
         cancel,
         model,
         pilot,
-        chain_bound,
+        known_bound,
     )?;
+    if let Some((_, rounds)) = result
+        .backend
+        .effective_options
+        .iter_mut()
+        .find(|(key, _)| key == "lot_sizing_cut_rounds")
+    {
+        *rounds = solver.settings.lot_sizing_cut_rounds.to_string();
+    }
     ChainPass {
         mode,
         analysis: &chain,
@@ -929,6 +964,9 @@ pub(crate) fn solve_observed(
         ("gmi_cuts", advanced_stats.gmi),
         ("root_small_gap_skips", advanced_stats.small_gap_skips),
         ("mir_cuts", advanced_stats.mir),
+        ("flow_cover_cuts", advanced_stats.flow_covers),
+        ("lot_sizing_cuts", advanced_stats.lot_sizing_cuts),
+        ("lot_sizing_pivots", advanced_stats.lot_sizing_pivots),
         ("choice_mass_cuts", advanced_stats.choice_mass),
         (
             "choice_precedence_rows",
@@ -1015,7 +1053,11 @@ pub(crate) fn solve_observed(
     if let Some([rows, columns, nnz, fixed]) = presolved_dimensions.filter(|_| model.is_mip()) {
         for (family, work) in [
             ("gmi", advanced_stats.gmi_work),
-            ("mir", advanced_stats.exact_work - advanced_stats.gmi_work),
+            (
+                "mir",
+                advanced_stats.exact_work - advanced_stats.gmi_work - advanced_stats.flow_work,
+            ),
+            ("flow_cover", advanced_stats.flow_work),
         ] {
             result
                 .backend
@@ -1129,7 +1171,11 @@ pub(crate) fn solve_observed(
             .iter_mut()
             .find(|(k, _)| k == &key)
         {
-            v.1 = if key == "decompose" && model.is_mip() && solver.settings.has_gap_limit() {
+            v.1 = if key == "decompose"
+                && model.is_mip()
+                && (solver.settings.has_gap_limit()
+                    || (one_sided && needs_finite_bounds(&reduced.model)))
+            {
                 "false".into()
             } else {
                 value
@@ -1279,9 +1325,14 @@ fn original_after_preprocessing(
             conversion.to_string(),
         ));
     }
+    let serial = model.is_mip()
+        && (solver.settings.has_gap_limit()
+            || (solver.settings.one_sided_mip && needs_finite_bounds(model)));
     for (k, v) in effective_options(&solver.settings) {
         if let Some(p) = r.backend.effective_options.iter_mut().find(|p| p.0 == k) {
-            p.1 = v;
+            if k != "decompose" || !serial {
+                p.1 = v;
+            }
         }
     }
     chain.finish(&mut r, options);
@@ -1320,13 +1371,13 @@ pub(crate) fn quotient(a: f64, b: f64, lower: bool) -> Option<f64> {
     };
     v.is_finite().then_some(v)
 }
-fn needs_finite_bounds(model: &Model) -> bool {
+pub(crate) fn needs_finite_bounds(model: &Model) -> bool {
     model
         .variables()
         .lower
         .iter()
         .chain(&model.variables().upper)
-        .any(|v| !v.is_finite() || v.abs() > 9_007_199_254_740_991.)
+        .any(|v| !v.is_finite() || v.abs() > one_sided::MAX_FINITE_BOUND)
 }
 
 /// Try one fixed-setup LP on small nonnegative-cost on/off models.

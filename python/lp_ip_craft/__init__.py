@@ -130,11 +130,15 @@ class NativeOptions:
     mip_presolve_rounds: int = 8
     gmi_cuts: bool = False
     mir_cuts: bool = False
+    flow_cover_cuts: bool = False
+    root_cut_family_quota: bool = False
+    lot_sizing_cut_rounds: int = 0
     adaptive_root: bool = False
     integer_equality_presolve: bool = False
     balance_chain_cuts: Literal["off", "disjoint", "all", "objective", "bound", "presolved"] = "off"
     balance_chain_heuristic: bool = False
     objective_cutoff_bounds: bool = False
+    one_sided_mip: bool = False
     mip_cut_rounds: int = 8
     mip_cut_limit: int = 16
     cut_exact_work: int = 4_000_000

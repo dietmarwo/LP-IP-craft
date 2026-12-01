@@ -90,20 +90,36 @@ pub fn safe_dual_bound_with_bounds(
     bounds: &crate::Bounds,
     row_duals: &[f64],
 ) -> Result<SafeDualBound> {
+    checked_bound(model, bounds, row_duals, false)
+}
+
+/// Enclose the minimum of `yᵀ(s - A x)` over the given column bounds and
+/// the model's row bounds on `s`. Any strictly positive returned value
+/// proves a contradiction, since a feasible point has `s = A x`.
+///
+/// Multipliers use minimization signs regardless of the model's objective.
+/// A nonpositive or unavailable margin gives no infeasibility conclusion.
+pub fn safe_farkas_margin(
+    model: &Model,
+    bounds: &crate::Bounds,
+    multipliers: &[f64],
+) -> Result<SafeDualBound> {
+    checked_bound(model, bounds, multipliers, true)
+}
+
+fn checked_bound(
+    model: &Model,
+    bounds: &crate::Bounds,
+    row_duals: &[f64],
+    farkas: bool,
+) -> Result<SafeDualBound> {
     bounds.validate(model.n(), "replacement variable bounds")?;
 
-    ensure(row_duals.len() == model.m(), || {
-        format!(
-            "row duals: expected {} entries, got {}",
-            model.m(),
-            row_duals.len()
-        )
-    })?;
-    ensure_finite(row_duals, "row duals")?;
+    validate_prices(model, row_duals)?;
     if !gradual_underflow() {
         return Ok(unavailable(SafeBoundStatus::UnsupportedArithmetic, None));
     }
-    Ok(match compute(model, bounds, row_duals) {
+    Ok(match compute(model, bounds, row_duals, farkas) {
         Ok(bound) => SafeDualBound {
             bound: Some(bound),
             status: SafeBoundStatus::Finite,
@@ -111,6 +127,73 @@ pub fn safe_dual_bound_with_bounds(
         },
         Err((status, index)) => unavailable(status, index),
     })
+}
+
+/// Reusable row-price enclosures for verifying arbitrary boxes of one model.
+/// Construct new prices after changing the objective, rows, or multipliers.
+/// Rechecking costs O(n) and uses the same summation order as a fresh check.
+pub struct PreparedDualPrices {
+    sense: Sense,
+    columns: usize,
+    constant: std::result::Result<f64, Failure>,
+    residual: Vec<Interval>,
+}
+
+impl PreparedDualPrices {
+    /// Prepare the immutable part of the bound in original model units.
+    pub fn new(model: &Model, row_duals: &[f64]) -> Result<Self> {
+        validate_prices(model, row_duals)?;
+        let (constant, residual) = if gradual_underflow() {
+            prepare(model, row_duals, false)
+                .map_or_else(|failure| (Err(failure), Vec::new()), |(c, r)| (Ok(c), r))
+        } else {
+            (
+                Err((SafeBoundStatus::UnsupportedArithmetic, None)),
+                Vec::new(),
+            )
+        };
+        Ok(Self {
+            sense: model.sense(),
+            columns: model.n(),
+            constant,
+            residual,
+        })
+    }
+
+    /// Check the replacement box, which must belong to the prepared model.
+    pub fn bound(&self, bounds: &crate::Bounds) -> Result<SafeDualBound> {
+        bounds.validate(self.columns, "replacement variable bounds")?;
+        let constant = match self.constant {
+            Ok(c) => c,
+            Err((status, index)) => return Ok(unavailable(status, index)),
+        };
+        if !gradual_underflow() {
+            return Ok(unavailable(SafeBoundStatus::UnsupportedArithmetic, None));
+        }
+        Ok(match sum_terms(constant, &self.residual, bounds) {
+            Ok(bound) => SafeDualBound {
+                bound: Some(if self.sense == Sense::Minimize {
+                    bound
+                } else {
+                    -bound
+                }),
+                status: SafeBoundStatus::Finite,
+                index: None,
+            },
+            Err((status, index)) => unavailable(status, index),
+        })
+    }
+}
+
+fn validate_prices(model: &Model, prices: &[f64]) -> Result<()> {
+    ensure(prices.len() == model.m(), || {
+        format!(
+            "row duals: expected {} entries, got {}",
+            model.m(),
+            prices.len()
+        )
+    })?;
+    ensure_finite(prices, "row duals")
 }
 
 /// Reusable conservative Lagrangian bound for fixed matrix, objective, rows and
@@ -140,16 +223,9 @@ impl PreparedDualBound {
     /// Validate inputs and prepare outward-rounded residuals and bound terms.
     pub fn new(model: &Model, bounds: &crate::Bounds, row_duals: &[f64]) -> Result<Self> {
         bounds.validate(model.n(), "replacement variable bounds")?;
-        ensure(row_duals.len() == model.m(), || {
-            format!(
-                "row duals: expected {} entries, got {}",
-                model.m(),
-                row_duals.len()
-            )
-        })?;
-        ensure_finite(row_duals, "row duals")?;
+        validate_prices(model, row_duals)?;
         let prepared = if gradual_underflow() {
-            prepare(model, row_duals)
+            prepare(model, row_duals, false)
         } else {
             Err((SafeBoundStatus::UnsupportedArithmetic, None))
         };
@@ -229,6 +305,14 @@ impl PreparedDualBound {
             Err((status, index)) => unavailable(status, index),
         }
     }
+
+    /// Residual enclosure in minimization orientation, including for a column
+    /// whose infinite side prevents a finite bound. Unavailable if the row
+    /// terms or residuals could not be prepared.
+    pub fn residual_interval(&self, j: usize) -> Option<(f64, f64)> {
+        self.constant.ok()?;
+        self.residual.get(j).map(|r| (r.lo, r.hi))
+    }
 }
 
 fn combine(
@@ -249,17 +333,30 @@ fn unavailable(status: SafeBoundStatus, index: Option<usize>) -> SafeDualBound {
 type Failure = (SafeBoundStatus, Option<usize>);
 const OVERFLOW: Failure = (SafeBoundStatus::ArithmeticOverflow, None);
 
-fn prepare(model: &Model, y: &[f64]) -> std::result::Result<(f64, Vec<Interval>), Failure> {
-    let orient = |v: f64| match model.sense() {
-        Sense::Minimize => v,
-        Sense::Maximize => -v,
+fn prepare(
+    model: &Model,
+    y: &[f64],
+    farkas: bool,
+) -> std::result::Result<(f64, Vec<Interval>), Failure> {
+    let orient = |v: f64| {
+        if farkas || model.sense() == Sense::Minimize {
+            v
+        } else {
+            -v
+        }
     };
-    let mut residual: Vec<_> = model
-        .objective()
-        .iter()
-        .map(|&c| Interval::point(orient(c)))
-        .collect();
-    let mut total = orient(model.objective_offset());
+    let (mut total, mut residual) = if farkas {
+        (0., vec![Interval::point(0.); model.n()])
+    } else {
+        (
+            orient(model.objective_offset()),
+            model
+                .objective()
+                .iter()
+                .map(|&c| Interval::point(orient(c)))
+                .collect(),
+        )
+    };
     let matrix = model.matrix();
     for (i, &original) in y.iter().enumerate() {
         let v = orient(original);
@@ -306,17 +403,31 @@ fn variable_term(j: usize, r: Interval, l: f64, u: f64) -> std::result::Result<f
     Ok(term)
 }
 
-fn compute(model: &Model, bounds: &crate::Bounds, y: &[f64]) -> std::result::Result<f64, Failure> {
-    let (mut total, residual) = prepare(model, y)?;
-    for (j, r) in residual.into_iter().enumerate() {
-        let term = variable_term(j, r, bounds.lower[j], bounds.upper[j])?;
-        total = addition(total, term).ok_or(OVERFLOW)?.lo;
-    }
-    Ok(if model.sense() == Sense::Minimize {
+fn compute(
+    model: &Model,
+    bounds: &crate::Bounds,
+    y: &[f64],
+    farkas: bool,
+) -> std::result::Result<f64, Failure> {
+    let (constant, residual) = prepare(model, y, farkas)?;
+    let total = sum_terms(constant, &residual, bounds)?;
+    Ok(if farkas || model.sense() == Sense::Minimize {
         total
     } else {
         -total
     })
+}
+
+fn sum_terms(
+    mut total: f64,
+    residual: &[Interval],
+    bounds: &crate::Bounds,
+) -> std::result::Result<f64, Failure> {
+    for (j, &r) in residual.iter().enumerate() {
+        let term = variable_term(j, r, bounds.lower[j], bounds.upper[j])?;
+        total = addition(total, term).ok_or(OVERFLOW)?.lo;
+    }
+    Ok(total)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -425,5 +536,41 @@ mod tests {
         assert!(product(f64::MAX, 2.0).is_none());
         assert!(addition(f64::MAX, f64::MAX).is_none());
         assert!(enclose(f64::MAX).is_none());
+    }
+}
+
+#[cfg(test)]
+mod prepared_price_tests {
+    use super::*;
+    use crate::{Bounds, CsrMatrix, ModelData, VariableKind};
+
+    #[test]
+    fn cached_prices_match_fresh_checks_across_sibling_boxes() {
+        for sense in [Sense::Minimize, Sense::Maximize] {
+            let orientation = if sense == Sense::Minimize { 1. } else { -1. };
+            let model = Model::new(ModelData {
+                sense,
+                objective: vec![0.125 * orientation, orientation],
+                objective_offset: 0.5,
+                variables: Bounds::new(vec![0., 0.], vec![1., f64::INFINITY]),
+                rows: Bounds::new(vec![2.], vec![f64::INFINITY]),
+                matrix: CsrMatrix::from_dense(1, 2, &[3., 1.]).unwrap(),
+                kinds: vec![VariableKind::Binary, VariableKind::Continuous],
+            })
+            .unwrap();
+            for price in [0., 0.3, 1., 1.1, -1.] {
+                let prices = [price * orientation];
+                let prepared = PreparedDualPrices::new(&model, &prices).unwrap();
+                for (a, b) in [(0., 1.), (1., 1.), (0., 0.), (0., 1.)] {
+                    for upper in [2., f64::INFINITY] {
+                        let bounds = Bounds::new(vec![a, 0.], vec![b, upper]);
+                        assert_eq!(
+                            prepared.bound(&bounds).unwrap(),
+                            safe_dual_bound_with_bounds(&model, &bounds, &prices).unwrap()
+                        );
+                    }
+                }
+            }
+        }
     }
 }

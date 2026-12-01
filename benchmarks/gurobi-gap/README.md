@@ -88,6 +88,49 @@ license-size refusals directly. Native regression cases with unsupported
 bounds stay in the results. The shifted time score applies twice the
 time limit to every run without validated optimal termination by the cap.
 
+## Test 2: open continuous domains
+
+[`test2.py`](test2.py) solves the original MIPLIB 3 models `pp08a`,
+`pp08aCUTS` and `set1ch` with their infinite continuous sides retained
+(`one_sided_mip`). `--data` names a directory with `pp08a.gz`,
+`pp08aCUTS.gz` and `set1ch.gz` from the pinned
+[Data-Miplib3](https://github.com/coin-or-tools/Data-Miplib3/tree/36c786b3274f75d9a0062471589813b92d3da91b)
+revision; the runner checks their SHA-256. The arms `highs` and `gurobi`
+need `highspy` and `gurobipy`. `--end-to-end` charges every arm the reread
+and conversion of the same uncompressed MPS. A row counts as `checked` only
+with optimal status, an independently checked original-model candidate, and
+objective and bound within 10⁻⁵ of the known optimum.
+
+```bash
+python benchmarks/gurobi-gap/test2.py --data "$MIPLIB3" --cases pp08a --arms interval-mir-20 highs gurobi --seconds 15 --repeats 10 --end-to-end
+python benchmarks/gurobi-gap/test2.py --data "$MIPLIB3" --cases pp08aCUTS --arms interval-mir-12 highs gurobi --seconds 15 --repeats 10 --end-to-end
+python benchmarks/gurobi-gap/test2.py --data "$MIPLIB3" --cases set1ch --arms interval-gmi2 highs gurobi --seconds 15 --repeats 10 --end-to-end
+```
+
+The three profiles are tuned per model: `lot_sizing_cut_rounds` 5 with 20
+MIR cuts on `pp08a`, 7 with 12 MIR cuts on `pp08aCUTS`, 16 with two GMI
+rounds on `set1ch`. They do not transfer: at 15 s the six-round MIR profile
+misses the `set1ch` proof, and the `set1ch` profile needs 9–14 s on the pp
+models.
+
+| Model | Native profile | Native median | HiGHS 1.16.0 | Gurobi 14.0.0 | Native nodes |
+|---|---|---:|---:|---:|---:|
+| `pp08a` | `interval-mir-20` | 0.496 s | 1.116 s | 0.398 s | 1,647 |
+| `pp08aCUTS` | `interval-mir-12` | 0.361 s | 0.956 s | 0.219 s | 867 |
+| `set1ch` | `interval-gmi2` | 0.138 s | 0.299 s | 0.073 s | 194 |
+
+Ten cold repeats per cell, one thread, all 90 runs checked. The records,
+the reproduced earlier baselines, held-out lot-sizing problems, renamed and
+rescaled controls and the contributed execution log are in
+[results/test2](results/test2/execution-log.md).
+
+[`validate_one_sided.py`](validate_one_sided.py) checks the option against
+HiGHS on random models with open continuous sides: lot-sizing chains,
+single-node flow structures and general rows, each with four option
+profiles. It fails on a wrong optimal, infeasible or unbounded claim or a
+bound beyond the optimum; an unresolved node or an `unknown` status is
+reported but not counted as wrong.
+
 ## Verification
 
 ```bash

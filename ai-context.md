@@ -97,7 +97,7 @@ would change the solution.
 |---|---|
 | Are the objective and every constraint linear in the decision variables? | This solver accepts only `objective_offset + cᵀx` and linear row intervals. |
 | How many variables, rows and nonzeros? Which variables are integer or binary? | Size and integrality decide LP versus MIP effort and the parallel layout. |
-| Does every variable have a finite lower and upper bound? | A MIP requires finite bounds on **all** variables, continuous ones included, of magnitude at most 2^53−1 after root inference, which runs only with `presolve` on. The opt-in `objective_cutoff_bounds` can supply sides implied by a certified incumbent. |
+| Does every variable have a finite lower and upper bound? | The default MIP path needs finite bounds of magnitude at most 2^53−1 after root inference. `objective_cutoff_bounds` can derive sides from a certified incumbent. `one_sided_mip` permits one infinite side per continuous column with finite discrete domains. |
 | Minimize or maximize? Is there a constant term? | Both senses are native; results keep the original sense and include the offset. |
 | What are the units and coefficient ranges? | Badly scaled rows weaken numerical acceptance; tolerances are absolute in original units. |
 | Which tolerances does the application accept? | Defaults are 1e-7 for feasibility and integrality. Freeze them before tuning. |
@@ -142,10 +142,8 @@ Prefer another tool when:
 - the model is a large, hard industrial MIP for which a mature solver is
   expected and permitted: compare with one under the same independent check
   before choosing;
-- a MIP has variables, integer or continuous, that cannot be given finite
-  bounds and whose bounds root inference cannot derive (it runs only with
-  `presolve` on): native returns `Unsupported` (LPs may have infinite
-  bounds);
+- a MIP needs free continuous or infinite discrete domains that root
+  inference cannot close. See the [one-sided MIP scope](docs/api.md#one-sided-continuous-mip-bounds);
 - a positive MIP gap stop must run in specialized packing or a split parallel tree: these paths reject it. The general search supports both absolute and relative limits.
 
 ## Choose the integration surface
@@ -258,6 +256,7 @@ that matter most:
 | `reduced_cost_fixing`, `incumbent_heuristic`, `rational_certification`, `objective_lattice` | true | Each keeps the acceptance checks; disable only for matched ablations |
 | `decompose`, `component_threads` | true, 16 | Independent components may run on up to 16 workers when `threads=1` |
 | `strong_branching`, `reliability_branching`, `root_cuts`, `root_separation`, `gmi_cuts`, `mir_cuts`, `root_heuristics`, `feasibility_jump`, `dual_presolve` | false | Opt-in; effects vary by model |
+| `one_sided_mip`, `flow_cover_cuts`, `root_cut_family_quota` | false | Serial search with one-sided continuous bounds, exact single-node flow covers and reserved GMI/MIR cut slots. See [API](docs/api.md#one-sided-continuous-mip-bounds). |
 | `packing_root`, `packing_neighborhoods`, `packing_cuts`, `scalable_branching`, `tree_threads` | off (false, 0 or 1) | Experimental packing and parallel-search modes |
 | Exactly-one and proof-search options (`choice_*`, `mixed_fix_*`, `mixed_root_rounds`, `root_refit_*`, `safe_node_pruning`, `branch_probe_*`, `dual_cutoff_interval`, `root_probe_limit`, `root_cut_*`, `proof_conflict_limit`, `estimated_diving`, `dive_node_limit`) | off | Opt-in; see [docs/api.md](docs/api.md#exactly-one-models-and-proof-search-since-0340) and the measured profile `benchmarks/gtoc12/profiles/suggestions.json` |
 | `group_conflict_cuts`, `group_conflict_rounds`, `group_conflict_limit` | off, 32, 256 | Opt-in root clique cuts from rows that link two exactly-one groups (precedence rows of time-indexed schedules); see [docs/api.md](docs/api.md) |
@@ -760,7 +759,9 @@ schemas and examples (against the binary only when `LP_IP_JOB_WORKER` is set)
 and the MPS converter. CI also checks the numerical crates with Rust 1.85
 (excluding the job worker) and the job worker with Rust 1.88, and runs family
 benchmark smoke runs, the dependency audit and the SciPy oracle validations
-(`examples/validate_*.py`, with `scipy` installed), and rechecks the
+(`examples/validate_*.py`, with `scipy` installed), the HiGHS oracle for
+`one_sided_mip` (`benchmarks/gurobi-gap/validate_one_sided.py`, with
+`highspy`), and rechecks the
 committed exact SCIP verdicts on single search decisions
 (`benchmarks/exact-decisions/verify.py report --check`; capturing new
 decisions needs the `decision-capture` feature). Pass `--fcmaes`, `--sqp`
