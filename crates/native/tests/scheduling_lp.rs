@@ -393,13 +393,14 @@ fn supplied_cliques_are_not_added_again() {
 fn all_steps(model: &Model) -> Vec<Vec<usize>> {
     let p = &SEED_37;
     let n = p.duration.len();
-    let mut columns: Vec<Vec<(u32, usize)>> = vec![Vec::new(); n];
     // Rebuild the column map: group rows come first, one per job.
     let a = model.matrix();
-    for j in 0..n {
-        let range = a.pattern.indptr[j]..a.pattern.indptr[j + 1];
-        columns[j] = a.pattern.indices[range].iter().map(|&c| (0, c)).collect();
-    }
+    let mut columns: Vec<Vec<(u32, usize)>> = (0..n)
+        .map(|j| {
+            let range = a.pattern.indptr[j]..a.pattern.indptr[j + 1];
+            a.pattern.indices[range].iter().map(|&c| (0, c)).collect()
+        })
+        .collect();
     // Start times from the objective-free window: the k-th column of a job
     // starts at its earliest start plus k.
     let mut earliest = vec![0u32; n];
@@ -410,9 +411,9 @@ fn all_steps(model: &Model) -> Vec<Vec<usize>> {
             }
         }
     }
-    for j in 0..n {
-        for (k, c) in columns[j].iter_mut().enumerate() {
-            c.0 = earliest[j] + k as u32;
+    for (job, start) in columns.iter_mut().zip(&earliest) {
+        for (k, c) in job.iter_mut().enumerate() {
+            c.0 = start + k as u32;
         }
     }
     let mut out = Vec::new();
