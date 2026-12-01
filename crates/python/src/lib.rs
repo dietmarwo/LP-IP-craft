@@ -420,6 +420,7 @@ fn native_settings(
             "tree_threads" => settings.tree_threads = field(&value, &key)?,
             "tree_split_depth" => settings.tree_split_depth = field(&value, &key)?,
             "feasibility_jump_steps" => settings.feasibility_jump_steps = field(&value, &key)?,
+            "mixed_lattice_pruning" => settings.mixed_lattice_pruning = field(&value, &key)?,
             "objective_lattice" => settings.objective_lattice = field(&value, &key)?,
             "node_reoptimization" => settings.node_reoptimization = field(&value, &key)?,
             "strong_branching" => settings.strong_branching = field(&value, &key)?,
@@ -474,6 +475,19 @@ fn native_settings(
             "gmi_cuts" => settings.gmi_cuts = field(&value, &key)?,
             "adaptive_root" => settings.adaptive_root = field(&value, &key)?,
             "objective_cutoff_bounds" => settings.objective_cutoff_bounds = field(&value, &key)?,
+            "balance_chain_heuristic" => settings.balance_chain_heuristic = field(&value, &key)?,
+            "balance_chain_cuts" => {
+                use lp_ip_craft_native::BalanceChainCuts;
+                settings.balance_chain_cuts = match field::<String>(&value, &key)?.as_str() {
+                    "off" => BalanceChainCuts::Off,
+                    "disjoint" => BalanceChainCuts::Disjoint,
+                    "all" => BalanceChainCuts::All,
+                    "objective" => BalanceChainCuts::Objective,
+                    "bound" => BalanceChainCuts::Bound,
+                    "presolved" => BalanceChainCuts::Presolved,
+                    _ => return Err(PyValueError::new_err("invalid balance_chain_cuts mode")),
+                };
+            }
             "integer_equality_presolve" => {
                 settings.integer_equality_presolve = field(&value, &key)?
             }
@@ -499,6 +513,15 @@ fn native_settings(
             "steepest_edge" => settings.steepest_edge = field(&value, &key)?,
             "redundant_row_min_ratio" => settings.redundant_row_min_ratio = field(&value, &key)?,
             "redundant_rows" => settings.redundant_rows = field(&value, &key)?,
+            "component_progress" => {
+                use lp_ip_craft_native::ComponentProgress;
+                settings.component_progress = match field::<String>(&value, &key)?.as_str() {
+                    "off" => ComponentProgress::Off,
+                    "small_first" => ComponentProgress::SmallFirst,
+                    "dominant" => ComponentProgress::Dominant,
+                    _ => return Err(PyValueError::new_err("invalid component_progress mode")),
+                };
+            }
             "component_threads" => settings.component_threads = field(&value, &key)?,
             "component_parallel_min_entries" => {
                 settings.component_parallel_min_entries = field(&value, &key)?

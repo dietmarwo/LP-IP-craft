@@ -37,6 +37,10 @@ call Python during optimization.
 | mip_trace_limit | 256 | Retained trace events, 0..4096; summaries remain available at zero |
 | incumbent_heuristic | true | Root/uncertified-incumbent rounding and at most 64 unit moves per candidate |
 | objective_lattice | true | Integral-objective tightening when sufficient conditions hold |
+| balance_chain_cuts | "off" | Exact cardinality cuts on recognized bounded stock-balance chains. Modes are "disjoint", "all", "presolved", "objective" and "bound" |
+| balance_chain_heuristic | false | In "bound" mode without a start, try a residual-capacity schedule that attains the bound |
+| mixed_lattice_pruning | false | Prune mixed-model nodes on the rounded-up node bound when the objective is integral on every feasible point |
+| component_progress | "off" | "small_first" visits small serial components first; "dominant" bypasses the split when only one part has nonzero rows. Limited decomposed solves always keep checked partial component progress |
 | decompose | true | Discover independent restricted-row components |
 | decomposition_min_variables | 32 | Skip graph discovery below this size |
 | component_threads | 16 | Maximum component workers, in 1..=16 |
@@ -153,9 +157,15 @@ threshold stay on the ordinary path. Fixed-column or redundant cross-row
 structure may hide separability; graph detection uses the original rows.
 Each component gets a native solver with decomposition disabled. Original
 variable/row order, objective offset and LP multipliers are reconstructed and
-global feasibility/KKT checks run again. Unfinished components never produce a
-partial candidate vector. Incomplete MIP solves retain a feasible original
-start when available; partial component improvements are not combined with it.
+global feasibility/KKT checks run again. When a MIP stops before every
+component finishes, each component contributes the better of its own checked
+point and its part of the start or, if it has no rows, its best box corner.
+The answer keeps the better of this combined point and the start among those
+that pass the checks. The bound is the outward sum of the component bounds, where an unfinished
+component contributes its box bound. One infeasible component makes the whole
+answer `infeasible`. With `component_progress="small_first"`, serial
+execution visits components in order of nonzeros; `"dominant"` keeps the
+whole model on the ordinary path when only one component has rows.
 
 Serial execution spends the remaining global node/iteration budgets. Parallel
 execution reserves deterministic shares across all k components: each gets
@@ -514,6 +524,29 @@ and node limits and a quarter of the initial time allowance, where supplied.
 The total solve retains its original limits. The `mip_cut_rounds` option
 continues to cap cut rounds. Check `diagnostics.adaptive_root_family` and
 `diagnostics.adaptive_root_stop` to see what ran.
+
+With `balance_chain_cuts`, the optional detector recognizes exact integral
+balances with one or two bounded stocks and positive flows linked to binaries.
+It sums contiguous balances and uses a sorted capacity prefix to derive a
+lower bound on the number of active binaries. `disjoint` selects a compact
+set of nonoverlapping intervals per chain, `all` tests all admitted intervals,
+and `presolved` detects on the presolved matrix. On eligible unit-cost
+minimization models `objective` aggregates disjoint cuts into one objective
+row. `bound` computes the lower bound without adding rows and closes the
+solve before any LP if the start, or with `balance_chain_heuristic=true` a
+bounded stock-and-capacity schedule, is a certified point that attains it.
+Otherwise the search runs on the whole model (no component split), prunes its
+open nodes on the structural bound once a certified incumbent attains it, and
+reports at least that bound. The objective bound requires minimization and
+objective coefficients of 0, or 1 on nonnegative integer columns. The work
+caps, original feasibility checks and the solve deadline also apply to these
+experimental options; `diagnostics.balance_chain_*` report what was found.
+
+With `mixed_lattice_pruning`, a mixed model whose objective is integral on
+every point with integral integer columns (the `objective_lattice`
+conditions) prunes nodes on the rounded-up node bound against the certified
+incumbent. Pure integer models already do so; the open-node order keeps the
+raw bounds.
 
 With `integer_equality_presolve`, short equalities over finite integer
 variables can tighten bounds before and during the tree. Any scaled

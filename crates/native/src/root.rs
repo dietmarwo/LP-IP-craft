@@ -153,6 +153,191 @@ fn restore(original: &Model, reduced: &Reduction, duals: &mut Duals) {
     duals.reduced_costs = z;
 }
 
+fn record_chain(
+    result: &mut SolveResult,
+    mode: BalanceChainCuts,
+    chain: &balance_chain::Analysis,
+    seconds: f64,
+    rows: usize,
+) {
+    if mode == BalanceChainCuts::Off {
+        return;
+    }
+    for (name, value) in [
+        ("balance_chain_cuts", mode.as_str().into()),
+        ("diagnostics.balance_chain_rows", rows.to_string()),
+        (
+            "diagnostics.balance_chain_balances",
+            chain.balances.to_string(),
+        ),
+        (
+            "diagnostics.balance_chain_intervals",
+            chain.intervals.to_string(),
+        ),
+        ("diagnostics.balance_chain_work", chain.work.to_string()),
+        (
+            "diagnostics.balance_chain_count",
+            chain.disjoint_count.to_string(),
+        ),
+        (
+            "diagnostics.balance_chain_attempts",
+            chain.attempts.to_string(),
+        ),
+        ("diagnostics.balance_chain_seconds", seconds.to_string()),
+    ] {
+        if let Some((_, v)) = result
+            .backend
+            .effective_options
+            .iter_mut()
+            .find(|(k, _)| k == name)
+        {
+            *v = value;
+        } else {
+            result.backend.effective_options.push((name.into(), value));
+        }
+    }
+    if !chain.derivations.is_empty() {
+        result.backend.effective_options.push((
+            "diagnostics.balance_chain_derivations".into(),
+            chain.derivations.clone(),
+        ));
+    }
+}
+
+/// What the balance-chain pass found, applied to every result the root
+/// returns after it.
+struct ChainPass<'a> {
+    mode: BalanceChainCuts,
+    analysis: &'a balance_chain::Analysis,
+    seconds: f64,
+    applied: usize,
+    bound: Option<f64>,
+}
+
+/// Mark a root answer as a numerical failure at `site`.
+fn reject(result: &mut SolveResult, message: &str, site: &str) {
+    result.status = Status::NumericalFailure;
+    result.message = message.into();
+    result.best_bound = None;
+    result
+        .backend
+        .effective_options
+        .retain(|(k, _)| k != "diagnostics.failure_site");
+    result
+        .backend
+        .effective_options
+        .push(("diagnostics.failure_site".into(), site.into()));
+}
+
+impl ChainPass<'_> {
+    /// An optimal answer below the structural bound contradicts one of them.
+    fn contradicts(&self, result: &SolveResult, options: &Options) -> bool {
+        result.status == Status::Optimal
+            && self.bound.is_some_and(|bound| {
+                result
+                    .evaluation
+                    .as_ref()
+                    .is_some_and(|e| e.objective + options.tolerances.feasibility < bound)
+            })
+    }
+
+    fn finish(&self, result: &mut SolveResult, options: &Options) {
+        if self.contradicts(result, options) {
+            reject(
+                result,
+                "optimal objective below the balance-chain bound",
+                "balance_chain_bound_above_incumbent",
+            );
+        }
+        record_chain(result, self.mode, self.analysis, self.seconds, self.applied);
+        // The structural bound holds for every feasible point; it says nothing
+        // about an infeasible or unbounded answer.
+        if let Some(bound) = self.bound.filter(|_| {
+            !matches!(
+                result.status,
+                Status::Infeasible | Status::Unbounded | Status::InfeasibleOrUnbounded
+            )
+        }) {
+            result.best_bound = Some(result.best_bound.map_or(bound, |old| old.max(bound)));
+        }
+    }
+}
+
+/// An independent structural lower bound and a feasible witness of the same
+/// cost suffice to conclude the solve without constructing an LP.
+fn chain_optimum(
+    model: &Model,
+    options: &Options,
+    budget: &Budget<'_>,
+    candidate: &[f64],
+    bound: f64,
+    caller_start: bool,
+) -> Result<Option<SolveResult>> {
+    if needs_finite_bounds(model) || budget.stop().is_some() {
+        return Ok(None);
+    }
+    let began = Instant::now();
+    let evaluation = check::evaluate(model, candidate, &options.tolerances)?;
+    if !evaluation.feasible_candidate
+        || (evaluation.objective - bound).abs() > options.tolerances.feasibility
+    {
+        return Ok(None);
+    }
+    let direct = incumbent::upper(model, candidate).is_some_and(|upper| upper == bound);
+    let point = if direct {
+        candidate.to_vec()
+    } else if budget.settings.rational_certification {
+        match witness::upper(model, candidate, budget, witness::ATTEMPT_WORK).0 {
+            Some(w) if w.upper == bound => w.point,
+            _ => return Ok(None),
+        }
+    } else {
+        return Ok(None);
+    };
+    let e = check::evaluate(model, &point, &options.tolerances)?;
+    if !e.feasible_candidate
+        || (e.objective - bound).abs() > options.tolerances.feasibility
+        || budget.stop().is_some()
+    {
+        return Ok(None);
+    }
+    let time = budget.start.elapsed().as_secs_f64();
+    let mut report = BackendReport::new("native");
+    report.version = Some(env!("CARGO_PKG_VERSION").into());
+    report.raw_status = Some(Status::Optimal.as_str().into());
+    report.effective_options = effective_options(budget.settings);
+    report.effective_options.retain(|(k, _)| k != "algorithm");
+    report
+        .effective_options
+        .push(("algorithm".into(), "native_balance_chain_bound".into()));
+    report.effective_options.push((
+        "diagnostics.balance_chain_witness".into(),
+        if direct { "dyadic" } else { "rational" }.into(),
+    ));
+    if budget.settings.mip_diagnostics {
+        report.effective_options.push(("diagnostics.mip_search".into(), format!(
+            "{{\"scope\":\"balance_chain_bound\",\"events\":[{{\"kind\":\"certified_incumbent\",\"elapsed_seconds\":{time},\"nodes\":0,\"global_bound\":{bound},\"objective\":{bound}}}]}}"
+        )));
+    }
+    report.start_status = if caller_start {
+        StartStatus::Evaluated
+    } else {
+        StartStatus::NotProvided
+    };
+    report.total_seconds = time;
+    report.check_seconds = began.elapsed().as_secs_f64();
+    report.conversion_seconds = (time - report.check_seconds).max(0.);
+    let mut result = SolveResult::empty(
+        Status::Optimal,
+        "Native numerical solve with matched structural bound",
+        report,
+    );
+    result.candidate = Some(point);
+    result.evaluation = Some(e);
+    result.best_bound = Some(bound);
+    Ok(Some(result))
+}
+
 pub(crate) fn solve(
     solver: &mut NativeSolver,
     model: &Model,
@@ -188,6 +373,7 @@ pub(crate) fn solve_observed(
             && !solver.settings.root_separation
             && !solver.settings.mip_presolve
             && !solver.settings.integer_equality_presolve
+            && solver.settings.balance_chain_cuts == crate::BalanceChainCuts::Off
             && !solver.settings.adaptive_root
             && !solver.settings.coefficient_tightening
             && !solver.settings.dual_presolve
@@ -209,13 +395,66 @@ pub(crate) fn solve_observed(
         return solver.solve_internal(model, options, start, cancel, model, pilot);
     }
     let began = Instant::now();
+    let mode = solver.settings.balance_chain_cuts;
+    let budget = Budget {
+        start: began,
+        settings: &solver.settings,
+        cancel,
+        pivots: 0,
+    };
+    let mut chain = balance_chain::Analysis::default();
+    let mut chain_seconds = 0.;
+    let mut chain_bound = None;
+    if !matches!(mode, BalanceChainCuts::Off | BalanceChainCuts::Presolved) {
+        let pass = Instant::now();
+        chain = balance_chain::analyze(
+            model,
+            mode,
+            start.is_none() && solver.settings.balance_chain_heuristic,
+            &budget,
+        );
+        chain_seconds = pass.elapsed().as_secs_f64();
+        if mode == BalanceChainCuts::Bound {
+            chain_bound = chain
+                .objective_count
+                .and_then(|k| incumbent::add(model.objective_offset(), k as f64).map(|p| p.0));
+            if let Some(bound) = chain_bound.filter(|_| pilot.is_none()) {
+                let point = start
+                    .map(|s| s.primal.as_slice())
+                    .or(chain.candidate.as_deref());
+                if let Some(x) = point {
+                    if let Some(mut result) =
+                        chain_optimum(model, options, &budget, x, bound, start.is_some())?
+                    {
+                        record_chain(&mut result, mode, &chain, chain_seconds, 0);
+                        return Ok(result);
+                    }
+                }
+            }
+        }
+    }
     let reduction = if solver.settings.singleton_presolve {
         singleton(model)?
     } else {
         None
     };
     if reduction.is_none() && !model.is_mip() {
-        return original_after_preprocessing(solver, model, options, start, cancel, began, pilot);
+        return original_after_preprocessing(
+            solver,
+            model,
+            options,
+            start,
+            cancel,
+            began,
+            pilot,
+            &ChainPass {
+                mode,
+                analysis: &chain,
+                seconds: chain_seconds,
+                applied: 0,
+                bound: chain_bound,
+            },
+        );
     }
     let mut reduced = reduction.unwrap_or_else(|| Reduction {
         model: model.clone(),
@@ -336,6 +575,30 @@ pub(crate) fn solve_observed(
     } else {
         group_conflicts::Stats::default()
     };
+    if mode == BalanceChainCuts::Presolved {
+        let pass = Instant::now();
+        chain = balance_chain::analyze(&reduced.model, mode, false, &budget);
+        chain_seconds = pass.elapsed().as_secs_f64();
+    }
+    let mut chain_applied = 0;
+    if !chain.cuts.is_empty() {
+        let preserve_start = if let Some(start) = start {
+            check::evaluate(model, &start.primal, &options.tolerances)?.feasible_candidate
+                && chain.cuts.iter().any(|c| {
+                    c.terms
+                        .iter()
+                        .map(|&(j, a)| a * start.primal[j])
+                        .sum::<f64>()
+                        > c.rhs + options.tolerances.feasibility
+                })
+        } else {
+            false
+        };
+        if !preserve_start {
+            certified_cuts::append(&mut reduced.model, &chain.cuts)?;
+            chain_applied = chain.cuts.len();
+        }
+    }
     let policy = root_policy::Policy::choose(&reduced.model, &solver.settings);
     let advanced = policy.is_some()
         || solver.settings.gmi_cuts
@@ -441,7 +704,20 @@ pub(crate) fn solve_observed(
                     .feasible_candidate
             {
                 return original_after_preprocessing(
-                    solver, model, options, start, cancel, began, pilot,
+                    solver,
+                    model,
+                    options,
+                    start,
+                    cancel,
+                    began,
+                    pilot,
+                    &ChainPass {
+                        mode,
+                        analysis: &chain,
+                        seconds: chain_seconds,
+                        applied: 0,
+                        bound: chain_bound,
+                    },
                 );
             }
         }
@@ -503,7 +779,22 @@ pub(crate) fn solve_observed(
         && !solver.settings.coefficient_tightening
         && !solver.settings.dual_presolve
     {
-        return original_after_preprocessing(solver, model, options, start, cancel, began, pilot);
+        return original_after_preprocessing(
+            solver,
+            model,
+            options,
+            start,
+            cancel,
+            began,
+            pilot,
+            &ChainPass {
+                mode,
+                analysis: &chain,
+                seconds: chain_seconds,
+                applied: 0,
+                bound: chain_bound,
+            },
+        );
     }
 
     // An improving-domain reduction intentionally excludes a worse original
@@ -531,7 +822,20 @@ pub(crate) fn solve_observed(
                 advanced_stats.stop = "preserve_start";
             } else {
                 return original_after_preprocessing(
-                    solver, model, options, start, cancel, began, pilot,
+                    solver,
+                    model,
+                    options,
+                    start,
+                    cancel,
+                    began,
+                    pilot,
+                    &ChainPass {
+                        mode,
+                        analysis: &chain,
+                        seconds: chain_seconds,
+                        applied: 0,
+                        bound: chain_bound,
+                    },
                 );
             }
         }
@@ -544,6 +848,7 @@ pub(crate) fn solve_observed(
     settings.root_separation = false;
     settings.mip_presolve = false;
     settings.adaptive_root = false;
+    settings.balance_chain_cuts = crate::BalanceChainCuts::Off;
     settings.coefficient_tightening = false;
     settings.dual_presolve = false;
     settings.gmi_cuts = false;
@@ -569,14 +874,25 @@ pub(crate) fn solve_observed(
     if let Some(trace) = &mut pilot {
         trace.prefix = (separation_nodes, separation_pivots);
     }
-    let mut result = NativeSolver::new(settings).solve_internal(
+    // The reductions keep the columns and the objective, so the structural
+    // bound of the user model also bounds the reduced one.
+    let mut result = NativeSolver::new(settings).solve_bounded(
         &reduced.model,
         options,
         child_start,
         cancel,
         model,
         pilot,
+        chain_bound,
     )?;
+    ChainPass {
+        mode,
+        analysis: &chain,
+        seconds: chain_seconds,
+        applied: chain_applied,
+        bound: chain_bound,
+    }
+    .finish(&mut result, options);
     // A checked root bound of the cut model also bounds every limited or
     // failed child search; it says nothing about an infeasible or unbounded one.
     if let Some(b) = advanced_stats.bound.filter(|_| {
@@ -744,7 +1060,8 @@ pub(crate) fn solve_observed(
     }
     if let Some(x) = &result.candidate {
         result.evaluation = Some(check::evaluate(model, x, &options.tolerances)?);
-        let mut valid = result.evaluation.as_ref().unwrap().feasible_candidate;
+        let evaluation = result.evaluation.as_ref().unwrap();
+        let mut valid = evaluation.feasible_candidate;
         if let Some(d) = &mut result.duals {
             restore(model, &reduced, d);
             valid &= accepted(model, model.variables(), x, d, options, &solver.settings);
@@ -752,17 +1069,25 @@ pub(crate) fn solve_observed(
                 safe_dual_bound_with_bounds(model, model.variables(), &d.row_duals)?.bound;
         }
         if !valid {
-            result.status = Status::NumericalFailure;
-            result.message = "root postsolve rejected by original-model checks".into();
-            result.best_bound = None;
-            result
-                .backend
-                .effective_options
-                .retain(|(k, _)| k != "diagnostics.failure_site");
-            result.backend.effective_options.push((
-                "diagnostics.failure_site".into(),
-                "root_postsolve_rejected".into(),
-            ));
+            reject(
+                &mut result,
+                "root postsolve rejected by original-model checks",
+                "root_postsolve_rejected",
+            );
+        } else if (ChainPass {
+            mode,
+            analysis: &chain,
+            seconds: chain_seconds,
+            applied: chain_applied,
+            bound: chain_bound,
+        })
+        .contradicts(&result, options)
+        {
+            reject(
+                &mut result,
+                "optimal objective below the balance-chain bound",
+                "balance_chain_bound_above_incumbent",
+            );
         }
         if solver.settings.mip_diagnostics && model.is_mip() {
             result.backend.effective_options.push((
@@ -923,6 +1248,7 @@ mod tests {
 }
 
 // Even an unproductive presolve scan consumes the whole-call wall budget.
+#[allow(clippy::too_many_arguments)]
 fn original_after_preprocessing(
     solver: &NativeSolver,
     model: &Model,
@@ -931,14 +1257,22 @@ fn original_after_preprocessing(
     cancel: &CancellationToken,
     began: Instant,
     pilot: Option<&mut local_mip_bench::Trace<'_>>,
+    chain: &ChainPass<'_>,
 ) -> Result<SolveResult> {
     let conversion = began.elapsed().as_secs_f64();
     let mut settings = solver.settings.clone();
     if let Some(t) = &mut settings.time_limit_seconds {
         *t = (*t - conversion).max(0.);
     }
-    let mut r =
-        NativeSolver::new(settings).solve_internal(model, options, start, cancel, model, pilot)?;
+    let mut r = NativeSolver::new(settings).solve_bounded(
+        model,
+        options,
+        start,
+        cancel,
+        model,
+        pilot,
+        chain.bound,
+    )?;
     if solver.settings.mip_diagnostics && model.is_mip() {
         r.backend.effective_options.push((
             "diagnostics.mip_search.preprocessing_seconds".into(),
@@ -950,6 +1284,7 @@ fn original_after_preprocessing(
             p.1 = v;
         }
     }
+    chain.finish(&mut r, options);
     r.backend.conversion_seconds += conversion;
     r.backend.total_seconds = began.elapsed().as_secs_f64();
     r.backend.time_budget_exceeded = solver

@@ -4,6 +4,7 @@
 //! independently checked results.
 #![forbid(unsafe_code)]
 mod active;
+mod balance_chain;
 mod batch;
 mod boxed;
 mod certified_cuts;
@@ -55,6 +56,8 @@ mod rootcuts;
 mod tree;
 mod witness;
 
+pub use balance_chain::BalanceChainCuts;
+pub use components::ComponentProgress;
 use lp::{Basis, Lp};
 use lp_ip_craft::{
     BackendReport, Bounds, CancellationToken, Duals, Error, LpIpSolver, Model, Options, Result,
@@ -218,12 +221,18 @@ pub struct NativeOptions {
     pub local_mip_seed: u64,
     /// Tighten conservative bounds to a verified integral objective lattice.
     pub objective_lattice: bool,
+    /// Use the certified integer objective lattice at mixed-node pruning decisions.
+    pub mixed_lattice_pruning: bool,
     /// Split independent restricted-row components before solving.
     pub decompose: bool,
     /// Skip graph discovery below this variable count.
     pub decomposition_min_variables: usize,
     /// Maximum workers for independent components, 1 through 16.
     pub component_threads: usize,
+    /// Component visiting for limited decomposed solves: `SmallFirst` visits
+    /// small serial components first, `Dominant` skips the split when only
+    /// one part has rows. Partial results are recovered in every mode.
+    pub component_progress: ComponentProgress,
     /// Solve components serially unless their average size (nonzeros plus
     /// rows plus columns) reaches this value; zero forces workers.
     pub component_parallel_min_entries: usize,
@@ -237,6 +246,10 @@ pub struct NativeOptions {
     pub mip_presolve: bool,
     /// Bounded residue propagation on certified short integer equalities.
     pub integer_equality_presolve: bool,
+    /// Optional exact cardinality cuts on bounded stock balances.
+    pub balance_chain_cuts: BalanceChainCuts,
+    /// Attempt a capacity-aware primal schedule in the bound-only mode.
+    pub balance_chain_heuristic: bool,
     /// Allow a certified incumbent to supply finite bounds for MIP admission.
     /// Requires presolve and root propagation.
     pub objective_cutoff_bounds: bool,
@@ -436,14 +449,18 @@ impl Default for NativeOptions {
             local_mip_effort: 0,
             local_mip_seed: 0,
             objective_lattice: true,
+            mixed_lattice_pruning: false,
             decompose: true,
             decomposition_min_variables: 32,
             component_threads: 16,
+            component_progress: ComponentProgress::Off,
             component_parallel_min_entries: 2048,
             root_cuts: false,
             root_separation: false,
             mip_presolve: true,
             integer_equality_presolve: false,
+            balance_chain_cuts: BalanceChainCuts::Off,
+            balance_chain_heuristic: false,
             objective_cutoff_bounds: false,
             adaptive_root: false,
             coefficient_tightening: true,
@@ -1554,6 +1571,32 @@ impl NativeSolver {
         diagnostic_original: &Model,
         pilot: Option<&mut local_mip_bench::Trace<'_>>,
     ) -> Result<SolveResult> {
+        self.solve_bounded(
+            model,
+            options,
+            start,
+            cancel,
+            diagnostic_original,
+            pilot,
+            None,
+        )
+    }
+
+    /// `known_bound` is an independently derived lower bound (minimization
+    /// orientation) on every feasible point of `model`. The tree prunes open
+    /// nodes on it without solving their LPs once a certified incumbent
+    /// attains it.
+    #[allow(clippy::too_many_arguments)]
+    fn solve_bounded(
+        &mut self,
+        model: &Model,
+        options: &Options,
+        start: Option<&WarmStart>,
+        cancel: &CancellationToken,
+        diagnostic_original: &Model,
+        pilot: Option<&mut local_mip_bench::Trace<'_>>,
+        known_bound: Option<f64>,
+    ) -> Result<SolveResult> {
         options.validate()?;
         self.settings.validate()?;
         if let Some(s) = start {
@@ -1599,8 +1642,10 @@ impl NativeSolver {
             }
             _ => false,
         };
+        // A whole-model structural bound cannot be split across components.
         if self.settings.decompose
             && !(model.is_mip() && self.settings.has_gap_limit())
+            && known_bound.is_none()
             && !preserve_start
             && model.nnz() > 0
             && model.n() >= self.settings.decomposition_min_variables
@@ -1610,6 +1655,7 @@ impl NativeSolver {
             if let Some(mut out) = components::solve_if_separable(
                 &self.settings,
                 model,
+                diagnostic_original,
                 options,
                 start,
                 cancel,
@@ -1642,6 +1688,11 @@ impl NativeSolver {
             report
                 .effective_options
                 .push(("gap_limit_scope".into(), "whole_model".into()));
+        } else if model.is_mip() && known_bound.is_some() {
+            report.effective_options.retain(|(k, _)| k != "decompose");
+            report
+                .effective_options
+                .push(("decompose".into(), "false".into()));
         }
         report.start_status = match start {
             None => StartStatus::NotProvided,
@@ -1819,12 +1870,16 @@ impl NativeSolver {
                 });
                 break;
             }
-            if node.bound.is_some_and(|b| b >= pool.upper) {
+            let pop_bound = match (node.bound, known_bound) {
+                (Some(b), Some(k)) => Some(b.max(k)),
+                (b, k) => b.or(k),
+            };
+            if let Some(b) = pop_bound.filter(|&b| b >= pool.upper) {
                 if let Some(trace) = &mut pool.trace {
                     trace.enter_node(node.depth, open.len() + 1);
                     trace.bound_prune(true, result.nodes, budget.pivots);
                 }
-                closed_bound = closed_bound.min(node.bound.unwrap());
+                closed_bound = closed_bound.min(b);
                 counters.pruned_nodes += 1;
                 continue;
             }
@@ -2407,14 +2462,23 @@ impl NativeSolver {
                 };
                 break;
             }
-            if bound.is_some_and(|b| b >= pool.upper) {
+            // With mixed_lattice_pruning, a mixed model whose objective is
+            // integral on every feasible point prunes on the lattice-rounded
+            // node bound; queue priorities keep the raw bound.
+            let mixed_lattice = lattice && !tree_lattice && settings.mixed_lattice_pruning;
+            let prune_bound = if mixed_lattice {
+                bound.map(incumbent::lattice_ceil)
+            } else {
+                bound
+            };
+            if let Some(b) = prune_bound.filter(|&b| b >= pool.upper) {
                 #[cfg(feature = "decision-capture")]
                 if decision_capture::enabled() {
-                    let b = bound.unwrap();
                     decision_capture::write(
                         "cutoff",
                         format!(
-                            "\"path\":\"after_lp\",\"lattice\":{tree_lattice},\"bound\":{},{},\"proofs\":[{{\"source\":\"after_lp\",\"box\":{},\"bound\":{},\"row_duals\":{}}}]",
+                            "\"path\":\"after_lp\",\"lattice\":{},\"bound\":{},{},\"proofs\":[{{\"source\":\"after_lp\",\"box\":{},\"bound\":{},\"row_duals\":{}}}]",
+                            tree_lattice || mixed_lattice,
                             decision_capture::hex(b),
                             decision_capture::context(
                                 result.nodes,
@@ -2436,7 +2500,7 @@ impl NativeSolver {
                 if let Some(trace) = &mut pool.trace {
                     trace.bound_prune(false, result.nodes, budget.pivots);
                 }
-                closed_bound = closed_bound.min(bound.unwrap());
+                closed_bound = closed_bound.min(b);
                 counters.pruned_nodes += 1;
                 result.backend.check_seconds += checks.elapsed().as_secs_f64();
                 continue;
@@ -3831,6 +3895,24 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))
     .collect();
+    if s.balance_chain_cuts != BalanceChainCuts::Off {
+        options.push((
+            "balance_chain_cuts".into(),
+            s.balance_chain_cuts.as_str().into(),
+        ));
+    }
+    if s.balance_chain_heuristic {
+        options.push(("balance_chain_heuristic".into(), "true".into()));
+    }
+    if s.component_progress != ComponentProgress::Off {
+        options.push((
+            "component_progress".into(),
+            s.component_progress.as_str().into(),
+        ));
+    }
+    if s.mixed_lattice_pruning {
+        options.push(("mixed_lattice_pruning".into(), "true".into()));
+    }
     if s.objective_cutoff_bounds {
         options.push(("objective_cutoff_bounds".into(), "true".into()));
     }
@@ -4206,5 +4288,67 @@ mod leaf_repair_tests {
         // Fixed integer columns and continuous columns are never split.
         let fixed = Bounds::new(vec![2., 0.], vec![2., 1.]);
         assert_eq!(integral_resplit(&m, &fixed, &[2., 0.5]), None);
+    }
+}
+
+#[cfg(test)]
+mod known_bound_tests {
+    use super::*;
+    use lp_ip_craft::{CsrMatrix, ModelData, VariableKind};
+
+    /// min sum y subject to sum w y >= 40: no two weights reach 40, so the
+    /// optimum is 3, while the LP bound is 2 + 12/13. Without lattice
+    /// rounding the stock tree branches (7 nodes); the known bound prunes
+    /// the open nodes once the root incumbent attains it (1 node).
+    fn cover() -> Model {
+        let w = [3., 5., 7., 9., 11., 13., 15., 13., 11., 9.];
+        Model::new(ModelData {
+            objective: vec![1.; w.len()],
+            objective_offset: 0.,
+            sense: Sense::Minimize,
+            variables: Bounds::new(vec![0.; w.len()], vec![1.; w.len()]),
+            kinds: vec![VariableKind::Binary; w.len()],
+            matrix: CsrMatrix::from_dense(1, w.len(), &w).unwrap(),
+            rows: Bounds::new(vec![40.], vec![f64::INFINITY]),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_known_bound_closes_the_tree_once_an_incumbent_attains_it() {
+        let m = cover();
+        let settings = NativeOptions {
+            objective_lattice: false,
+            decomposition_min_variables: 1,
+            ..Default::default()
+        };
+        let cancel = CancellationToken::default();
+        let run = |known| {
+            NativeSolver::new(settings.clone())
+                .solve_bounded(&m, &Options::default(), None, &cancel, &m, None, known)
+                .unwrap()
+        };
+        let stock = run(None);
+        let bounded = run(Some(3.));
+        for r in [&stock, &bounded] {
+            assert_eq!(r.status, Status::Optimal);
+            assert_eq!(r.evaluation.as_ref().unwrap().objective, 3.);
+        }
+        assert!(
+            bounded.nodes < stock.nodes,
+            "{} {}",
+            bounded.nodes,
+            stock.nodes
+        );
+        assert!(bounded.best_bound.unwrap() >= 3. - 1e-9);
+        assert!(stock.best_bound.unwrap() <= 3. + 1e-9);
+        // A whole-model bound disables the split, and says so.
+        assert!(
+            bounded
+                .backend
+                .effective_options
+                .iter()
+                .any(|(k, v)| k == "decompose" && v == "false")
+        );
     }
 }

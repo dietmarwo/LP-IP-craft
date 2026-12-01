@@ -132,6 +132,8 @@ class NativeOptions:
     mir_cuts: bool = False
     adaptive_root: bool = False
     integer_equality_presolve: bool = False
+    balance_chain_cuts: Literal["off", "disjoint", "all", "objective", "bound", "presolved"] = "off"
+    balance_chain_heuristic: bool = False
     objective_cutoff_bounds: bool = False
     mip_cut_rounds: int = 8
     mip_cut_limit: int = 16
@@ -193,9 +195,11 @@ class NativeOptions:
     feasibility_jump: bool = False
     feasibility_jump_steps: int = 2000
     objective_lattice: bool = True
+    mixed_lattice_pruning: bool = False
     decompose: bool = True
     decomposition_min_variables: int = 32
     component_threads: int = 16
+    component_progress: Literal["off", "small_first", "dominant"] = "off"
     component_parallel_min_entries: int = 2048
     packing_root: bool = False
     packing_root_iterations: int = 1000
