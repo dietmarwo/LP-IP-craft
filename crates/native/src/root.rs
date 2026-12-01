@@ -338,6 +338,58 @@ fn chain_optimum(
     Ok(Some(result))
 }
 
+fn slack_optimum(
+    model: &Model,
+    options: &Options,
+    budget: &Budget<'_>,
+) -> Result<Option<SolveResult>> {
+    let Some(proof) = crate::integral_slack::prove(model, budget) else {
+        return Ok(None);
+    };
+    let checked_at = Instant::now();
+    let evaluation = check::evaluate(model, &proof.point, &options.tolerances)?;
+    if !evaluation.feasible_candidate
+        || evaluation.objective != proof.value
+        || budget.stop().is_some()
+    {
+        return Ok(None);
+    }
+    let mut report = BackendReport::new("native");
+    report.version = Some(env!("CARGO_PKG_VERSION").into());
+    report.raw_status = Some(Status::Optimal.as_str().into());
+    report.effective_options = effective_options(budget.settings);
+    report
+        .effective_options
+        .retain(|(name, _)| name != "algorithm");
+    report.effective_options.extend([
+        ("algorithm".into(), "native_integral_slack_reduction".into()),
+        (
+            "diagnostics.integral_slack_local_rows".into(),
+            proof.local_rows.to_string(),
+        ),
+        (
+            "diagnostics.integral_slack_fixed_integers".into(),
+            proof.fixed_integers.to_string(),
+        ),
+        (
+            "diagnostics.integral_slack_aggregate_values".into(),
+            proof.aggregate_values.to_string(),
+        ),
+    ]);
+    report.total_seconds = budget.start.elapsed().as_secs_f64();
+    report.solve_seconds = checked_at.duration_since(budget.start).as_secs_f64();
+    report.check_seconds = checked_at.elapsed().as_secs_f64();
+    report.time_budget_exceeded = budget
+        .settings
+        .time_limit_seconds
+        .is_some_and(|limit| report.total_seconds > limit);
+    let mut result = SolveResult::empty(Status::Optimal, "Exact integer local-value proof", report);
+    result.candidate = Some(proof.point);
+    result.evaluation = Some(evaluation);
+    result.best_bound = Some(proof.value);
+    Ok(Some(result))
+}
+
 pub(crate) fn solve(
     solver: &mut NativeSolver,
     model: &Model,
@@ -373,6 +425,7 @@ pub(crate) fn solve_observed(
             && !solver.settings.root_separation
             && !solver.settings.mip_presolve
             && !solver.settings.integer_equality_presolve
+            && !solver.settings.integral_slack_reduction
             && solver.settings.balance_chain_cuts == crate::BalanceChainCuts::Off
             && !solver.settings.adaptive_root
             && !solver.settings.coefficient_tightening
@@ -405,6 +458,25 @@ pub(crate) fn solve_observed(
         cancel,
         pivots: 0,
     };
+    if solver.settings.integral_slack_reduction
+        && options.threads == 1
+        && start.is_none()
+        && pilot.is_none()
+    {
+        if let Some(result) = slack_optimum(model, options, &budget)? {
+            return Ok(result);
+        }
+    }
+    // Cold structural presolve on the original domains. A caller's start and
+    // an observed pilot still go through their existing admission paths.
+    let mut subset_bound = None;
+    if start.is_none() && pilot.is_none() {
+        if let Some(result) =
+            multiple_subset_sum::solve(model, options, &budget, &mut subset_bound)?
+        {
+            return Ok(result);
+        }
+    }
     let mut chain = balance_chain::Analysis::default();
     let mut chain_seconds = 0.;
     let mut chain_bound = None;
@@ -924,15 +996,19 @@ pub(crate) fn solve_observed(
     }
     // The reductions keep the columns and the objective, so the structural
     // bound of the user model also bounds the reduced one.
-    let known_bound = if one_sided {
-        let separated = advanced_stats.bound.map(|b| oriented(model, b));
-        match (chain_bound, separated) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        }
+    let separated = if one_sided {
+        advanced_stats.bound.map(|b| oriented(model, b))
     } else {
-        chain_bound
+        None
     };
+    let known_bound = [
+        chain_bound,
+        separated,
+        subset_bound.map(|b| oriented(model, b)),
+    ]
+    .into_iter()
+    .flatten()
+    .reduce(f64::max);
     let mut result = NativeSolver::new(settings).solve_bounded(
         &reduced.model,
         options,
@@ -964,6 +1040,9 @@ pub(crate) fn solve_observed(
         bound: chain_bound,
     }
     .finish(&mut result, options);
+    if let Some(bound) = subset_bound {
+        multiple_subset_sum::keep_bound(model, options, bound, &mut result)?;
+    }
     // A checked root bound of the cut model also bounds every limited or
     // failed child search; it says nothing about an infeasible or unbounded one.
     if let Some(b) = advanced_stats.bound.filter(|_| {

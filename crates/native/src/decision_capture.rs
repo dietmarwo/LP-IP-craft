@@ -194,6 +194,32 @@ pub(crate) fn incumbent(node: u64, source: &str, objective: f64, cutoff: f64, po
     });
 }
 
+pub(crate) fn rational_witness(
+    model: &Model,
+    point: &[crate::rational::Rat],
+    upper: f64,
+    method: &str,
+) {
+    write_to("LPIP_RATIONAL_WITNESS_FILE", || {
+        let mut record = format!(
+            "{{\"rows\":{},\"columns\":{},\"nonzeros\":{},\"method\":\"{method}\",\"oriented_upper\":{},\"ratios\":[",
+            model.m(),
+            model.n(),
+            model.nnz(),
+            hex(upper),
+        );
+        for (j, value) in point.iter().enumerate() {
+            if j != 0 {
+                record.push(',');
+            }
+            let (negative, numerator, denominator) = value.witness_words();
+            let _ = write!(record, "[{negative},{numerator:?},{denominator:?}]");
+        }
+        record.push_str("]}");
+        record
+    });
+}
+
 /// Original-coordinate node box and vectors used by the independent LP checker.
 pub(crate) fn node_residual_record(
     variable: &str,

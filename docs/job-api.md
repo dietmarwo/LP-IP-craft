@@ -77,7 +77,10 @@ shows.
 
 `lp-ip.solve/1` accepts optional nonnegative `mip_relative_gap` and `mip_absolute_gap`. Absent/null leaves each off; zero preserves complete search. The resolved payload retains supplied values. `gap_limit` maps to claim `feasible`, never `numerical_optimum`, and reports the incumbent's `details.gap`. LPs ignore MIP-only stops. See [native gap semantics](api.md#mip-gap-stopping-since-0300).
 
-The optional Boolean fields `adaptive_root` and `integer_equality_presolve` default to false. Set `presolve: true` to use them.
+The optional Boolean fields `adaptive_root`, `integer_equality_presolve`
+and `integral_slack_reduction` default to false. Set `presolve: true` to use
+them. The common-slack reduction runs on cold single-thread tasks and falls
+back to the general solver when a structural condition fails.
 The separate `objective_cutoff_bounds` field also defaults to false and uses
 the same master switch. It can admit additional MIPs under a checked
 incumbent cutoff. [Objective-implied MIP bounds](api.md#objective-implied-mip-bounds-since-0320). See the [native option details](api.md#optional-root-cut-selection-and-integer-equalities-since-0310).
@@ -86,6 +89,12 @@ incumbent cutoff. [Objective-implied MIP bounds](api.md#objective-implied-mip-bo
 and one-sided continuous bounds. The payload can use it with either
 setting of `presolve`. Missing sides in the model artifact still use JSON
 `null`. [One-sided continuous bounds](api.md#one-sided-continuous-mip-bounds).
+
+`large_rational_witness` (default false) allows bounded sparse rational
+incumbent reconstruction on larger MIPs. It applies with either setting of
+`presolve`. The solver checks the exact original data and applies the normal
+arithmetic, time and cancellation limits before using a witness for pruning.
+[Rational certification settings](api.md#mip-search-additions-in-024).
 
 `lot_sizing_cut_rounds` is an optional integer from 0 to 32. A positive value
 enables interval-demand separation when presolve recognizes production,

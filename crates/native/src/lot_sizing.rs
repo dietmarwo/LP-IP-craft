@@ -13,7 +13,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_HORIZON: usize = 32;
 const MAX_INTEGER: u64 = 1 << 40;
-const ROWS_PER_ROUND: usize = 96;
 
 #[derive(Clone)]
 struct Period {
@@ -258,7 +257,7 @@ impl Separator {
         });
         order
             .into_iter()
-            .take(ROWS_PER_ROUND)
+            .take(budget.settings.lot_sizing_cut_limit)
             .map(|((terms, rhs), _)| {
                 let cut = Cut {
                     terms: terms.iter().map(|&(j, c)| (j, -(c as f64))).collect(),

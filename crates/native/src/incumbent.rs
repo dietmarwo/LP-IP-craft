@@ -143,6 +143,14 @@ pub(crate) fn upper_with_bounds(
 pub(crate) fn lattice_ceil(bound: f64) -> f64 {
     (bound - 1e-6).ceil()
 }
+/// The smallest unrounded lower bound worth verifying for cutoff pruning.
+pub(crate) fn cutoff_screen(upper: f64, lattice: bool) -> f64 {
+    if lattice {
+        upper.ceil() - 1. + 1e-6
+    } else {
+        upper
+    }
+}
 /// Sufficient conditions for an exactly representable integral objective.
 /// Continuous columns can participate in constraints when their cost is zero.
 pub(crate) fn integer_lattice(model: &Model) -> bool {

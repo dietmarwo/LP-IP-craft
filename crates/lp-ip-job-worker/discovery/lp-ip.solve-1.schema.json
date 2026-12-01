@@ -72,6 +72,11 @@
       "default": false,
       "description": "Opt in to serial MIP search with bounded discrete columns and one-sided continuous bounds."
     },
+    "large_rational_witness": {
+      "type": "boolean",
+      "default": false,
+      "description": "Opt in to bounded sparse rational reconstruction on larger MIPs. The Rust solver verifies every original row and variable bound before using the objective for pruning."
+    },
     "adaptive_root": {
       "description": "Opt in to work-bounded root cut selection on eligible general MIPs. Requires presolve.",
       "type": "boolean",
@@ -90,6 +95,11 @@
       "maximum": 32,
       "default": 0,
       "description": "Root interval-demand separation rounds on recognized lot-sizing balances. Requires presolve."
+    },
+    "integral_slack_reduction": {
+      "type": "boolean",
+      "default": false,
+      "description": "Try an exact common-slack reduction on an eligible cold serial mixed-integer model when presolve is enabled."
     },
     "integer_equality_presolve": {
       "description": "Opt in to certified bound tightening on short integer equality rows. Requires presolve.",

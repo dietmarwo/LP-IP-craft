@@ -15,6 +15,59 @@ such as (#5) are pull requests.
 
 ### Added
 
+- Multiple subset sum presolve, on by default for cold maximization MIPs.
+  It recognizes complete binary assignments: every item row allows one bin,
+  and each bin row charges exactly the item's objective weight. The bound is
+  the sum of the bins' best reachable fills, computed independently per bin.
+  When a packing that attains it passes the original-model check, the solve
+  returns `optimal` at the root; otherwise the bound is passed to the
+  general search and kept on its result (`diagnostics.subset_sum_upper`).
+  A maximization MIP with a row whose upper bound lies below zero while its
+  activity cannot be negative is reported `infeasible` at once. On the
+  10,000 MILPBench `HEM_knapsack` inputs every solve is a proof (9,996
+  optima, 4 infeasible), median 0.56 ms end-to-end against 360 ms for
+  HiGHS 1.16.0 ([`benchmarks/milpbench`](benchmarks/milpbench/README.md)).
+- `integral_slack_reduction` (off by default) proves cold serial
+  minimization MIPs with a bounded common continuous sum, one local binary
+  and one local integer slack per row, and shared integer columns with
+  nonnegative row effects. Each row's local cost is tabulated by required
+  slack level; shared integers are fixed at zero only when an exact
+  dominance argument holds for every one of them, and the common sum is
+  enumerated at integer values. The restored point is checked on the
+  original model and must reach the proved bound; anything else falls back
+  to the general search. It proves all 90 MILPBench `HEM_mik` models,
+  median 0.023 s end-to-end against 2.36 s for HiGHS and 0.15 s for
+  Gurobi 14.0.0. Available in Rust, Python and the job worker.
+- `weighted_stock_search` (off by default) is a serial branch-and-price
+  for small production-stock chains with binary openings, quarter-unit
+  opening prices and shared time capacities. Lower bounds come from exact
+  integer pricing of every chain at nonnegative capacity prices; every
+  incumbent is a checked original-model point. MIPLIB 3 `vpm2` is proved
+  at 13.75 in all ten cold and ten warm runs (median 0.79/0.73 s; HiGHS
+  1.45/3.26 s; Gurobi 0.14/0.16 s). Rust and Python.
+- `large_rational_witness` (off by default) admits the sparse exact
+  incumbent reconstruction on inputs up to 131,072 rows plus columns and
+  262,144 nonzeros, with the same work budgets and the same check of all
+  original rows and bounds. Available in Rust, Python and the job worker.
+- [`benchmarks/milpbench`](benchmarks/milpbench/README.md): the
+  contributed MILPBench round (four collections, 10,142 original LPs, against
+  HiGHS 1.16.0 and Gurobi 14.0.0), a fetch-and-solve runner with pinned
+  archive hashes and member manifests, the per-model scorecards, and
+  `validate_structural.py`, which checks the subset sum presolve and
+  `integral_slack_reduction` against HiGHS on random models and near misses
+  in CI. The `fc.data`, transportation and long-horizon unit-commitment
+  results of that round come from application drivers outside this
+  repository.
+- `lot_sizing_cut_limit` (1–512, default 96) sets the interval cuts added
+  per lot-sizing round, and `lot_sizing_zero_dual_limit` (0–512, off by
+  default) also drops tight zero-price cuts after interval separation,
+  keeping the shortest ones up to the limit. `one_sided_shrink_first`
+  (off by default) tries slightly shrunken row prices first on open
+  domains. Rust and Python. With the new `*-retain` profiles of
+  `benchmarks/gurobi-gap/test2.py`, `pp08a`, `pp08aCUTS` and `set1ch` were
+  proved in all ten cold runs, medians 0.31/0.30/0.086 s against HiGHS at
+  1.11/0.98/0.30 s and Gurobi at 0.40/0.21/0.074 s. The profiles are tuned
+  on these three models.
 - `block_symmetry_bits` (0–8, off by default) orders interchangeable blocks
   in a cold MIP solve with presolve. Two blocks are exchanged only if their
   columns, local rows and linking-row coefficients match exactly, up to
@@ -52,6 +105,9 @@ such as (#5) are pull requests.
   production, inventory and backlog chains. The root keeps the LP basis
   between cut batches. The option is available in Rust, Python and the job
   worker.
+- Rust and Python controls for interval cuts per round and retention of
+  zero-price root cuts. One-sided search can opt to check slightly shrunken
+  LP prices first when the objective favors finite variable endpoints.
 - One-sided search reuses checked row-price enclosures across boxes and can
   verify a nearby integral completion of a continuous incumbent.
 - MIPLIB 3 Test 2 runner for `pp08a`, `pp08aCUTS` and `set1ch` with open
@@ -179,6 +235,18 @@ such as (#5) are pull requests.
 
 ### Changed
 
+- Lattice cutoffs start one step earlier. On pure integer models with an
+  integral objective, and on mixed ones with `mixed_lattice_pruning`, the
+  in-simplex cutoff of `dual_cutoff_interval` and the `safe_node_pruning`
+  check compute a node's outward bound once its LP value is within one
+  lattice step of the incumbent; the rounded bound must still reach the
+  incumbent to prune. With `mixed_lattice_pruning` the in-simplex cutoff now
+  rounds to the lattice as well. Default solves are unaffected; GTOC12
+  80001–80006 with the suggestions profile keep their nodes and pivots.
+- With `dive_node_limit`, a child that a bounded dive returns to the queue
+  keeps its parent's basis within the snapshot budget; before, it started
+  from the basis of whichever node was solved last. The Test 4 proof keeps
+  its 95 nodes.
 - GTOC12 44-asteroid search with `profiles/suggestions.json`: the simplex
   fixes change degenerate LP vertices and with them the trees. On 60 fresh
   clusters (60001–60030, 70001–70030, cold) the median node ratio against

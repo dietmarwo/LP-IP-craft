@@ -1874,7 +1874,8 @@ impl Lp {
                     .zip(&self.x)
                     .map(|(c, x)| c * x)
                     .sum::<f64>();
-        if estimate < cutoff.upper - 1e-7 * (1. + cutoff.upper.abs()) {
+        let screen = crate::incumbent::cutoff_screen(cutoff.upper, cutoff.lattice);
+        if estimate < screen - 1e-7 * (1. + cutoff.upper.abs()) {
             return Ok(false);
         }
         let mut prices: Vec<_> = self.basic.iter().map(|&j| self.cost0[j]).collect();
@@ -2461,6 +2462,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn mixed_lattice_checks_a_fractional_relaxation_bound_below_the_incumbent() {
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![1., 0.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; 2], vec![1.; 2]),
+            kinds: vec![VariableKind::Binary, VariableKind::Continuous],
+            matrix: CsrMatrix::from_dense(1, 2, &[2., -1.]).unwrap(),
+            rows: Bounds::new(vec![1.], vec![f64::INFINITY]),
+        })
+        .unwrap();
+        assert!(crate::incumbent::integer_lattice(&model));
+        let (status, mut lp) = solve(&model);
+        assert_eq!(status, Status::Optimal);
+        assert_eq!(lp.point(), vec![0.5, 0.]);
+        let mut cutoff = Cutoff {
+            model: &model,
+            bounds: model.variables(),
+            upper: 1.,
+            constant: 0.,
+            interval: 1,
+            lattice: false,
+            verified: None,
+        };
+        assert!(!lp.crosses_cutoff(&mut cutoff).unwrap());
+        cutoff.lattice = true;
+        assert!(lp.crosses_cutoff(&mut cutoff).unwrap());
+        assert_eq!(cutoff.verified, Some(1.));
     }
 
     /// The in-simplex cutoff may stop a warm node LP only with an outward-safe
