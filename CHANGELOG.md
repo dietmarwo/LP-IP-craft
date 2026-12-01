@@ -56,8 +56,9 @@ such as (#5) are pull requests.
   nonzero; and passing a breakpoint whose reduced cost had the wrong sign
   could lower the dual objective, which let two near-zero columns flip back
   and forth forever. Time-indexed scheduling LPs ended with
-  `numerical_failure` (9 of 60 PSPLIB runs, 13 of 60 synthetic 30-job LPs);
-  now none do. New diagnostic `cost_shifts`.
+  `numerical_failure` (9 of 60 PSPLIB runs; 24 of 60 synthetic 30-job LP
+  relaxations, and 10 more hit a 10 s limit); now none do, and the synthetic
+  set needs 54k pivots instead of 2.8M. New diagnostic `cost_shifts`.
 - A caller start that the root reductions accept within tolerance but the
   user's model rejects is no longer the incumbent of the reduced search,
   which ended `numerical_failure` ("root postsolve rejected"); the start is
