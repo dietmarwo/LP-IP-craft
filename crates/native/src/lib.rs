@@ -1400,10 +1400,20 @@ fn gap_reached(
     result: &SolveResult,
     bound: Option<f64>,
 ) -> bool {
-    if !settings.has_gap_limit() || !pool.upper.is_finite() {
+    if !settings.has_gap_limit() {
         return false;
     }
     let (Some(bound), Some(e)) = (bound, result.evaluation.as_ref()) else {
+        return false;
+    };
+    // The independently checked incumbent stands in when none passed the
+    // outward-rounded certification (equality rows with continuous columns
+    // rarely do); its own tolerance check is the documented contract.
+    let upper = if pool.upper.is_finite() {
+        pool.upper
+    } else if e.feasible_candidate {
+        oriented(model, e.objective)
+    } else {
         return false;
     };
     let within = |gap: lp_ip_craft::Gap| {
@@ -1416,7 +1426,7 @@ fn gap_reached(
                     .mip_relative_gap
                     .is_some_and(|limit| limit > 0.0 && gap.relative <= limit))
     };
-    within(lp_ip_craft::Gap::new(Sense::Minimize, pool.upper, bound))
+    within(lp_ip_craft::Gap::new(Sense::Minimize, upper, bound))
         && within(lp_ip_craft::Gap::new(
             Sense::Minimize,
             oriented(model, e.objective),

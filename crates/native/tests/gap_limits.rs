@@ -101,3 +101,59 @@ fn invalid_controls_and_unimplemented_paths_are_rejected() {
         ));
     }
 }
+
+/// With incumbents that the outward-rounded check cannot certify (a
+/// non-dyadic equality with a free continuous column, and no rational
+/// witness), the gap stop uses the independently checked incumbent. Before
+/// 0.35.0 the search ran on to the node limit even with the bound equal to
+/// the incumbent (seen on a PGLib-UC prefix).
+#[test]
+fn gap_stops_without_a_certified_incumbent() {
+    let a = [
+        46., 52., 20., 52., 38., 40., 45., 31., 59., 22., 31., 35., 42., 36., 25., 21., 20., 21.,
+        25., 59., 27., 46., 50., 29.,
+    ];
+    let w = [
+        31., 37., 30., 58., 27., 55., 51., 53., 24., 35., 45., 39., 46., 47., 46., 22., 58., 42.,
+        56., 30., 34., 55., 27., 22.,
+    ];
+    let k = a.len();
+    // min z  s.t.  z - Σ 0.1 w_j x_j = 0 (z free),  Σ a_j x_j >= 436.
+    let mut dense = vec![0.; 2 * (k + 1)];
+    for j in 0..k {
+        dense[j] = -0.1 * w[j];
+        dense[k + 1 + j] = a[j];
+    }
+    dense[k] = 1.;
+    let mut objective = vec![0.; k + 1];
+    objective[k] = 1.;
+    let mut kinds = vec![VariableKind::Binary; k];
+    kinds.push(VariableKind::Continuous);
+    let m = Model::new(ModelData {
+        sense: Sense::Minimize,
+        objective,
+        objective_offset: 0.,
+        variables: Bounds::new(
+            [vec![0.; k], vec![f64::NEG_INFINITY]].concat(),
+            [vec![1.; k], vec![f64::INFINITY]].concat(),
+        ),
+        kinds,
+        matrix: CsrMatrix::from_dense(2, k + 1, &dense).unwrap(),
+        rows: Bounds::new(vec![0., 436.], vec![0., f64::INFINITY]),
+    })
+    .unwrap();
+    let r = solve(
+        &m,
+        NativeOptions {
+            mip_absolute_gap: Some(1e-3),
+            rational_certification: false,
+            node_limit: Some(20_000),
+            ..Default::default()
+        },
+    );
+    assert_eq!(r.status, Status::GapLimit, "{}", r.message);
+    assert!(r.evaluation.as_ref().unwrap().feasible_candidate);
+    let g = r.gap(m.sense()).unwrap().unwrap();
+    assert!(g.absolute <= 1e-3, "{g:?}");
+    assert!(r.nodes < 20_000);
+}
