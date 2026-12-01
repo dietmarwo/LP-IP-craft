@@ -1,7 +1,7 @@
 {
   "chapter": "LP2",
   "preset": "study",
-  "seconds": 0.015560388565063477,
+  "seconds": 0.024774551391601562,
   "result": {
     "microcases": [
       {
@@ -65,7 +65,7 @@
           "iterations": 4,
           "backend": {
             "name": "native",
-            "version": "0.29.0",
+            "version": "0.34.0",
             "raw_status": "optimal",
             "start_status": "not_provided",
             "effective_options": {
@@ -119,6 +119,9 @@
               "root_heuristics": "false",
               "grouped_heuristics": "false",
               "ordered_group_cuts": "false",
+              "group_conflict_cuts": "true",
+              "group_conflict_rounds": "32",
+              "group_conflict_limit": "256",
               "choice_mass_rounds": "0",
               "choice_route_passes": "0",
               "choice_route_restarts": "1",
@@ -201,6 +204,7 @@
               "diagnostics.basis_repairs": "0",
               "diagnostics.basis_restores": "0",
               "diagnostics.cost_perturbations": "0",
+              "diagnostics.cost_shifts": "0",
               "diagnostics.component_count": "1",
               "diagnostics.component_workers": "1",
               "diagnostics.reoptimized_nodes": "0",
@@ -261,10 +265,10 @@
               "diagnostics.objective_lattice": "false",
               "numeric_threads": "1"
             },
-            "total_seconds": 0.000140147,
-            "conversion_seconds": 2.0782e-05,
-            "solve_seconds": 3.8113e-05,
-            "check_seconds": 7.967e-06,
+            "total_seconds": 0.00028921,
+            "conversion_seconds": 1.9442e-05,
+            "solve_seconds": 4.8943e-05,
+            "check_seconds": 1.7859e-05,
             "time_budget_exceeded": false
           },
           "independent": {
@@ -328,7 +332,7 @@
           "iterations": 5,
           "backend": {
             "name": "native",
-            "version": "0.29.0",
+            "version": "0.34.0",
             "raw_status": "optimal",
             "start_status": "not_provided",
             "effective_options": {
@@ -382,6 +386,9 @@
               "root_heuristics": "false",
               "grouped_heuristics": "false",
               "ordered_group_cuts": "false",
+              "group_conflict_cuts": "true",
+              "group_conflict_rounds": "32",
+              "group_conflict_limit": "256",
               "choice_mass_rounds": "0",
               "choice_route_passes": "0",
               "choice_route_restarts": "1",
@@ -464,6 +471,7 @@
               "diagnostics.basis_repairs": "0",
               "diagnostics.basis_restores": "0",
               "diagnostics.cost_perturbations": "0",
+              "diagnostics.cost_shifts": "0",
               "diagnostics.component_count": "1",
               "diagnostics.component_workers": "1",
               "diagnostics.reoptimized_nodes": "0",
@@ -573,13 +581,19 @@
               "diagnostics.root_separation_initial_objective": "none",
               "root_cover_cuts": "0",
               "root_inferred_bounds": "2",
+              "diagnostics.group_conflict_rows": "0",
+              "diagnostics.group_conflict_candidates": "0",
+              "diagnostics.group_conflict_separation_rounds": "0",
+              "diagnostics.group_conflict_cuts": "0",
+              "diagnostics.group_conflict_duplicates": "0",
+              "diagnostics.group_conflict_pivots": "0",
               "singleton_removed_rows": "0",
               "numeric_threads": "1"
             },
-            "total_seconds": 0.000115875,
-            "conversion_seconds": 4.5584e-05,
-            "solve_seconds": 1.8457e-05,
-            "check_seconds": 2.3612e-05,
+            "total_seconds": 0.000250491,
+            "conversion_seconds": 7.1541e-05,
+            "solve_seconds": 4.5743e-05,
+            "check_seconds": 5.8018e-05,
             "time_budget_exceeded": false
           },
           "independent": {
@@ -661,7 +675,7 @@
           "iterations": 4,
           "backend": {
             "name": "native",
-            "version": "0.29.0",
+            "version": "0.34.0",
             "raw_status": "optimal",
             "start_status": "not_provided",
             "effective_options": {
@@ -715,6 +729,9 @@
               "root_heuristics": "false",
               "grouped_heuristics": "false",
               "ordered_group_cuts": "false",
+              "group_conflict_cuts": "true",
+              "group_conflict_rounds": "32",
+              "group_conflict_limit": "256",
               "choice_mass_rounds": "0",
               "choice_route_passes": "0",
               "choice_route_restarts": "1",
@@ -797,6 +814,7 @@
               "diagnostics.basis_repairs": "0",
               "diagnostics.basis_restores": "0",
               "diagnostics.cost_perturbations": "0",
+              "diagnostics.cost_shifts": "0",
               "diagnostics.component_count": "1",
               "diagnostics.component_workers": "1",
               "diagnostics.reoptimized_nodes": "0",
@@ -857,10 +875,10 @@
               "diagnostics.objective_lattice": "false",
               "numeric_threads": "1"
             },
-            "total_seconds": 6.2962e-05,
-            "conversion_seconds": 5.503e-06,
-            "solve_seconds": 2.0193e-05,
-            "check_seconds": 3.598e-06,
+            "total_seconds": 0.000169919,
+            "conversion_seconds": 8.077e-06,
+            "solve_seconds": 2.1569e-05,
+            "check_seconds": 5.911e-06,
             "time_budget_exceeded": false
           },
           "independent": {
@@ -924,7 +942,7 @@
           "iterations": 5,
           "backend": {
             "name": "native",
-            "version": "0.29.0",
+            "version": "0.34.0",
             "raw_status": "optimal",
             "start_status": "not_provided",
             "effective_options": {
@@ -978,6 +996,9 @@
               "root_heuristics": "false",
               "grouped_heuristics": "false",
               "ordered_group_cuts": "false",
+              "group_conflict_cuts": "true",
+              "group_conflict_rounds": "32",
+              "group_conflict_limit": "256",
               "choice_mass_rounds": "0",
               "choice_route_passes": "0",
               "choice_route_restarts": "1",
@@ -1060,6 +1081,7 @@
               "diagnostics.basis_repairs": "0",
               "diagnostics.basis_restores": "0",
               "diagnostics.cost_perturbations": "0",
+              "diagnostics.cost_shifts": "0",
               "diagnostics.component_count": "1",
               "diagnostics.component_workers": "1",
               "diagnostics.reoptimized_nodes": "0",
@@ -1169,13 +1191,19 @@
               "diagnostics.root_separation_initial_objective": "none",
               "root_cover_cuts": "0",
               "root_inferred_bounds": "4",
+              "diagnostics.group_conflict_rows": "0",
+              "diagnostics.group_conflict_candidates": "0",
+              "diagnostics.group_conflict_separation_rounds": "0",
+              "diagnostics.group_conflict_cuts": "0",
+              "diagnostics.group_conflict_duplicates": "0",
+              "diagnostics.group_conflict_pivots": "0",
               "singleton_removed_rows": "0",
               "numeric_threads": "1"
             },
-            "total_seconds": 0.000154288,
-            "conversion_seconds": 4.5517e-05,
-            "solve_seconds": 1.823e-05,
-            "check_seconds": 6.4073e-05,
+            "total_seconds": 0.000235741,
+            "conversion_seconds": 6.5245e-05,
+            "solve_seconds": 2.567e-05,
+            "check_seconds": 9.674e-05,
             "time_budget_exceeded": false
           },
           "independent": {
@@ -1243,7 +1271,7 @@
           "iterations": 2,
           "backend": {
             "name": "native",
-            "version": "0.29.0",
+            "version": "0.34.0",
             "raw_status": "optimal",
             "start_status": "not_provided",
             "effective_options": {
@@ -1297,6 +1325,9 @@
               "root_heuristics": "false",
               "grouped_heuristics": "false",
               "ordered_group_cuts": "false",
+              "group_conflict_cuts": "true",
+              "group_conflict_rounds": "32",
+              "group_conflict_limit": "256",
               "choice_mass_rounds": "0",
               "choice_route_passes": "0",
               "choice_route_restarts": "1",
@@ -1379,6 +1410,7 @@
               "diagnostics.basis_repairs": "0",
               "diagnostics.basis_restores": "0",
               "diagnostics.cost_perturbations": "0",
+              "diagnostics.cost_shifts": "0",
               "diagnostics.component_count": "1",
               "diagnostics.component_workers": "1",
               "diagnostics.reoptimized_nodes": "0",
@@ -1439,10 +1471,10 @@
               "diagnostics.objective_lattice": "false",
               "numeric_threads": "1"
             },
-            "total_seconds": 4.1718e-05,
-            "conversion_seconds": 3.852e-06,
-            "solve_seconds": 8.006e-06,
-            "check_seconds": 2.328e-06,
+            "total_seconds": 9.0108e-05,
+            "conversion_seconds": 6.84e-06,
+            "solve_seconds": 1.4261e-05,
+            "check_seconds": 4.053e-06,
             "time_budget_exceeded": false
           },
           "independent": {
@@ -1494,7 +1526,7 @@
           "iterations": 6,
           "backend": {
             "name": "native",
-            "version": "0.29.0",
+            "version": "0.34.0",
             "raw_status": "optimal",
             "start_status": "not_provided",
             "effective_options": {
@@ -1548,6 +1580,9 @@
               "root_heuristics": "false",
               "grouped_heuristics": "false",
               "ordered_group_cuts": "false",
+              "group_conflict_cuts": "true",
+              "group_conflict_rounds": "32",
+              "group_conflict_limit": "256",
               "choice_mass_rounds": "0",
               "choice_route_passes": "0",
               "choice_route_restarts": "1",
@@ -1630,6 +1665,7 @@
               "diagnostics.basis_repairs": "0",
               "diagnostics.basis_restores": "1",
               "diagnostics.cost_perturbations": "0",
+              "diagnostics.cost_shifts": "0",
               "diagnostics.component_count": "1",
               "diagnostics.component_workers": "1",
               "diagnostics.reoptimized_nodes": "2",
@@ -1739,13 +1775,19 @@
               "diagnostics.root_separation_initial_objective": "none",
               "root_cover_cuts": "0",
               "root_inferred_bounds": "2",
+              "diagnostics.group_conflict_rows": "0",
+              "diagnostics.group_conflict_candidates": "0",
+              "diagnostics.group_conflict_separation_rounds": "0",
+              "diagnostics.group_conflict_cuts": "0",
+              "diagnostics.group_conflict_duplicates": "0",
+              "diagnostics.group_conflict_pivots": "0",
               "singleton_removed_rows": "0",
               "numeric_threads": "1"
             },
-            "total_seconds": 0.000100623,
-            "conversion_seconds": 3.1081e-05,
-            "solve_seconds": 1.9586000000000002e-05,
-            "check_seconds": 2.4403000000000003e-05,
+            "total_seconds": 0.000189196,
+            "conversion_seconds": 5.3272e-05,
+            "solve_seconds": 3.2694e-05,
+            "check_seconds": 4.5503e-05,
             "time_budget_exceeded": false
           },
           "independent": {
@@ -2210,7 +2252,7 @@
           "iterations": 64,
           "backend": {
             "name": "native",
-            "version": "0.29.0",
+            "version": "0.34.0",
             "raw_status": "optimal",
             "start_status": "not_provided",
             "effective_options": {
@@ -2264,6 +2306,9 @@
               "root_heuristics": "false",
               "grouped_heuristics": "false",
               "ordered_group_cuts": "false",
+              "group_conflict_cuts": "true",
+              "group_conflict_rounds": "32",
+              "group_conflict_limit": "256",
               "choice_mass_rounds": "0",
               "choice_route_passes": "0",
               "choice_route_restarts": "1",
@@ -2346,6 +2391,7 @@
               "diagnostics.basis_repairs": "0",
               "diagnostics.basis_restores": "0",
               "diagnostics.cost_perturbations": "0",
+              "diagnostics.cost_shifts": "0",
               "diagnostics.component_count": "1",
               "diagnostics.component_workers": "1",
               "diagnostics.reoptimized_nodes": "0",
@@ -2406,10 +2452,10 @@
               "diagnostics.objective_lattice": "false",
               "numeric_threads": "1"
             },
-            "total_seconds": 0.000230472,
-            "conversion_seconds": 1.3324e-05,
-            "solve_seconds": 0.000155431,
-            "check_seconds": 1.3542e-05,
+            "total_seconds": 0.000379308,
+            "conversion_seconds": 1.7167e-05,
+            "solve_seconds": 0.000250958,
+            "check_seconds": 2.0002e-05,
             "time_budget_exceeded": false
           },
           "independent": {
@@ -2964,7 +3010,7 @@
           "iterations": 679,
           "backend": {
             "name": "native",
-            "version": "0.29.0",
+            "version": "0.34.0",
             "raw_status": "optimal",
             "start_status": "not_provided",
             "effective_options": {
@@ -3018,6 +3064,9 @@
               "root_heuristics": "false",
               "grouped_heuristics": "false",
               "ordered_group_cuts": "false",
+              "group_conflict_cuts": "true",
+              "group_conflict_rounds": "32",
+              "group_conflict_limit": "256",
               "choice_mass_rounds": "0",
               "choice_route_passes": "0",
               "choice_route_restarts": "1",
@@ -3089,7 +3138,7 @@
               "diagnostics.factor_peak_entries": "527",
               "diagnostics.refactorizations": "87",
               "diagnostics.phase_one_pivots": "0",
-              "diagnostics.degenerate_pivots": "504",
+              "diagnostics.degenerate_pivots": "525",
               "diagnostics.weight_resets": "0",
               "diagnostics.row_pricings": "679",
               "diagnostics.column_pricings": "0",
@@ -3100,6 +3149,7 @@
               "diagnostics.basis_repairs": "0",
               "diagnostics.basis_restores": "159",
               "diagnostics.cost_perturbations": "0",
+              "diagnostics.cost_shifts": "21",
               "diagnostics.component_count": "1",
               "diagnostics.component_workers": "1",
               "diagnostics.reoptimized_nodes": "318",
@@ -3209,13 +3259,19 @@
               "diagnostics.root_separation_initial_objective": "none",
               "root_cover_cuts": "0",
               "root_inferred_bounds": "23",
+              "diagnostics.group_conflict_rows": "0",
+              "diagnostics.group_conflict_candidates": "0",
+              "diagnostics.group_conflict_separation_rounds": "0",
+              "diagnostics.group_conflict_cuts": "0",
+              "diagnostics.group_conflict_duplicates": "0",
+              "diagnostics.group_conflict_pivots": "0",
               "singleton_removed_rows": "0",
               "numeric_threads": "1"
             },
-            "total_seconds": 0.009427093,
-            "conversion_seconds": 0.0007075140000000001,
-            "solve_seconds": 0.0059426719999999995,
-            "check_seconds": 0.002605263999999999,
+            "total_seconds": 0.013413237,
+            "conversion_seconds": 0.0009794390000000001,
+            "solve_seconds": 0.008712571000000004,
+            "check_seconds": 0.003405984000000001,
             "time_budget_exceeded": false
           },
           "independent": {
@@ -3919,7 +3975,7 @@
       "iterations": 24,
       "backend": {
         "name": "native",
-        "version": "0.29.0",
+        "version": "0.34.0",
         "raw_status": "optimal",
         "start_status": "not_provided",
         "effective_options": {
@@ -3973,6 +4029,9 @@
           "root_heuristics": "false",
           "grouped_heuristics": "false",
           "ordered_group_cuts": "false",
+          "group_conflict_cuts": "true",
+          "group_conflict_rounds": "32",
+          "group_conflict_limit": "256",
           "choice_mass_rounds": "0",
           "choice_route_passes": "0",
           "choice_route_restarts": "1",
@@ -4055,6 +4114,7 @@
           "diagnostics.basis_repairs": "0",
           "diagnostics.basis_restores": "0",
           "diagnostics.cost_perturbations": "0",
+          "diagnostics.cost_shifts": "0",
           "diagnostics.component_count": "1",
           "diagnostics.component_workers": "1",
           "diagnostics.reoptimized_nodes": "0",
@@ -4115,10 +4175,10 @@
           "diagnostics.objective_lattice": "false",
           "numeric_threads": "1"
         },
-        "total_seconds": 0.0001307,
-        "conversion_seconds": 1.1989e-05,
-        "solve_seconds": 5.3465e-05,
-        "check_seconds": 1.2962e-05,
+        "total_seconds": 0.000180924,
+        "conversion_seconds": 1.4846e-05,
+        "solve_seconds": 6.0352e-05,
+        "check_seconds": 1.51e-05,
         "time_budget_exceeded": false
       },
       "independent": {
