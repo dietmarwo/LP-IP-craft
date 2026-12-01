@@ -196,6 +196,7 @@ pub(crate) fn solve_observed(
             && !solver.settings.root_heuristics
             && !solver.settings.grouped_heuristics
             && !solver.settings.ordered_group_cuts
+            && !solver.settings.group_conflict_cuts
             && solver.settings.choice_mass_rounds == 0
             && !solver.settings.choice_order_presolve
             && solver.settings.choice_route_passes == 0
@@ -321,11 +322,19 @@ pub(crate) fn solve_observed(
             cancel,
             pivots: 0,
         };
-        let cuts = grouped::ordered_cuts(&reduced.model, options.tolerances.feasibility, &budget);
+        let mut cuts =
+            grouped::ordered_cuts(&reduced.model, options.tolerances.feasibility, &budget);
+        // Supplied timing rows may already be these cliques.
+        let duplicates = group_conflicts::Existing::new(&reduced.model).retain_new(&mut cuts);
         certified_cuts::append(&mut reduced.model, &cuts)?;
-        cuts.len()
+        (cuts.len(), duplicates)
     } else {
-        0
+        (0, 0)
+    };
+    let conflicts = if solver.settings.group_conflict_cuts && model.is_mip() {
+        group_conflicts::run(&mut reduced.model, options, &solver.settings, cancel, began)?
+    } else {
+        group_conflicts::Stats::default()
     };
     let policy = root_policy::Policy::choose(&reduced.model, &solver.settings);
     let advanced = policy.is_some()
@@ -359,6 +368,8 @@ pub(crate) fn solve_observed(
         0
     };
     let (mut separation_nodes, mut separation_pivots) = admission_work;
+    separation_nodes += conflicts.nodes;
+    separation_pivots += conflicts.pivots;
     let mut directed_cuts = 0usize;
     let mut lifted_cuts = 0usize;
     let mut cut_work = 0usize;
@@ -540,6 +551,7 @@ pub(crate) fn solve_observed(
     settings.root_heuristics = false;
     settings.grouped_heuristics = false;
     settings.ordered_group_cuts = false;
+    settings.group_conflict_cuts = false;
     settings.choice_mass_rounds = 0;
     settings.choice_order_presolve = false;
     settings.choice_route_passes = 0;
@@ -760,10 +772,30 @@ pub(crate) fn solve_observed(
         }
     }
     if solver.settings.ordered_group_cuts {
-        result
-            .backend
-            .effective_options
-            .push(("diagnostics.ordered_group_cuts".into(), ordered.to_string()));
+        for (key, value) in [
+            ("ordered_group_cuts", ordered.0),
+            ("ordered_group_duplicates", ordered.1),
+        ] {
+            result
+                .backend
+                .effective_options
+                .push((format!("diagnostics.{key}"), value.to_string()));
+        }
+    }
+    if solver.settings.group_conflict_cuts && model.is_mip() {
+        for (key, value) in [
+            ("group_conflict_rows", conflicts.rows),
+            ("group_conflict_candidates", conflicts.candidates),
+            ("group_conflict_separation_rounds", conflicts.rounds),
+            ("group_conflict_cuts", conflicts.added),
+            ("group_conflict_duplicates", conflicts.duplicates),
+            ("group_conflict_pivots", conflicts.pivots),
+        ] {
+            result
+                .backend
+                .effective_options
+                .push((format!("diagnostics.{key}"), value.to_string()));
+        }
     }
     for (key, value) in effective_options(&solver.settings) {
         if let Some(v) = result

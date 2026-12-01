@@ -22,6 +22,8 @@ struct Project {
     capacity: [u32; 4],
     horizon: u32,
     optimum: f64,
+    /// HiGHS 1.16's MIP optimum: the makespan.
+    makespan: f64,
     size: (usize, usize),
 }
 
@@ -63,6 +65,7 @@ const SEED_37: Project = Project {
     capacity: [17, 20, 10, 20],
     horizon: 32,
     optimum: 28.75,
+    makespan: 32.,
     size: (165, 162),
 };
 
@@ -104,6 +107,7 @@ const SEED_48: Project = Project {
     capacity: [23, 16, 11, 10],
     horizon: 50,
     optimum: 31.988396874260008,
+    makespan: 50.,
     size: (235, 410),
 };
 
@@ -163,11 +167,16 @@ const SEED_76: Project = Project {
     capacity: [21, 10, 15, 13],
     horizon: 75,
     optimum: 58.33311433595486,
+    makespan: 75.,
     size: (363, 836),
 };
 
 /// The time-indexed model with a continuous relaxation of every binary.
 fn relaxation(p: &Project) -> Model {
+    model(p, VariableKind::Continuous)
+}
+
+fn model(p: &Project, kind: VariableKind) -> Model {
     let n = p.duration.len();
     let mut predecessors = vec![Vec::new(); n];
     for (i, s) in p.successors.iter().enumerate() {
@@ -258,7 +267,7 @@ fn relaxation(p: &Project) -> Model {
         objective,
         objective_offset: 0.,
         variables: Bounds::new(vec![0.; nc], vec![1.; nc]),
-        kinds: vec![VariableKind::Continuous; nc],
+        kinds: vec![kind; nc],
         matrix: CsrMatrix::new(rows.len(), nc, start, index, value),
         rows: Bounds::new(lower, upper),
     })
@@ -286,4 +295,152 @@ fn degenerate_scheduling_relaxations_solve() {
             p.optimum
         );
     }
+}
+
+/// The precedence rows link two exactly-one groups, so the default root
+/// separates clique cuts from them; the optimum must not change. (Seeds 48
+/// and 76 are hard MIPs for both settings.)
+#[test]
+fn group_conflict_cuts_keep_the_optimum() {
+    for p in [&SEED_37] {
+        let m = model(p, VariableKind::Binary);
+        let mut cuts = 0;
+        for on in [true, false] {
+            let result = NativeSolver::new(NativeOptions {
+                group_conflict_cuts: on,
+                ..Default::default()
+            })
+            .solve(&m, &Options::default(), None, &CancellationToken::default())
+            .unwrap();
+            assert_eq!(result.status, Status::Optimal, "{}", result.message);
+            assert_eq!(result.evaluation.unwrap().objective, p.makespan);
+            let added = result
+                .backend
+                .effective_options
+                .iter()
+                .find(|(k, _)| k == "diagnostics.group_conflict_cuts");
+            if on {
+                cuts = added.map_or(0, |(_, v)| v.parse::<u64>().unwrap());
+            } else {
+                assert!(added.is_none());
+            }
+        }
+        assert!(cuts > 0);
+    }
+}
+
+/// Clique rows that the model already has are not separated again.
+#[test]
+fn supplied_cliques_are_not_added_again() {
+    let base = model(&SEED_37, VariableKind::Binary);
+    let first = NativeSolver::default()
+        .solve(
+            &base,
+            &Options::default(),
+            None,
+            &CancellationToken::default(),
+        )
+        .unwrap();
+    let diagnostic = |r: &SolveResult, key: &str| -> u64 {
+        r.backend
+            .effective_options
+            .iter()
+            .find(|(k, _)| k == &format!("diagnostics.{key}"))
+            .map_or(0, |(_, v)| v.parse().unwrap())
+    };
+    assert!(diagnostic(&first, "group_conflict_cuts") > 0);
+    // Every step of every precedence row, as explicit rows.
+    let n = base.n();
+    let mut data = base.data().clone();
+    let steps = all_steps(&base);
+    for clique in &steps {
+        data.matrix.pattern.indices.extend(clique);
+        data.matrix
+            .values
+            .extend(std::iter::repeat_n(1., clique.len()));
+        data.matrix.pattern.indptr.push(data.matrix.values.len());
+        data.matrix.pattern.rows += 1;
+        data.rows.lower.push(f64::NEG_INFINITY);
+        data.rows.upper.push(1.);
+    }
+    let supplied = Model::new(data).unwrap();
+    assert_eq!(supplied.n(), n);
+    let second = NativeSolver::default()
+        .solve(
+            &supplied,
+            &Options::default(),
+            None,
+            &CancellationToken::default(),
+        )
+        .unwrap();
+    assert_eq!(second.status, Status::Optimal);
+    assert_eq!(
+        second.evaluation.as_ref().unwrap().objective,
+        SEED_37.makespan
+    );
+    // The root reductions tighten some precedence rows, which can expose a
+    // few steps beyond the supplied ones; the supplied ones are not re-added.
+    assert!(diagnostic(&second, "group_conflict_duplicates") >= steps.len() as u64);
+    assert!(
+        10 * diagnostic(&second, "group_conflict_cuts") < diagnostic(&first, "group_conflict_cuts")
+    );
+}
+
+/// The maximal steps of the precedence rows, written out independently:
+/// for an arc i -> j with duration d and each successor start b (keeping
+/// only b where the predecessor set changes at b + 1), the predecessor
+/// starts a > b - d and the successor starts up to b.
+fn all_steps(model: &Model) -> Vec<Vec<usize>> {
+    let p = &SEED_37;
+    let n = p.duration.len();
+    let mut columns: Vec<Vec<(u32, usize)>> = vec![Vec::new(); n];
+    // Rebuild the column map: group rows come first, one per job.
+    let a = model.matrix();
+    for j in 0..n {
+        let range = a.pattern.indptr[j]..a.pattern.indptr[j + 1];
+        columns[j] = a.pattern.indices[range].iter().map(|&c| (0, c)).collect();
+    }
+    // Start times from the objective-free window: the k-th column of a job
+    // starts at its earliest start plus k.
+    let mut earliest = vec![0u32; n];
+    for j in 0..n {
+        for i in 0..n {
+            if p.successors[i].contains(&j) {
+                earliest[j] = earliest[j].max(earliest[i] + p.duration[i]);
+            }
+        }
+    }
+    for j in 0..n {
+        for (k, c) in columns[j].iter_mut().enumerate() {
+            c.0 = earliest[j] + k as u32;
+        }
+    }
+    let mut out = Vec::new();
+    for i in 0..n {
+        for &j in p.successors[i] {
+            let d = p.duration[i];
+            let starts: Vec<u32> = columns[j].iter().map(|c| c.0).collect();
+            for (k, &b) in starts.iter().enumerate() {
+                let pred = |b: u32| -> Vec<usize> {
+                    columns[i]
+                        .iter()
+                        .filter(|c| c.0 + d > b)
+                        .map(|c| c.1)
+                        .collect()
+                };
+                let here = pred(b);
+                if here.is_empty() {
+                    continue;
+                }
+                if k + 1 < starts.len() && pred(starts[k + 1]).len() == here.len() {
+                    continue;
+                }
+                let mut clique = here;
+                clique.extend(columns[j].iter().filter(|c| c.0 <= b).map(|c| c.1));
+                clique.sort_unstable();
+                out.push(clique);
+            }
+        }
+    }
+    out
 }

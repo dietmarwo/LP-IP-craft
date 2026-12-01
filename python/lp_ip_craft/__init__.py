@@ -139,6 +139,9 @@ class NativeOptions:
     root_heuristics: bool = False
     grouped_heuristics: bool = False
     ordered_group_cuts: bool = False
+    group_conflict_cuts: bool = True
+    group_conflict_rounds: int = 32
+    group_conflict_limit: int = 256
     choice_mass_rounds: int = 0
     choice_route_passes: int = 0
     choice_route_restarts: int = 1

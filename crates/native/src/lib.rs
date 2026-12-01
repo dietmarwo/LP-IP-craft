@@ -17,6 +17,7 @@ mod dense;
 mod diagnostics;
 mod dyadic;
 mod ft;
+mod group_conflicts;
 mod grouped;
 mod heuristic_budget;
 mod incumbent;
@@ -270,6 +271,14 @@ pub struct NativeOptions {
     pub grouped_heuristics: bool,
     /// Add incompatibility cliques from comparisons of exactly-one group values.
     pub ordered_group_cuts: bool,
+    /// Separate clique cuts at the root from rows that link two exactly-one
+    /// groups, directly or through defined dates (for example precedence rows
+    /// of time-indexed schedules). Inactive on models without such rows.
+    pub group_conflict_cuts: bool,
+    /// Root LP rounds of `group_conflict_cuts`.
+    pub group_conflict_rounds: usize,
+    /// Cuts added per round by `group_conflict_cuts`.
+    pub group_conflict_limit: usize,
     /// Bounded root rounds for verified absolute differences of one-hot choices.
     pub choice_mass_rounds: usize,
     /// Incumbent improvement passes over recognized chains of one-hot choices.
@@ -447,6 +456,9 @@ impl Default for NativeOptions {
             root_heuristics: false,
             grouped_heuristics: false,
             ordered_group_cuts: false,
+            group_conflict_cuts: true,
+            group_conflict_rounds: 32,
+            group_conflict_limit: 256,
             choice_mass_rounds: 0,
             choice_route_passes: 0,
             choice_route_restarts: 1,
@@ -3700,6 +3712,9 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
         ("root_heuristics", s.root_heuristics.to_string()),
         ("grouped_heuristics", s.grouped_heuristics.to_string()),
         ("ordered_group_cuts", s.ordered_group_cuts.to_string()),
+        ("group_conflict_cuts", s.group_conflict_cuts.to_string()),
+        ("group_conflict_rounds", s.group_conflict_rounds.to_string()),
+        ("group_conflict_limit", s.group_conflict_limit.to_string()),
         ("choice_mass_rounds", s.choice_mass_rounds.to_string()),
         ("choice_route_passes", s.choice_route_passes.to_string()),
         ("choice_route_restarts", s.choice_route_restarts.to_string()),
