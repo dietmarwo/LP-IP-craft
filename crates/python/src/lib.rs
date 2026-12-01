@@ -496,6 +496,7 @@ fn native_settings(
             "mir_cuts" => settings.mir_cuts = field(&value, &key)?,
             "flow_cover_cuts" => settings.flow_cover_cuts = field(&value, &key)?,
             "root_cut_family_quota" => settings.root_cut_family_quota = field(&value, &key)?,
+            "block_symmetry_bits" => settings.block_symmetry_bits = field(&value, &key)?,
             "lot_sizing_cut_rounds" => settings.lot_sizing_cut_rounds = field(&value, &key)?,
             "mip_cut_rounds" => settings.mip_cut_rounds = field(&value, &key)?,
             "mip_cut_limit" => settings.mip_cut_limit = field(&value, &key)?,

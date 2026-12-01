@@ -157,3 +157,75 @@ auditor also recognize the preceding frozen payload by SHA-256 and check
 its stored −43 target before applying the correction. The original fixture
 bytes stay usable. The audit independently checks recorded callback points
 and the final candidate.
+
+## Test 4 unit commitment
+
+Use the PGLib-UC checkout at `39a7f38cf4703de92f0291f0c873c2e98c789301`
+and Pyomo to generate the original formulation and its variable map. Run the
+generic benchmark directly on the exported MPS. The optional short-horizon
+benchmark constructs an equivalent unit-count formulation and lifts the
+solution back to the original generator schedule. Its clock includes reading
+the MPS and map, constructing the formulation, solving and lifting.
+
+```sh
+python benchmarks/gurobi-gap/test4_inputs.py /path/to/pglib-uc data 2020-01-27 1 2
+python benchmarks/gurobi-gap/test4.py data/rts-gmlc-2020-01-27-2h.mps native \
+  --settings '{"block_symmetry_bits":2,"mir_cuts":true,"mip_cut_rounds":8,"mip_cut_limit":4,"dual_cutoff_interval":2,"dive_node_limit":32}'
+python benchmarks/gurobi-gap/test4_hull.py data/rts-gmlc-2020-01-27-2h.mps native
+```
+
+The reference arms are `highs` and `gurobi`. The native arms work with the
+LP-IP-craft binding. Pyomo is needed only for exporting inputs. The full
+January RTS-GMLC source uses 48 hourly periods.
+
+### Eight-hour RTS-GMLC case
+
+The 27 January eight-hour model and two held-out dates are in
+[data/test4](data/test4/README.md) (CC BY 4.0, with attribution and
+hashes). `test4_inputs.py` regenerates them. Use the same MPS in both arms.
+
+```sh
+gunzip -c benchmarks/gurobi-gap/data/test4/rts-gmlc-2020-01-27-8h.mps.gz > /tmp/rts-gmlc-2020-01-27-8h.mps
+model=/tmp/rts-gmlc-2020-01-27-8h.mps
+settings='{"block_symmetry_bits":2,"dual_cutoff_interval":2,"dive_node_limit":32,"root_refit_sweeps":1}'
+python benchmarks/gurobi-gap/test4.py "$model" native --settings "$settings" --cap 15
+python benchmarks/gurobi-gap/test4.py "$model" highs --cap 15
+```
+
+The native arm adds `one_sided_mip` to these settings. `--require-proof`
+makes the exit status fail unless the run is a checked proof; CI runs the
+native command that way with a 60 s cap.
+
+| Model | Native | HiGHS 1.16.0 stock | HiGHS, reduced heuristics | Native nodes |
+|---|---:|---:|---:|---:|
+| 27 January | 0.399 s (10/10) | 1.239 s (10/10) | 0.489 s (10/10) | 95 |
+| 9 February (held out) | 2.893 s (3/3) | 3.606 s (3/3) | – | 1,550 |
+| 5 March (held out) | 0.335 s (3/3) | 0.367 s (3/3) | – | 51 |
+
+Each cell is a median of end-to-end times, cold, one thread, 15 s cap. The
+count is the number of checked proofs. The reduced-heuristic arm turns off
+six HiGHS heuristics and sets `mip_heuristic_effort` to 0. It is sensitive
+to the remaining options: with `parallel` and the feasibility tolerance left
+at their defaults it took 51 nodes and was slower than stock. Before this
+change, the same settings without `block_symmetry_bits` ended at the 15 s
+limit holding the optimal schedule. The exact witness refused the model
+size, so that schedule never became a certified upper bound for pruning.
+The contributed ablation shows the same for the earlier patch that already
+had `block_symmetry_bits`. The profile is tuned on 27 January. With it
+the 12 h model was not proved in 30 s (HiGHS: 4.9 s), and neither solver
+proved 24 or 48 h. Records and the contributed execution log are in
+[results/test4](results/test4/execution-log.md).
+
+[`validate_block_symmetry.py`](validate_block_symmetry.py) checks
+`block_symmetry_bits` against HiGHS. Each random model holds copies of one
+block: binaries, setup-linked continuous columns, a local row and two
+linking rows. Some copies are exact. Others have one changed objective,
+local or linking coefficient, shuffled columns, or local rows scaled by a
+power of two. Every model is solved with 0, 1, 2, 4 and 8 bits. The check
+fails on a wrong optimum or infeasibility claim, or a bound beyond the
+optimum. A build whose block signature ignored the objective failed it.
+
+The eight-hour profile uses the existing root refit option to narrow the
+improving domain after the first certified incumbent. It keeps zero requested
+MIP gap. Enable `--diagnostic` to see the witness outcome and the terminal
+frontier in minimization orientation, including unknown pending bounds.

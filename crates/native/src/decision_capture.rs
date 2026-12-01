@@ -194,6 +194,26 @@ pub(crate) fn incumbent(node: u64, source: &str, objective: f64, cutoff: f64, po
     });
 }
 
+/// Original-coordinate node box and vectors used by the independent LP checker.
+pub(crate) fn node_residual_record(
+    variable: &str,
+    node: u64,
+    depth: usize,
+    bounds: &Bounds,
+    point: &[f64],
+    duals: &lp_ip_craft::Duals,
+) {
+    write_to(variable, || {
+        format!(
+            "{{\"node\":{node},\"depth\":{depth},\"box\":{},\"point\":{},\"row_duals\":{},\"reduced_costs\":{}}}",
+            boxed(bounds),
+            floats(point),
+            floats(&duals.row_duals),
+            floats(&duals.reduced_costs)
+        )
+    });
+}
+
 fn write_to(variable: &str, record: impl FnOnce() -> String) {
     if let Some(path) = std::env::var_os(variable) {
         if let Ok(mut file) = std::fs::OpenOptions::new()

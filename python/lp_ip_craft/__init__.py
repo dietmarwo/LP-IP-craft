@@ -133,6 +133,7 @@ class NativeOptions:
     flow_cover_cuts: bool = False
     root_cut_family_quota: bool = False
     lot_sizing_cut_rounds: int = 0
+    block_symmetry_bits: int = 0
     adaptive_root: bool = False
     integer_equality_presolve: bool = False
     balance_chain_cuts: Literal["off", "disjoint", "all", "objective", "bound", "presolved"] = "off"

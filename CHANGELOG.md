@@ -15,6 +15,32 @@ such as (#5) are pull requests.
 
 ### Added
 
+- `block_symmetry_bits` (0–8, off by default) orders interchangeable blocks
+  in a cold MIP solve with presolve. Two blocks are exchanged only if their
+  columns, local rows and linking-row coefficients match exactly, up to
+  power-of-two row scaling. The added rows order the first binary columns of
+  such blocks lexicographically. A supplied start skips the pass. Available
+  in Rust, Python and the job worker. `validate_block_symmetry.py` checks it
+  against HiGHS in CI.
+- Exact incumbent reconstruction for larger sparse MIPs. Above 4,096 rows
+  or 8,192 columns the solver builds a sparse exact basis from equalities
+  and near-active inequalities instead of returning `model_size`. Admission
+  is capped at 32,768 rows plus columns and 100,000 nonzeros, the basis at
+  32,768 entries, within the existing exact work budgets. Smaller models
+  fix continuous columns at active bounds when a residual component exceeds
+  the dense limit. Every reconstruction is checked against all original
+  rows and bounds before its outward objective bound prunes.
+- `diagnostics.terminal_frontier` in the search trace: pending nodes, how
+  many have unknown bounds, the closed and unresolved bounds and the
+  certified upper bound at termination.
+- PGLib-UC RTS-GMLC unit commitment (Test 4) in
+  [`benchmarks/gurobi-gap`](benchmarks/gurobi-gap/README.md#test-4-unit-commitment),
+  contributed. The 27 January eight-hour model was a 15 s timeout. With
+  the new witness and an explicit profile it was proved in all ten runs.
+  Median end-to-end time was 0.40 s, against 1.24 s for stock HiGHS 1.16.0
+  and 0.49 s for HiGHS with reduced heuristics. Both held-out eight-hour
+  models were proved as well. The profile is tuned on 27 January: 12, 24
+  and 48 h horizons are not proved in 30 s. CI proves the January model.
 - Opt-in serial MIP search for bounded discrete variables and one-sided
   continuous variables. `one_sided_mip` retains original infinite sides,
   inherits checked node bounds and checks Farkas and recession evidence.
@@ -117,6 +143,13 @@ such as (#5) are pull requests.
 
 ### Fixed
 
+- A time limit or cancellation during root bound inference with
+  `one_sided_mip` could leave open domains and surface as `unsupported`.
+  The solve now reports the limit status and keeps a supplied start that
+  passes the original-model check.
+- A node LP optimum that fails the residual checks gets one more solve
+  with tighter reduced-cost tolerances. The new point must pass the same
+  checks; otherwise the node fails as before.
 - Dual simplex on degenerate LPs. Recomputed prices forced a basic logical's
   price to zero even when its cost was perturbed or shifted, so the updated
   reduced costs drifted from the recomputed ones at every refactorization;

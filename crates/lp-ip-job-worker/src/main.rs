@@ -137,6 +137,8 @@ struct Payload {
     one_sided_mip: bool,
     #[serde(default)]
     lot_sizing_cut_rounds: usize,
+    #[serde(default)]
+    block_symmetry_bits: usize,
 }
 /// `lp-ip.evaluate/1`: points to check against the model, without solving.
 #[derive(Serialize, Deserialize)]
@@ -168,6 +170,11 @@ impl Payload {
             integer_equality_presolve: self.presolve && self.integer_equality_presolve,
             objective_cutoff_bounds: self.presolve && self.objective_cutoff_bounds,
             one_sided_mip: self.one_sided_mip,
+            block_symmetry_bits: if self.presolve {
+                self.block_symmetry_bits
+            } else {
+                0
+            },
             lot_sizing_cut_rounds: if self.presolve {
                 self.lot_sizing_cut_rounds
             } else {

@@ -113,7 +113,7 @@ jobs:
       # comparison harness's checks (the Gurobi case skips without a license).
       - run: python benchmarks/gurobi-gap/validate_profiles.py exact > profiles-oracle.json
       - run: python benchmarks/gurobi-gap/validate_profiles.py scipy > profiles-random-oracle.json
-      - run: python -m pytest -q benchmarks/gurobi-gap/test_reference.py
+      - run: python -m pytest -q benchmarks/gurobi-gap/test_reference.py benchmarks/gurobi-gap/test_test4_hull.py
       # The proof-search options: every rule forced on, and the 44-asteroid
       # profile, against SciPy's MILP optimum and exhaustive tiny schedules.
       - run: python benchmarks/gtoc12/validate_proofs.py --cases 120 > proof-options-oracle.json
@@ -126,6 +126,18 @@ jobs:
       # generic cuts against HiGHS on random models.
       - run: python -m pip install "highspy==1.16.0"
       - run: python benchmarks/gurobi-gap/validate_one_sided.py --cases 300 --seed 7 > one-sided-oracle.json
+      # Block symmetry rows against HiGHS on exact, perturbed, shuffled and
+      # scaled copies of one block.
+      - run: python benchmarks/gurobi-gap/validate_block_symmetry.py --cases 300 --seed 3 > block-symmetry-oracle.json
+      # The PGLib-UC eight-hour unit commitment (Test 4): block symmetry, the
+      # sparse exact incumbent witness and its profile must still prove it.
+      - name: Test 4 eight-hour proof
+        shell: bash
+        run: |
+          model="$RUNNER_TEMP/rts-gmlc-2020-01-27-8h.mps"
+          gunzip -c benchmarks/gurobi-gap/data/test4/rts-gmlc-2020-01-27-8h.mps.gz > "$model"
+          python benchmarks/gurobi-gap/test4.py "$model" native --cap 60 --require-proof \
+            --settings '{"block_symmetry_bits":2,"dual_cutoff_interval":2,"dive_node_limit":32,"root_refit_sweeps":1}' > test4-proof.json
       # Recorded fixings and prunes against committed exact SCIP results: the
       # structural checks, verdicts, controls and tampered records (no SCIP).
       - run: python benchmarks/exact-decisions/verify.py report --check > exact-decisions.json

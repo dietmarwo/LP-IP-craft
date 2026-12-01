@@ -90,3 +90,12 @@ setting of `presolve`. Missing sides in the model artifact still use JSON
 `lot_sizing_cut_rounds` is an optional integer from 0 to 32. A positive value
 enables interval-demand separation when presolve recognizes production,
 stock or backlog balances with setup links. [Lot-sizing interval cuts](api.md#lot-sizing-interval-cuts).
+
+
+### Interchangeable MIP blocks
+
+`block_symmetry_bits` (integer 0–8, default 0) enables ordering of binary
+prefixes in a cold MIP solve with presolve. The native solver checks the
+objective, bounds, integer domains, local rows and coefficients in each
+linking row before ordering two blocks. A supplied primal start bypasses
+the ordering pass. The proof bound refers to the original optimum.

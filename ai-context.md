@@ -261,6 +261,7 @@ that matter most:
 | Exactly-one and proof-search options (`choice_*`, `mixed_fix_*`, `mixed_root_rounds`, `root_refit_*`, `safe_node_pruning`, `branch_probe_*`, `dual_cutoff_interval`, `root_probe_limit`, `root_cut_*`, `proof_conflict_limit`, `estimated_diving`, `dive_node_limit`) | off | Opt-in; see [docs/api.md](docs/api.md#exactly-one-models-and-proof-search-since-0340) and the measured profile `benchmarks/gtoc12/profiles/suggestions.json` |
 | `group_conflict_cuts`, `group_conflict_rounds`, `group_conflict_limit` | off, 32, 256 | Opt-in root clique cuts from rows that link two exactly-one groups (precedence rows of time-indexed schedules); see [docs/api.md](docs/api.md) |
 | `balance_chain_cuts`, `balance_chain_heuristic` | "off", false | Opt-in cuts and an objective bound from chains of bounded stock balances whose flows are linked to binaries (MIPLIB vpm1); mode `"bound"` can close a solve without an LP. See [docs/api.md](docs/api.md) |
+| `block_symmetry_bits` | 0 | Opt-in, 0–8: order the first binary columns of blocks that are exactly interchangeable (same columns, local rows and linking-row coefficients) in a cold MIP solve with presolve; a supplied start skips it. See [docs/api.md](docs/api.md#interchangeable-mip-blocks) and the unit-commitment profile in [benchmarks/gurobi-gap](benchmarks/gurobi-gap/README.md#test-4-unit-commitment) |
 | `mixed_lattice_pruning`, `component_progress` | false, "off" | Opt-in: lattice-rounded pruning on mixed models with an integral objective; component visiting order (`"small_first"`, `"dominant"`) |
 | `repair_integral_leaves` | true | A node LP whose rounded integral point fails the checks is repaired or split instead of ending the solve with `numerical_failure` |
 
@@ -761,7 +762,9 @@ and the MPS converter. CI also checks the numerical crates with Rust 1.85
 benchmark smoke runs, the dependency audit and the SciPy oracle validations
 (`examples/validate_*.py`, with `scipy` installed), the HiGHS oracle for
 `one_sided_mip` (`benchmarks/gurobi-gap/validate_one_sided.py`, with
-`highspy`), and rechecks the
+`highspy`) and for `block_symmetry_bits` (`validate_block_symmetry.py`), a
+proof of the Test 4 eight-hour unit commitment
+(`benchmarks/gurobi-gap/test4.py --require-proof`), and rechecks the
 committed exact SCIP verdicts on single search decisions
 (`benchmarks/exact-decisions/verify.py report --check`; capturing new
 decisions needs the `decision-capture` feature). Pass `--fcmaes`, `--sqp`

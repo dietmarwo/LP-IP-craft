@@ -6,6 +6,7 @@
 mod active;
 mod balance_chain;
 mod batch;
+mod block_symmetry;
 mod boxed;
 mod certified_cuts;
 mod choice_mass;
@@ -282,6 +283,8 @@ pub struct NativeOptions {
     pub root_cut_family_quota: bool,
     /// Root separation rounds for recognized lot-sizing balances, at most 32.
     pub lot_sizing_cut_rounds: usize,
+    /// Maximum binary word length for root ordering of matrix-identical blocks.
+    pub block_symmetry_bits: usize,
     /// Root cut rounds for GMI/MIR, 0 through 50. Rounds also stop after
     /// three with under 0.1% objective change.
     pub mip_cut_rounds: usize,
@@ -485,6 +488,7 @@ impl Default for NativeOptions {
             flow_cover_cuts: false,
             root_cut_family_quota: false,
             lot_sizing_cut_rounds: 0,
+            block_symmetry_bits: 0,
             mip_cut_rounds: 8,
             mip_cut_limit: 16,
             cut_exact_work: 4_000_000,
@@ -609,6 +613,10 @@ impl NativeOptions {
             (
                 self.mip_cut_rounds <= 50 && self.choice_mass_rounds <= 16,
                 "mip_cut_rounds must be at most 50 and choice_mass_rounds at most 16",
+            ),
+            (
+                self.block_symmetry_bits <= 8,
+                "block_symmetry_bits must be at most 8",
             ),
             (
                 self.lot_sizing_cut_rounds <= 32,
@@ -823,6 +831,47 @@ impl Budget<'_> {
         } else {
             None
         }
+    }
+
+    /// A time or pivot limit can stop bound inference before the model is
+    /// admitted. In this case preserve the limit status and a checked start.
+    fn admission_failure(
+        &self,
+        error: Error,
+        model: &Model,
+        options: &Options,
+        start: Option<&WarmStart>,
+    ) -> Result<SolveResult> {
+        let Some(status) = self.stop() else {
+            return Err(error);
+        };
+        let mut report = BackendReport::new("native");
+        report.version = Some(env!("CARGO_PKG_VERSION").into());
+        report.effective_options = effective_options(self.settings);
+        report.start_status = match start {
+            None => StartStatus::NotProvided,
+            Some(_) if model.is_mip() => StartStatus::Evaluated,
+            Some(_) => StartStatus::Rejected,
+        };
+        let mut result = SolveResult::empty(
+            status,
+            "Native solve stopped during bound inference",
+            report,
+        );
+        if let Some(start) = start.filter(|_| model.is_mip()) {
+            let evaluation = check::evaluate(model, &start.primal, &options.tolerances)?;
+            if evaluation.feasible_candidate {
+                result.candidate = Some(start.primal.clone());
+                result.evaluation = Some(evaluation);
+            }
+        }
+        result.iterations = self.pivots;
+        result.backend.total_seconds = self.start.elapsed().as_secs_f64();
+        result.backend.time_budget_exceeded = self
+            .settings
+            .time_limit_seconds
+            .is_some_and(|t| result.backend.total_seconds > t);
+        Ok(result)
     }
 }
 
@@ -1706,8 +1755,19 @@ impl NativeSolver {
                 ));
             }
         }
-        let one_sided = one_sided::admitted(model, &self.settings)?;
         let call_started = Instant::now();
+        let one_sided = match one_sided::admitted(model, &self.settings) {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                return Budget {
+                    start: call_started,
+                    settings: &self.settings,
+                    cancel,
+                    pivots: 0,
+                }
+                .admission_failure(error, diagnostic_original, options, start);
+            }
+        };
         if self.settings.presolve && model.m() == 0 && !model.is_mip() {
             return boxed::solve(model, options, &self.settings, start, cancel, call_started);
         }
@@ -2248,6 +2308,50 @@ impl NativeSolver {
                 s = lp.retry_unweighted(&mut budget)?;
                 if s == Status::Infeasible && !one_sided && !lp.infeasibility_verified() {
                     s = Status::NumericalFailure;
+                }
+            }
+            if s == Status::Optimal && cutoff.is_none() && checked_solution.is_none() {
+                let (x, duals) = (lp.point(), lp.duals(model));
+                if accepted(model, node_bounds, &x, &duals, options, settings) {
+                    checked_solution = Some((x, duals));
+                } else if budget.stop().is_none() {
+                    #[cfg(feature = "decision-capture")]
+                    {
+                        decision_capture::model_record(
+                            "LPIP_REJECTED_MODEL_FILE",
+                            "rejected",
+                            model,
+                        );
+                        decision_capture::node_residual_record(
+                            "LPIP_REJECTED_NODE_FILE",
+                            result.nodes + 1,
+                            node.depth,
+                            node_bounds,
+                            &x,
+                            &duals,
+                        );
+                    }
+                    let polished = lp.polish_duals(&mut budget)?;
+                    #[cfg(feature = "decision-capture")]
+                    if polished == Status::Optimal
+                        && std::env::var_os("LPIP_POLISHED_NODE_FILE").is_some()
+                    {
+                        decision_capture::node_residual_record(
+                            "LPIP_POLISHED_NODE_FILE",
+                            result.nodes + 1,
+                            node.depth,
+                            node_bounds,
+                            &lp.point(),
+                            &lp.duals(model),
+                        );
+                    }
+                    // This recovery only supplies a new optimal point to check.
+                    // An unsuccessful polish cannot close the node as infeasible.
+                    s = if polished == Status::Optimal {
+                        Status::Optimal
+                    } else {
+                        budget.stop().unwrap_or(Status::NumericalFailure)
+                    };
                 }
             }
             if s == Status::Infeasible {
@@ -3245,6 +3349,17 @@ impl NativeSolver {
                     "unresolved_leaf_below_incumbent"
                 });
             }
+            if let Some(trace) = &mut pool.trace {
+                trace.finish_frontier(
+                    open.iter()
+                        .map(|o| o.node.bound)
+                        .chain(dive.iter().map(|n| n.bound)),
+                    closed_bound,
+                    all_bounds,
+                    unresolved_leaf,
+                    pool.upper,
+                );
+            }
             for o in open.iter().map(|o| &o.node).chain(dive.as_ref()) {
                 if let Some(b) = o.bound {
                     closed_bound = closed_bound.min(b);
@@ -4083,6 +4198,7 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
         ("flow_cover_cuts", s.flow_cover_cuts.to_string()),
         ("root_cut_family_quota", s.root_cut_family_quota.to_string()),
         ("lot_sizing_cut_rounds", s.lot_sizing_cut_rounds.to_string()),
+        ("block_symmetry_bits", s.block_symmetry_bits.to_string()),
         ("one_sided_mip", s.one_sided_mip.to_string()),
         ("mip_cut_rounds", s.mip_cut_rounds.to_string()),
         ("mip_cut_limit", s.mip_cut_limit.to_string()),

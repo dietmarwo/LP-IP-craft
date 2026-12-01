@@ -221,7 +221,8 @@ def native(profile, case, data, names, start, seconds, nodes, diagnostic, overri
         seconds=ended - began, solve_seconds=ended - ready, window_cuts=added, window_pivots=pivots,
         native_setup_seconds=r.backend.conversion_seconds,
         native_kernel_seconds=r.backend.solve_seconds, native_check_seconds=r.backend.check_seconds,
-        root=tree.get("root"), incumbent_events=tree.get("incumbent_progress", []),
+        root=tree.get("root"), terminal_frontier=tree.get("terminal_frontier"),
+        incumbent_events=tree.get("incumbent_progress", []),
         clock=tree.get("clock", []), root_stages=stages,
         first_candidate=tree.get("first_accepted_candidate"),
         detail={k.removeprefix("diagnostics."): v for k, v in details.items()
@@ -229,6 +230,8 @@ def native(profile, case, data, names, start, seconds, nodes, diagnostic, overri
                     "diagnostics.lot_sizing_cuts", "diagnostics.lot_sizing_pivots",
                     "diagnostics.root_basis_reuses", "diagnostics.root_cuts_pruned",
                     "diagnostics.rational_witness_attempts", "diagnostics.rational_witness_work",
+                    "diagnostics.rational_witness_successes", "diagnostics.rational_witness_outcome",
+                    "diagnostics.block_symmetry_rows",
                     "diagnostics.gmi_cuts", "diagnostics.mir_cuts", "diagnostics.flow_cover_cuts",
                     "diagnostics.objective_cutoff_sides", "diagnostics.objective_cutoff_start_pivots",
                     "diagnostics.leaf_open", "diagnostics.certified_incumbents", "diagnostics.mir_vubs",

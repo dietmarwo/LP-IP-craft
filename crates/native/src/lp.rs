@@ -518,6 +518,18 @@ impl Lp {
         result
     }
 
+    /// Polish a numerically optimal basis whose original-coordinate residuals
+    /// failed. Smaller reduced-cost tolerances expose missed bound flips.
+    pub(crate) fn polish_duals(&mut self, budget: &mut Budget<'_>) -> Result<Status> {
+        let original = self.dtol.clone();
+        for tolerance in &mut self.dtol {
+            *tolerance = (*tolerance * 0.01).max(1e-13);
+        }
+        let result = self.solve(budget, true);
+        self.dtol = original;
+        result
+    }
+
     /// Returns to the logical basis `−I` with unit steepest-edge weights.
     pub fn reset_to_slack(&mut self) {
         let (n, m) = (self.n, self.m);

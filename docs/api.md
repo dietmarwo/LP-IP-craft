@@ -680,3 +680,22 @@ one cold retry uses largest-infeasibility pricing, sharing the original
 time and iteration budgets. A recovered optimum passes the usual residual
 checks. A recovered infeasibility needs a verified Farkas row.
 `diagnostics.unweighted_node_retries` counts these additional LP calls.
+
+
+### Interchangeable MIP blocks
+
+`block_symmetry_bits` (integer 0–8, default 0) enables ordering of binary
+prefixes in a cold MIP solve with presolve. The native solver checks the
+objective, bounds, integer domains, local rows and coefficients in each
+linking row before ordering two blocks. A supplied primal start bypasses
+the ordering pass. The proof bound refers to the original optimum.
+The added rows remove symmetric copies of solutions, not optimal values:
+they hold for at least one optimal solution, not for every feasible point.
+`diagnostics.block_symmetry_rows` counts them.
+
+The exact incumbent witness (`rational_certification`) also covers larger
+sparse MIPs. Above 4,096 rows or 8,192 columns it solves a sparse exact basis
+from equalities and near-active inequalities. It accepts at most 32,768 rows
+plus columns, 100,000 nonzeros and 32,768 basis entries. Every reconstructed
+point is checked against all original rows and bounds before it prunes.
+`diagnostics.rational_witness_outcome` reports `sparse_active` for this route.
