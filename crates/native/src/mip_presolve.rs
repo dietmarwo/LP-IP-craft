@@ -3,6 +3,10 @@ use crate::{certified_cuts, dyadic::Dy, rational, *};
 #[derive(Default)]
 pub(crate) struct Stats {
     pub rounds: u64,
+    pub parallel_rows: u64,
+    pub implied_integers: u64,
+    pub changes: domain::Changes,
+    pub monotone_fixed: u64,
     pub bounds: u64,
     pub redundant: u64,
     pub forcing: u64,
@@ -150,16 +154,38 @@ fn probe(
     feasibility: f64,
     budget: &Budget<'_>,
     stats: &mut Stats,
+    mut implications: Option<&mut crate::implications::Store>,
+    mixed_rows: bool,
 ) -> Option<Bounds> {
     let mut base = model.variables().clone();
     let mut domain = propagate::Domain::new(model, true, feasibility);
+    let mut mixed = mixed_rows.then(|| mixed::Domain::new(model, true, feasibility));
+    let mut propagate = |domain: &mut propagate::Domain, bounds: &mut Bounds, cols: &mut Vec<_>| {
+        let Some(mixed) = &mut mixed else {
+            return domain.apply(bounds, cols, budget);
+        };
+        for _ in 0..2 {
+            let previous = cols.len();
+            if !domain.apply(bounds, cols, budget) || !mixed.apply(model, bounds, cols, budget) {
+                return false;
+            }
+            if previous == cols.len() {
+                break;
+            }
+        }
+        true
+    };
     let mut changed = Vec::new();
-    if !domain.apply(&mut base, &mut changed, budget) {
+    if !propagate(&mut domain, &mut base, &mut changed) {
         return None;
     }
     let binaries: Vec<usize> = (0..model.n())
         .filter(|&j| model.kinds()[j].is_integral() && base.lower[j] == 0. && base.upper[j] == 1.)
-        .take(PROBES)
+        .take(if implications.is_some() {
+            crate::implications::PROBES
+        } else {
+            PROBES
+        })
         .collect();
     // Trials run in place on `base` and are undone from `kept`, a copy of
     // `base` between probes, over the columns they changed only; a probe
@@ -181,7 +207,7 @@ fn probe(
             base.lower[j] = value;
             base.upper[j] = value;
             let mut columns = vec![j];
-            let feasible = domain.apply(&mut base, &mut columns, budget);
+            let feasible = propagate(&mut domain, &mut base, &mut columns);
             if feasible {
                 outcome[side] = Some(
                     columns
@@ -207,6 +233,9 @@ fn probe(
                 stats.probe_fixed += 1;
             }
             [Some(zero), Some(one)] => {
+                if let Some(store) = implications.as_deref_mut() {
+                    store.record(j, [&zero, &one], &kept);
+                }
                 // A column one trial did not change keeps its bounds there.
                 let indexed = zero.len() + one.len() >= 32;
                 let stamp = j + 1;
@@ -247,7 +276,7 @@ fn probe(
                 }
             }
         }
-        if !tightened.is_empty() && !domain.apply(&mut base, &mut tightened, budget) {
+        if !tightened.is_empty() && !propagate(&mut domain, &mut base, &mut tightened) {
             return None;
         }
         for &k in &tightened {
@@ -257,6 +286,100 @@ fn probe(
     }
     Some(base)
 }
+pub(crate) fn implications(
+    model: &Model,
+    feasibility: f64,
+    budget: &Budget<'_>,
+) -> crate::implications::Store {
+    let mut store = crate::implications::Store::new(model.n());
+    let mut stats = Stats::default();
+    let Some(tightened) = probe(
+        model,
+        feasibility,
+        budget,
+        &mut stats,
+        Some(&mut store),
+        false,
+    ) else {
+        return crate::implications::Store::new(model.n());
+    };
+    store.set_global(model.variables(), &tightened);
+    store.probes = stats.probed;
+    if budget.settings.implied_bound_cuts {
+        store.prepare_cuts(model, budget);
+    }
+    store
+}
+
+pub(crate) fn probing_affine_bounds(
+    model: &Model,
+    feasibility: f64,
+    budget: &Budget<'_>,
+) -> Vec<(usize, crate::transform::VariableBound)> {
+    let mut store = crate::implications::Store::new(model.n());
+    if probe(
+        model,
+        feasibility,
+        budget,
+        &mut Stats::default(),
+        Some(&mut store),
+        true,
+    )
+    .is_none()
+    {
+        return Vec::new();
+    }
+    store.affine_bounds(model, budget)
+}
+
+#[test]
+fn affine_bounds_probe_through_integer_and_mixed_rows() {
+    use lp_ip_craft::{CsrMatrix, ModelData, VariableKind};
+    let model = Model::new(ModelData {
+        sense: Sense::Maximize,
+        objective: vec![0., 0., 0., 1.],
+        objective_offset: 0.,
+        variables: Bounds::new(vec![0.; 4], vec![1., 1., 1., 8.]),
+        kinds: vec![
+            VariableKind::Binary,
+            VariableKind::Binary,
+            VariableKind::Binary,
+            VariableKind::Continuous,
+        ],
+        matrix: CsrMatrix::from_dense(3, 4, &[1., 1., 0., 0., -1., 0., 1., 0., 0., 3., 2., 1.])
+            .unwrap(),
+        rows: Bounds::new(vec![1., 0., f64::NEG_INFINITY], vec![1., f64::INFINITY, 7.]),
+    })
+    .unwrap();
+    let settings = NativeOptions::default();
+    let cancel = CancellationToken::default();
+    let budget = Budget {
+        start: Instant::now(),
+        settings: &settings,
+        cancel: &cancel,
+        pivots: 0,
+    };
+    assert!(transform::row_bounds(&model).next().is_none());
+    let links = probing_affine_bounds(&model, 1e-7, &budget);
+    let (_, bound) = links
+        .iter()
+        .find(|(column, link)| *column == 3 && link.binary == 0 && link.coefficient > 0.)
+        .expect("bound propagated through the binary equalities and the mixed row");
+    assert_eq!((bound.offset, bound.slope), (4., 1.));
+    for b in [0., 1.] {
+        for d in [0., 1.] {
+            if d >= b {
+                let x = 7. - 3. * (1. - b) - 2. * d;
+                assert!(x <= bound.offset + bound.slope * b);
+            }
+        }
+    }
+    rational::reset_work();
+    let picked =
+        transform::closest_bounds(&model, &[0.5, 0.5, 0.5, 4.25], &budget, 4096, &links).unwrap();
+    assert!(picked[3].is_some_and(|link| link.from_probe));
+}
+
 pub(crate) fn run(
     model: &mut Model,
     settings: &NativeOptions,
@@ -272,6 +395,15 @@ pub(crate) fn run(
         cancel,
         pivots: 0,
     };
+    if settings.parallel_row_presolve {
+        stats.parallel_rows = parallel_rows::merge(model, &budget)?;
+    }
+    if settings.implied_integer_presolve
+        && !postsolve::requires_original_layout(settings)
+        && !root::needs_finite_bounds(model)
+    {
+        stats.implied_integers = mark_implied_integer(model, &budget)?;
+    }
     for _ in 0..settings.mip_presolve_rounds {
         if budget.stop().is_some() {
             break;
@@ -310,17 +442,21 @@ pub(crate) fn run(
                     options.tolerances.feasibility,
                     &budget,
                     &mut stats,
+                    None,
+                    false,
                 ) {
                     b = p;
                 }
             }
             if (0..model.n()).all(|j| b.lower[j] <= b.upper[j]) {
-                stats.bounds += (0..model.n())
+                let bound_changes = (0..model.n())
                     .filter(|&j| {
                         b.lower[j] != model.variables().lower[j]
                             || b.upper[j] != model.variables().upper[j]
                     })
                     .count() as u64;
+                stats.bounds += bound_changes;
+                stats.changes.record(domain::Reason::Primal, bound_changes);
                 let mut d = model.data().clone();
                 d.variables = b;
                 *model = Model::new(d)?;
@@ -412,6 +548,14 @@ pub(crate) fn run(
                 stats.coefficients += rewrites.len() as u64;
             }
         }
+        if settings.monotone_dual_fixing
+            && !postsolve::requires_original_layout(settings)
+            && !root::needs_finite_bounds(model)
+        {
+            let fixed = monotone_fix(model)?;
+            stats.monotone_fixed += fixed;
+            stats.changes.record(domain::Reason::Dual, fixed);
+        }
         if settings.dual_presolve {
             let mut count = vec![0; model.n()];
             let mut only = vec![(0, 0.); model.n()];
@@ -485,6 +629,109 @@ pub(crate) fn run(
     let _ = options;
     Ok(stats)
 }
+/// A single continuous column in an exact equality is integral when
+/// dividing by its coefficient leaves integral data on every other term.
+fn mark_implied_integer(model: &mut Model, budget: &Budget<'_>) -> Result<u64> {
+    fn integral_ratio(value: f64, pivot: &Dy) -> bool {
+        dy(value)
+            .and_then(|v| v.div_exact(pivot))
+            .is_some_and(|v| v.exponent() >= 0)
+    }
+    let matrix = model.matrix();
+    let mut kinds = model.kinds().to_vec();
+    let mut count = 0;
+    for i in 0..model.m() {
+        if budget.stop().is_some() {
+            break;
+        }
+        let rhs = model.rows().lower[i];
+        if !rhs.is_finite() || rhs != model.rows().upper[i] {
+            continue;
+        }
+        let mut range = matrix.pattern.indptr[i]..matrix.pattern.indptr[i + 1];
+        let mut continuous = range
+            .clone()
+            .filter(|&k| matrix.values[k] != 0. && !kinds[matrix.pattern.indices[k]].is_integral());
+        let Some(k) = continuous.next() else {
+            continue;
+        };
+        if continuous.next().is_some() {
+            continue;
+        }
+        let Some(pivot) = dy(matrix.values[k]) else {
+            continue;
+        };
+        if integral_ratio(rhs, &pivot)
+            && range.all(|i| i == k || integral_ratio(matrix.values[i], &pivot))
+        {
+            kinds[matrix.pattern.indices[k]] = lp_ip_craft::VariableKind::Integer;
+            count += 1;
+        }
+    }
+    if count > 0 {
+        let mut data = model.data().clone();
+        data.kinds = kinds;
+        *model = Model::new(data)?;
+    }
+    Ok(count)
+}
+
+/// A profitable direction must be allowed by every row that contains
+/// the column. Moving all such columns to their preferred bounds preserves
+/// an optimum and can reduce multirow columns.
+fn monotone_fix(model: &mut Model) -> Result<u64> {
+    let mut allowed = vec![[true; 2]; model.n()];
+    let a = model.matrix();
+    for i in 0..model.m() {
+        for k in a.pattern.indptr[i]..a.pattern.indptr[i + 1] {
+            let c = a.values[k];
+            if c == 0. {
+                continue;
+            }
+            let entry = &mut allowed[a.pattern.indices[k]];
+            let lower = model.rows().lower[i].is_finite();
+            let upper = model.rows().upper[i].is_finite();
+            entry[usize::from(c < 0.)] &= !lower;
+            entry[usize::from(c > 0.)] &= !upper;
+        }
+    }
+    let mut fixed = 0;
+    let mut bounds = model.variables().clone();
+    for (j, [down, up]) in allowed.into_iter().enumerate() {
+        let (lo, hi) = (bounds.lower[j], bounds.upper[j]);
+        if lo >= hi {
+            continue;
+        }
+        let cost = oriented(model, model.objective()[j]);
+        let target = if down && cost >= 0. {
+            if model.kinds()[j].is_integral() {
+                lo.ceil()
+            } else {
+                lo
+            }
+        } else if up && cost <= 0. {
+            if model.kinds()[j].is_integral() {
+                hi.floor()
+            } else {
+                hi
+            }
+        } else {
+            continue;
+        };
+        if lo <= target && target <= hi {
+            bounds.lower[j] = target;
+            bounds.upper[j] = target;
+            fixed += 1;
+        }
+    }
+    if fixed > 0 {
+        let mut data = model.data().clone();
+        data.variables = bounds;
+        *model = Model::new(data)?;
+    }
+    Ok(fixed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,7 +868,7 @@ mod tests {
                 pivots: 0,
             };
             let mut stats = Stats::default();
-            let b = probe(&m, 1e-7, &budget, &mut stats).unwrap();
+            let b = probe(&m, 1e-7, &budget, &mut stats, None, false).unwrap();
             assert_eq!((stats.probed, stats.probe_tightened), (2, k as u64));
             // x <= 5 + 3 b and x <= 7 - b: 5 at b = 0 and 6 at b = 1. The
             // second binary allows 6 at 0 and 5 at 1, which removes nothing.
@@ -670,7 +917,7 @@ mod tests {
                 pivots: 0,
             };
             let mut stats = Stats::default();
-            let Some(b) = probe(&m, 1e-7, &budget, &mut stats) else {
+            let Some(b) = probe(&m, 1e-7, &budget, &mut stats, None, false) else {
                 continue;
             };
             fixed += stats.probe_fixed;

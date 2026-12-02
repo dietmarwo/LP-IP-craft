@@ -427,11 +427,16 @@ fn native_settings(
             "node_reoptimization" => settings.node_reoptimization = field(&value, &key)?,
             "strong_branching" => settings.strong_branching = field(&value, &key)?,
             "reliability_branching" => settings.reliability_branching = field(&value, &key)?,
+            "adaptive_branching" => settings.adaptive_branching = field(&value, &key)?,
+            "root_solution_diving" => settings.root_solution_diving = field(&value, &key)?,
             "reliability_threshold" => settings.reliability_threshold = field(&value, &key)?,
             "reliability_max_probes" => settings.reliability_max_probes = field(&value, &key)?,
             "reduced_cost_fixing" => settings.reduced_cost_fixing = field(&value, &key)?,
             "mixed_fix_trials" => settings.mixed_fix_trials = field(&value, &key)?,
             "proof_conflict_limit" => settings.proof_conflict_limit = field(&value, &key)?,
+            "propagation_conflict_limit" => {
+                settings.propagation_conflict_limit = field(&value, &key)?
+            }
             "choice_tree_cut_interval" => settings.choice_tree_cut_interval = field(&value, &key)?,
             "choice_tree_cut_limit" => settings.choice_tree_cut_limit = field(&value, &key)?,
             "branch_probe_score" => settings.branch_probe_score = field(&value, &key)?,
@@ -450,6 +455,10 @@ fn native_settings(
             "mixed_fix_depth" => settings.mixed_fix_depth = field(&value, &key)?,
             "mixed_root_rounds" => settings.mixed_root_rounds = field(&value, &key)?,
             "root_refit_sweeps" => settings.root_refit_sweeps = field(&value, &key)?,
+            "retained_root_fixing" => settings.retained_root_fixing = field(&value, &key)?,
+            "tree_restart_fixing_rate" => settings.tree_restart_fixing_rate = field(&value, &key)?,
+            "tree_restart_min_nodes" => settings.tree_restart_min_nodes = field(&value, &key)?,
+            "tree_restart_progress" => settings.tree_restart_progress = field(&value, &key)?,
             "root_refit_fraction" => settings.root_refit_fraction = field(&value, &key)?,
             "choice_route_depth" => settings.choice_route_depth = field(&value, &key)?,
             "choice_pair_depth" => settings.choice_pair_depth = field(&value, &key)?,
@@ -461,6 +470,7 @@ fn native_settings(
             "mip_diagnostics" => settings.mip_diagnostics = field(&value, &key)?,
             "mip_trace_limit" => settings.mip_trace_limit = field(&value, &key)?,
             "adaptive_pricing" => settings.adaptive_pricing = field(&value, &key)?,
+            "seeded_ftran_limit" => settings.seeded_ftran_limit = field(&value, &key)?,
             "devex" => settings.devex = field(&value, &key)?,
             "avoid_dominant_components" => {
                 settings.avoid_dominant_components = field(&value, &key)?
@@ -473,12 +483,26 @@ fn native_settings(
             "mip_presolve" => settings.mip_presolve = field(&value, &key)?,
             "coefficient_tightening" => settings.coefficient_tightening = field(&value, &key)?,
             "dual_presolve" => settings.dual_presolve = field(&value, &key)?,
+            "dominated_column_presolve" => {
+                settings.dominated_column_presolve = field(&value, &key)?
+            }
+            "parallel_row_presolve" => settings.parallel_row_presolve = field(&value, &key)?,
+            "doubleton_presolve" => settings.doubleton_presolve = field(&value, &key)?,
+            "equality_aggregation" => settings.equality_aggregation = field(&value, &key)?,
+            "parallel_column_presolve" => settings.parallel_column_presolve = field(&value, &key)?,
+            "scaled_parallel_columns" => settings.scaled_parallel_columns = field(&value, &key)?,
+            "implied_integer_presolve" => settings.implied_integer_presolve = field(&value, &key)?,
+            "small_binary_enumeration" => settings.small_binary_enumeration = field(&value, &key)?,
+            "monotone_dual_fixing" => settings.monotone_dual_fixing = field(&value, &key)?,
             "mip_presolve_rounds" => settings.mip_presolve_rounds = field(&value, &key)?,
             "gmi_cuts" => settings.gmi_cuts = field(&value, &key)?,
+            "gmi_affine_bounds" => settings.gmi_affine_bounds = field(&value, &key)?,
+            "probing_affine_bounds" => settings.probing_affine_bounds = field(&value, &key)?,
             "adaptive_root" => settings.adaptive_root = field(&value, &key)?,
             "objective_cutoff_bounds" => settings.objective_cutoff_bounds = field(&value, &key)?,
             "one_sided_mip" => settings.one_sided_mip = field(&value, &key)?,
             "one_sided_shrink_first" => settings.one_sided_shrink_first = field(&value, &key)?,
+            "one_sided_farkas_repair" => settings.one_sided_farkas_repair = field(&value, &key)?,
             "balance_chain_heuristic" => settings.balance_chain_heuristic = field(&value, &key)?,
             "weighted_stock_search" => settings.weighted_stock_search = field(&value, &key)?,
             "balance_chain_cuts" => {
@@ -519,11 +543,23 @@ fn native_settings(
             "choice_route_passes" => settings.choice_route_passes = field(&value, &key)?,
             "choice_route_restarts" => settings.choice_route_restarts = field(&value, &key)?,
             "heuristic_lp_calls" => settings.heuristic_lp_calls = field(&value, &key)?,
+            "root_heuristic_pivot_limit" => {
+                settings.root_heuristic_pivot_limit = field(&value, &key)?
+            }
             "branching_score" => settings.branching_score = field(&value, &key)?,
             "clique_cuts" => settings.clique_cuts = field(&value, &key)?,
+            "node_separation" => settings.node_separation = field(&value, &key)?,
+            "node_cut_source" => settings.node_cut_source = field(&value, &key)?,
+            "node_cut_aging" => settings.node_cut_aging = field(&value, &key)?,
+            "node_cut_propagation" => settings.node_cut_propagation = field(&value, &key)?,
+            "mip_implications" => settings.mip_implications = field(&value, &key)?,
+            "implied_bound_cuts" => settings.implied_bound_cuts = field(&value, &key)?,
+            "node_cut_rounds" => settings.node_cut_rounds = field(&value, &key)?,
             "path_cuts" => settings.path_cuts = field(&value, &key)?,
+            "path_cut_strategy" => settings.path_cut_strategy = field(&value, &key)?,
             "restart_fixing_rate" => settings.restart_fixing_rate = field(&value, &key)?,
             "rins_interval" => settings.rins_interval = field(&value, &key)?,
+            "heuristic_effort" => settings.heuristic_effort = field(&value, &key)?,
             "node_selection" => settings.node_selection = field(&value, &key)?,
             "plunge_limit" => settings.plunge_limit = field(&value, &key)?,
             "pseudocost_min_step" => settings.pseudocost_min_step = field(&value, &key)?,

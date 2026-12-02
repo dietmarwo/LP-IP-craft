@@ -55,6 +55,7 @@ pub(crate) struct Controls {
     pub max_factor_entries: usize,
     pub factor_replay: bool,
     pub adaptive_pricing: bool,
+    pub seeded_ftran_limit: usize,
     pub devex: bool,
     pub steepest_edge: bool,
     /// Primal tolerance target in original units.
@@ -1370,8 +1371,18 @@ impl Lp {
             1.0,
             &mut self.column,
         );
+        let logical_row = q.saturating_sub(self.n);
+        let limit = self.controls.seeded_ftran_limit;
+        let seeds = (limit > 0).then(|| {
+            let indices = if q < self.n {
+                &self.col_index[self.col_start[q]..self.col_start[q + 1]]
+            } else {
+                std::slice::from_ref(&logical_row)
+            };
+            (indices, limit)
+        });
         let lu = self.lu.as_mut().expect("factorized basis");
-        lu.ftran_entering_indexed(&mut self.column, &mut self.column_index);
+        lu.ftran_entering_indexed(&mut self.column, &mut self.column_index, seeds);
     }
 
     fn pivot(&mut self, r: usize, q: usize, theta: f64, s: f64, to_upper: bool) {
@@ -1763,7 +1774,7 @@ impl Lp {
     /// values, the BTRAN row of the basis inverse in original row units.
     /// Advisory only: the exact cut derivation re-aggregates the original
     /// rows with these multipliers and keeps every residual.
-    pub fn tableau_candidates(&mut self, model: &Model, limit: usize) -> Vec<(usize, Vec<f64>)> {
+    pub fn tableau_order(&self, model: &Model, limit: usize) -> Vec<(usize, usize)> {
         let mut order: Vec<_> = self
             .basic
             .iter()
@@ -1781,24 +1792,53 @@ impl Lp {
             .collect();
         order.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.1.cmp(&b.1)));
         order.truncate(limit);
-        let mut out = Vec::new();
-        for (i, j, _) in order {
-            let mut rho = vec![0.; self.m];
-            rho[i] = 1.;
-            let mut index = Vec::new();
-            self.lu
-                .as_mut()
-                .unwrap()
-                .btran_unit_indexed(i, &mut rho, &mut index);
-            let mut weights = vec![0.; model.m()];
-            for (k, &row) in self.rows.iter().enumerate() {
-                weights[row] = rho[k] * self.row_scale[k];
+        order
+            .into_iter()
+            .map(|(row, column, _)| (row, column))
+            .collect()
+    }
+
+    /// Degenerate nonbasic structural columns and free columns per row.
+    /// Used as branch advice only and independent of certificate tolerances.
+    pub fn branching_degeneracy(&self) -> f64 {
+        let mut nonbasic = 0;
+        let mut degenerate = 0;
+        let mut free = 0;
+        for j in 0..self.n {
+            if self.upper[j] <= self.lower[j] {
+                continue;
             }
-            if weights.iter().all(|v| v.is_finite()) {
-                out.push((j, weights));
+            if self.state[j] != State::Basic {
+                nonbasic += 1;
+                degenerate += usize::from(self.d[j].abs() <= self.dtol[j]);
+            }
+            if self.x[j] > self.lower[j] + self.ptol[j] && self.x[j] < self.upper[j] - self.ptol[j]
+            {
+                free += 1;
             }
         }
-        out
+        let share = degenerate as f64 / (nonbasic as f64).max(1.);
+        let ratio = free as f64 / (self.m as f64).max(1.);
+        let dual = if share >= 0.8 {
+            10f64.powf(10. * (share - 0.7))
+        } else {
+            1.
+        };
+        dual * if ratio >= 2. { 10. * ratio } else { 1. }
+    }
+
+    pub fn tableau_weights(&mut self, model: &Model, basis_row: usize) -> Option<Vec<f64>> {
+        let mut rho = vec![0.; self.m];
+        rho[basis_row] = 1.;
+        let mut index = Vec::new();
+        self.lu
+            .as_mut()?
+            .btran_unit_indexed(basis_row, &mut rho, &mut index);
+        let mut weights = vec![0.; model.m()];
+        for (k, &row) in self.rows.iter().enumerate() {
+            weights[row] = rho[k] * self.row_scale[k];
+        }
+        weights.iter().all(|v| v.is_finite()).then_some(weights)
     }
     /// The LP of `model`, which must extend this LP's model by appended rows:
     /// the combinatorial basis and nonbasic states are kept, the new rows'
@@ -1829,6 +1869,19 @@ impl Lp {
         next.stats = self.stats;
         Ok(next)
     }
+    /// Rebuild after rows have been deleted. The old combinatorial basis
+    /// refers to row positions in the old LP, so start with its logicals.
+    pub fn rebuild_rows(&self, model: &Model, keep_rows: &[bool]) -> Result<Self> {
+        let mut keep_columns = vec![false; model.n()];
+        for &j in &self.cols {
+            keep_columns[j] = true;
+        }
+        let mut next = Self::new(model, keep_rows, &keep_columns, self.controls)?;
+        next.next_id = self.next_id;
+        next.stats = self.stats;
+        Ok(next)
+    }
+
     /// Solves the LP from the current basis. `Optimal` is declared only with
     /// primal and dual values recomputed from scratch and feasible; with
     /// `fresh_optimum` (cold solves), also on a fresh factorization.
@@ -2159,6 +2212,7 @@ mod tests {
             max_factor_entries: usize::MAX,
             factor_replay: false,
             adaptive_pricing: true,
+            seeded_ftran_limit: 0,
             devex: false,
             steepest_edge: true,
             feasibility: 1e-7,

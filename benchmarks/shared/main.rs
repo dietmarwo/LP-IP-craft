@@ -196,6 +196,7 @@ fn main() {
             },
             refactor_interval: args.get(7).map_or(256, |s| s.parse().unwrap()),
             adaptive_refactor: args.get(10).is_none_or(|s| s != "fixed"),
+            seeded_ftran_limit: std::env::var("LPIP_SEEDED_FTRAN").map_or(0, |v| v.parse().unwrap()),
             factor_pivot_search: args.get(8).map_or(4, |s| s.parse().unwrap()),
             factor_ordering: match args.get(9).map(String::as_str).unwrap_or("auto") {
                 "auto" => lp_ip_craft_native::FactorOrdering::Auto,

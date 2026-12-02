@@ -9,6 +9,98 @@ pub(crate) struct Stats {
     pub applied: u64,
 }
 
+/// Cached opposite-face certificates from the first checked root LP.
+/// Their boxes cover the global tree domain at construction time.
+pub(crate) struct RetainedBounds {
+    exclusions: Vec<(usize, f64, f64)>,
+    last_cutoff: f64,
+    pub tests: u64,
+    pub sweeps: u64,
+    pub applied: u64,
+}
+
+impl RetainedBounds {
+    pub fn prepare(
+        model: &Model,
+        domain: &Bounds,
+        x: &[f64],
+        duals: &Duals,
+        budget: &Budget<'_>,
+    ) -> Result<Self> {
+        let mut candidates: Vec<_> = x
+            .iter()
+            .enumerate()
+            .filter_map(|(j, &value)| {
+                let gain = oriented(model, duals.reduced_costs[j]) * (1. - 2. * value);
+                (model.kinds()[j].is_integral()
+                    && domain.lower[j] == 0.
+                    && domain.upper[j] == 1.
+                    && matches!(value, 0. | 1.)
+                    && gain.is_finite()
+                    && gain > 0.)
+                    .then_some((j, value, gain))
+            })
+            .collect();
+        candidates.sort_unstable_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+        let mut retained = Self {
+            exclusions: Vec::new(),
+            last_cutoff: f64::INFINITY,
+            tests: 0,
+            sweeps: 0,
+            applied: 0,
+        };
+        if candidates.is_empty() || budget.stop().is_some() {
+            return Ok(retained);
+        }
+        let mut prepared = lp_ip_craft::PreparedDualBound::new(model, domain, &duals.row_duals)?;
+        for (j, kept, _) in candidates.into_iter().take(2048) {
+            if budget.stop().is_some() {
+                break;
+            }
+            let opposite = 1. - kept;
+            prepared.set_bound(j, opposite, opposite)?;
+            retained.tests += 1;
+            if let Some(bound) = prepared.bound().bound {
+                retained.exclusions.push((j, kept, oriented(model, bound)));
+            }
+            prepared.set_bound(j, domain.lower[j], domain.upper[j])?;
+        }
+        retained
+            .exclusions
+            .sort_unstable_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+        Ok(retained)
+    }
+
+    pub fn tighten(&mut self, domain: &Bounds, incumbent: &[f64], cutoff: f64) -> Option<Bounds> {
+        if !cutoff.is_finite() || cutoff >= self.last_cutoff || self.exclusions.is_empty() {
+            return None;
+        }
+        self.last_cutoff = cutoff;
+        self.sweeps += 1;
+        let mut tightened = None;
+        for &(j, kept, bound) in &self.exclusions {
+            if bound < cutoff {
+                break;
+            }
+            if domain.lower[j] < domain.upper[j]
+                && domain.lower[j] <= kept
+                && kept <= domain.upper[j]
+                && incumbent[j] == kept
+            {
+                let next = tightened.get_or_insert_with(|| domain.clone());
+                next.lower[j] = kept;
+                next.upper[j] = kept;
+                self.applied += 1;
+            }
+        }
+        tightened
+    }
+
+    pub fn certificates(&self) -> usize {
+        self.exclusions.len()
+    }
+}
+
 pub(crate) fn narrow(
     model: &Model,
     x: &[f64],
@@ -268,5 +360,44 @@ mod tests {
             .unwrap()
             .is_none()
         );
+    }
+}
+#[test]
+fn retained_root_bounds_follow_the_certified_cutoff_in_both_senses() {
+    let settings = NativeOptions {
+        retained_root_fixing: true,
+        ..Default::default()
+    };
+    let cancel = CancellationToken::default();
+    let budget = Budget {
+        start: Instant::now(),
+        settings: &settings,
+        cancel: &cancel,
+        pivots: 0,
+    };
+    for (sense, sign) in [(Sense::Minimize, 1.), (Sense::Maximize, -1.)] {
+        let model = Model::new(lp_ip_craft::ModelData {
+            sense,
+            objective: vec![10. * sign, sign],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; 2], vec![1.; 2]),
+            kinds: vec![lp_ip_craft::VariableKind::Binary; 2],
+            matrix: lp_ip_craft::CsrMatrix::new(0, 2, vec![0], vec![], vec![]),
+            rows: Bounds::new(Vec::new(), Vec::new()),
+        })
+        .unwrap();
+        let duals = Duals {
+            row_duals: Vec::new(),
+            reduced_costs: model.objective().to_vec(),
+        };
+        let mut bounds =
+            RetainedBounds::prepare(&model, model.variables(), &[0., 0.], &duals, &budget).unwrap();
+        assert_eq!(bounds.certificates(), 2);
+        assert!(bounds.tighten(model.variables(), &[0., 1.], 11.).is_none());
+        let tightened = bounds.tighten(model.variables(), &[0., 1.], 1.).unwrap();
+        assert_eq!(tightened.lower, [0., 0.]);
+        assert_eq!(tightened.upper, [0., 1.]);
+        assert_eq!(bounds.applied, 1);
+        assert!(bounds.tighten(&tightened, &[0., 1.], 1.).is_none());
     }
 }

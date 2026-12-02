@@ -97,6 +97,10 @@ impl<T> Frontier<T> {
         self.bound.peek().map(|e| &self.nodes[&e.serial])
     }
 
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.nodes.values_mut()
+    }
+
     pub fn values(&self) -> impl Iterator<Item = &T> {
         self.nodes.values()
     }

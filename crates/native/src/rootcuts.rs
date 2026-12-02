@@ -22,13 +22,23 @@ pub(crate) struct Stats {
     pub lifted: u64,
     pub exact_work: u64,
     pub gmi_work: u64,
+    pub affine_gmi_rows: u64,
+    pub affine_gmi_slacks: u64,
+    pub probe_affine_links: u64,
+    pub probe_affine_selected: u64,
     pub flow_work: u64,
+    pub path_work: certified_cuts::PathStats,
     pub candidates: u64,
     pub rejected: u64,
     pub vubs: u64,
     pub basis_reuses: u64,
     /// Cut rows slack at the final root LP optimum, removed before search.
     pub pruned: u64,
+    pub cut_pool: cutpool::Pool,
+    pub cut_seconds: f64,
+    pub selection_seconds: f64,
+    pub tableau_solves: u64,
+    pub heuristic_pivots: u64,
     /// RENS sub-MIP nodes, and whether it improved the root seed.
     pub rens_nodes: u64,
     pub rens_found: u64,
@@ -191,6 +201,10 @@ pub(crate) fn run(
     let mut stagnant = 0;
     let mut previous: Option<f64> = None;
     let mut families = policy.map_or([settings.gmi_cuts, settings.mir_cuts], |p| p.families);
+    let probe_affine = settings.probing_affine_bounds
+        && !root::needs_finite_bounds(model)
+        && presolve::supported_arithmetic();
+    let mut probe_bounds = None;
     let initial_nnz = model.nnz();
     const POLICY_EXACT_WORK: u64 = 4_000_000;
     stats.stop = "round_limit";
@@ -269,15 +283,28 @@ pub(crate) fn run(
         }
         previous = Some(objective);
         if round == 0 && settings.root_heuristics && budget.stop().is_none() {
+            let settings_limit = budget.settings.root_heuristic_pivot_limit.map(|cap| {
+                let mut controls = budget.settings.clone();
+                let end = budget.pivots.saturating_add(cap);
+                controls.iteration_limit =
+                    Some(controls.iteration_limit.map_or(end, |limit| limit.min(end)));
+                controls
+            });
+            let mut search = Budget {
+                settings: settings_limit.as_ref().unwrap_or(budget.settings),
+                ..budget
+            };
             stats.primal = primal::run(
                 model,
                 &mut lp,
                 options,
-                &mut budget,
+                &mut search,
                 &mut stats.nodes,
                 &mut stats.seed,
                 pilot.as_deref_mut(),
             )?;
+            stats.heuristic_pivots += search.pivots - budget.pivots;
+            budget.pivots = search.pivots;
             if budget.stop().is_some() || settings.node_limit.is_some_and(|n| stats.nodes >= n) {
                 break;
             }
@@ -355,8 +382,37 @@ pub(crate) fn run(
             families.fill(false);
             stats.small_gap_skips += 1;
         }
+        let separation = (generic && settings.mip_diagnostics).then(Instant::now);
         let (mut selected, cuts) = if generic {
-            certified_cuts::separate(model, &mut lp, &x, &budget, families, max_terms, work)
+            let probe_bounds: &[(usize, transform::VariableBound)] = if probe_affine
+                && ((settings.gmi_affine_bounds && families[0])
+                    || (settings.path_cuts && settings.path_cut_strategy == "transformed"))
+                && path_cmir::eligible(model, &x)
+            {
+                probe_bounds.get_or_insert_with(|| {
+                    let links = mip_presolve::probing_affine_bounds(
+                        model,
+                        options.tolerances.feasibility,
+                        &budget,
+                    );
+                    stats.probe_affine_links = links.len() as u64;
+                    links
+                })
+            } else {
+                &[]
+            };
+            certified_cuts::separate(
+                model,
+                &mut lp,
+                &x,
+                &budget,
+                certified_cuts::Separation {
+                    families,
+                    max_terms,
+                    cap: work,
+                    probe_bounds,
+                },
+            )
         } else {
             (Vec::new(), certified_cuts::Stats::default())
         };
@@ -375,9 +431,16 @@ pub(crate) fn run(
                 *active &= selected.iter().any(|c| c.family == family);
             }
         }
+        stats.cut_seconds += separation.map_or(0., |t| t.elapsed().as_secs_f64());
+        stats.selection_seconds += cuts.selection_seconds;
+        stats.tableau_solves += cuts.tableau_solves;
         stats.exact_work += cuts.work;
         stats.gmi_work += cuts.gmi_work;
+        stats.probe_affine_selected += cuts.probe_affine_selected;
+        stats.affine_gmi_rows += cuts.affine_gmi_rows;
+        stats.affine_gmi_slacks += cuts.affine_gmi_slacks;
         stats.flow_work += cuts.flow_work;
+        stats.path_work.add(&cuts.path);
         stats.candidates += cuts.candidates;
         stats.rejected += cuts.rejected;
         stats.vubs = stats.vubs.max(cuts.vubs);
@@ -410,6 +473,9 @@ pub(crate) fn run(
             Err(e) => return Err(e),
         }
         stats.basis_reuses += 1;
+    }
+    if let Some((first, final_value)) = stats.initial_objective.zip(previous) {
+        stats.cut_pool.root_progress = oriented(model, final_value - first).max(0.);
     }
     if let Some((rows, x)) = last {
         if rows == model.m() && settings.mixed_root_rounds > 0 && budget.stop().is_none() {
@@ -504,10 +570,12 @@ pub(crate) fn run(
             let retain = selection
                 .as_ref()
                 .map(|(prices, limit)| (prices.as_slice(), *limit));
-            stats.pruned = prune_slack(model, cuts_from, &x, retain)?;
+            let pool = (settings.node_separation && settings.node_cut_source != "mir")
+                .then_some(&mut stats.cut_pool);
+            stats.pruned = prune_slack(model, cuts_from, &x, retain, pool)?;
         }
         if settings.root_heuristics && budget.stop().is_none() {
-            rens(model, &x, options, &mut budget, began, &mut stats, pilot)?;
+            rens(model, &x, options, &mut budget, &mut stats, pilot)?;
         }
         if settings.grouped_heuristics {
             stats.grouped = grouped::improve(
@@ -549,7 +617,6 @@ fn rens(
     x: &[f64],
     options: &Options,
     budget: &mut Budget<'_>,
-    began: Instant,
     stats: &mut Stats,
     mut pilot: Option<&mut local_mip_bench::Trace<'_>>,
 ) -> Result<()> {
@@ -586,23 +653,15 @@ fn rens(
     if open == 0 || nodes == 0 || fixed < open {
         return Ok(());
     }
-    let mut s = packing::child_settings(settings, began);
-    s.node_limit = Some(nodes);
-    s.iteration_limit = settings
-        .iteration_limit
-        .map(|p| p.saturating_sub(budget.pivots));
-    s.mip_trace_limit = 0;
-    s.branch_trace_limit = 0;
-    let Ok(sub) = Model::new(data) else {
-        return Ok(());
-    };
-    // A failed heuristic solve is not an error of the main search.
-    let Ok(r) = NativeSolver::new(s).solve(&sub, options, None, budget.cancel) else {
+    let allowed = settings
+        .root_heuristic_pivot_limit
+        .map(|cap| cap.saturating_sub(stats.heuristic_pivots));
+    let Some(r) = submip::solve(data, options, budget, nodes, allowed) else {
         return Ok(());
     };
     stats.nodes += r.nodes;
     stats.rens_nodes += r.nodes;
-    budget.pivots += r.iterations;
+    stats.heuristic_pivots += r.iterations;
     if let Some(c) = r.candidate {
         if primal::candidate(
             model,
@@ -630,6 +689,7 @@ fn prune_slack(
     from: usize,
     x: &[f64],
     retain: Option<(&[f64], usize)>,
+    pool: Option<&mut cutpool::Pool>,
 ) -> Result<u64> {
     let a = model.matrix();
     let rows = model.rows();
@@ -657,6 +717,31 @@ fn prune_slack(
     if removed == 0 {
         return Ok(0);
     }
+    if let Some(pool) = pool {
+        let cuts = (from..model.m())
+            .filter(|&i| {
+                !keep[i] && rows.lower[i] == f64::NEG_INFINITY && rows.upper[i].is_finite()
+            })
+            .take(cutpool::MAX_PENDING)
+            .map(|i| certified_cuts::Cut {
+                terms: (a.pattern.indptr[i]..a.pattern.indptr[i + 1])
+                    .filter(|&k| a.values[k] != 0.)
+                    .map(|k| (a.pattern.indices[k], a.values[k]))
+                    .collect(),
+                rhs: rows.upper[i],
+                family: "root_pool",
+            })
+            .collect();
+        pool.seed(cuts);
+    }
+    *model = retain_rows(model, &keep)?;
+    Ok(removed)
+}
+
+/// Build a compact model, preserving the order of the retained rows.
+pub(crate) fn retain_rows(model: &Model, keep: &[bool]) -> Result<Model> {
+    let a = model.matrix();
+    let rows = model.rows();
     let mut data = model.data().clone();
     let (mut indptr, mut indices, mut values) = (vec![0], Vec::new(), Vec::new());
     let (mut lower, mut upper) = (Vec::new(), Vec::new());
@@ -674,6 +759,5 @@ fn prune_slack(
     data.matrix.values = values;
     data.rows.lower = lower;
     data.rows.upper = upper;
-    *model = Model::new(data)?;
-    Ok(removed)
+    Model::new(data)
 }

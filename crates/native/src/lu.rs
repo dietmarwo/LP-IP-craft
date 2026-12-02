@@ -157,16 +157,6 @@ struct Reach {
     cooldown: [usize; 4],
 }
 impl Reach {
-    fn find(
-        &mut self,
-        v: &[f64],
-        graph: &Lists,
-        keys: Option<&[usize]>,
-        rank: &[usize],
-        channel: usize,
-    ) -> bool {
-        self.find_seeded(v, graph, keys, rank, channel, None)
-    }
     #[allow(clippy::too_many_arguments)]
     fn find_seeded(
         &mut self,
@@ -176,6 +166,7 @@ impl Reach {
         rank: &[usize],
         channel: usize,
         seeds: Option<&[usize]>,
+        limit: Option<usize>,
     ) -> bool {
         let _timer = crate::profile::enter(if channel < 2 {
             "reach_ftran"
@@ -193,10 +184,10 @@ impl Reach {
             self.seen[i] = false;
         }
         self.nodes.clear();
-        let limit = v.len() / if channel < 2 { 32 } else { 8 };
+        let limit = limit.unwrap_or_else(|| v.len() / if channel < 2 { 32 } else { 8 });
         for at in 0..seeds.map_or(v.len(), |s| s.len()) {
             let i = seeds.map_or(at, |s| s[at]);
-            if v[i] != 0. {
+            if v[i] != 0. && !self.seen[i] {
                 self.seen[i] = true;
                 self.nodes.push(i);
                 if self.nodes.len() > limit {
@@ -254,6 +245,7 @@ pub(crate) struct Lu {
     col_step: Vec<usize>,
     row_position: Vec<usize>,
     reach: Reach,
+    forward_seeds: Vec<usize>,
     eta_support: Vec<usize>,
     eta_marked: Vec<bool>,
     ft: Option<super::ft::Ft>,
@@ -405,6 +397,7 @@ impl Lu {
             row_step: vec![0; m],
             col_step: vec![0; m],
             row_position: vec![0; m],
+            forward_seeds: Vec::new(),
             eta_support: Vec::new(),
             eta_marked: vec![false; m],
             ft: None,
@@ -919,13 +912,22 @@ impl Lu {
     /// Solves `B x = v` in place: `v` is indexed by row on entry and by
     /// basis position on return.
     pub fn ftran(&mut self, v: &mut [f64]) {
-        self.ftran_impl(v, false);
+        self.ftran_impl(v, false, None);
     }
     pub fn ftran_entering(&mut self, v: &mut [f64]) {
-        self.ftran_impl(v, true);
+        self.ftran_impl(v, true, None);
     }
-    pub fn ftran_entering_indexed(&mut self, v: &mut [f64], indices: &mut Vec<usize>) {
-        self.ftran_entering(v);
+    pub fn ftran_entering_indexed(
+        &mut self,
+        v: &mut [f64],
+        indices: &mut Vec<usize>,
+        seeds: Option<(&[usize], usize)>,
+    ) {
+        if seeds.is_some() {
+            self.ftran_impl(v, true, seeds);
+        } else {
+            self.ftran_entering(v);
+        }
         let _timer = crate::profile::enter("ftran_support_export");
         indices.clear();
         // FT already records exactly the nonzero final positions. Without
@@ -946,7 +948,7 @@ impl Lu {
             );
         }
     }
-    fn ftran_impl(&mut self, v: &mut [f64], capture: bool) {
+    fn ftran_impl(&mut self, v: &mut [f64], capture: bool, seeds: Option<(&[usize], usize)>) {
         let _triangular = crate::profile::enter("ftran_triangular");
         let _support = crate::profile::enter("ftran_support");
         for &i in &self.result_index {
@@ -960,11 +962,19 @@ impl Lu {
             self.ftran_dense(v);
         } else {
             let _lower = crate::profile::enter("ftran_lower");
+            let (mut support, limit) = seeds.map_or((None, None), |(indices, percent)| {
+                (Some(indices), Some(self.m.saturating_mul(percent) / 100))
+            });
             if !self.l.value.is_empty() {
-                if self
-                    .reach
-                    .find(v, &self.l, Some(&self.row_step), &self.row_step, 0)
-                {
+                if self.reach.find_seeded(
+                    v,
+                    &self.l,
+                    Some(&self.row_step),
+                    &self.row_step,
+                    0,
+                    support,
+                    limit,
+                ) {
                     for &i in &self.reach.nodes {
                         let t = v[i];
                         if t != 0. {
@@ -974,7 +984,14 @@ impl Lu {
                             }
                         }
                     }
+                    if support.is_some() {
+                        self.forward_seeds.clear();
+                        self.forward_seeds
+                            .extend(self.reach.nodes.iter().copied().filter(|&i| v[i] != 0.));
+                        support = Some(&self.forward_seeds);
+                    }
                 } else {
+                    support = None;
                     for k in 0..self.m {
                         let t = v[self.prow[k]];
                         if t != 0.0 {
@@ -1000,10 +1017,16 @@ impl Lu {
                     }
                 }
             } else {
-                if self
-                    .reach
-                    .find(v, &self.u_cols, Some(&self.row_position), &self.row_step, 1)
-                {
+                if self.reach.find_seeded(
+                    v,
+                    &self.u_cols,
+                    Some(&self.row_position),
+                    &self.row_step,
+                    1,
+                    support,
+                    support.and(limit),
+                ) {
+                    crate::profile::count("calls.ftran_u_sparse", 1);
                     let _clear = crate::profile::enter("ftran_workspace_clear");
                     if self.work_sparse {
                         for &p in &self.work_index {
@@ -1053,6 +1076,7 @@ impl Lu {
                         }
                     }
                 } else {
+                    crate::profile::count("calls.ftran_u_dense", 1);
                     self.work_sparse = false;
                     let _upper = crate::profile::enter("ftran_upper");
                     for k in (0..self.m).rev() {
@@ -1186,6 +1210,7 @@ impl Lu {
             &self.col_step,
             2,
             unit.then_some(&self.eta_support),
+            None,
         ) {
             w.fill(0.);
             for &p in &self.reach.nodes {
@@ -1218,6 +1243,7 @@ impl Lu {
             &self.row_step,
             3,
             self.ft.as_ref().and_then(|f| f.row_support()),
+            None,
         );
         if self.sparse_btran {
             for &i in self.reach.nodes.iter().rev() {
@@ -1461,7 +1487,7 @@ mod tests {
             }
             let original = rhs.clone();
             let mut indices = Vec::new();
-            lu.ftran_entering_indexed(&mut rhs, &mut indices);
+            lu.ftran_entering_indexed(&mut rhs, &mut indices, None);
             sparse_calls += usize::from(lu.result_sparse);
             let mut seen = vec![false; m];
             for &i in &indices {
@@ -1491,7 +1517,7 @@ mod tests {
                 for &(i, a) in &new {
                     alpha[i] = a;
                 }
-                lu.ftran_entering_indexed(&mut alpha, &mut indices);
+                lu.ftran_entering_indexed(&mut alpha, &mut indices, None);
                 lu.update_sparse(p, &alpha, indices.into_iter());
                 cols[p] = new;
             }
@@ -1529,7 +1555,7 @@ mod tests {
                     rhs[i] += a * expected[p];
                 }
             }
-            lu.ftran_entering_indexed(&mut rhs, &mut indices);
+            lu.ftran_entering_indexed(&mut rhs, &mut indices, None);
             assert_eq!(indices.len(), rhs.iter().filter(|&&v| v != 0.).count());
             assert!(indices.iter().all(|&i| rhs[i] != 0.));
             assert!(
@@ -1544,7 +1570,7 @@ mod tests {
                 for &(i, a) in &new {
                     alpha[i] = a;
                 }
-                lu.ftran_entering_indexed(&mut alpha, &mut indices);
+                lu.ftran_entering_indexed(&mut alpha, &mut indices, None);
                 if step == 8 {
                     lu.force_refactor = true;
                 }
@@ -1554,6 +1580,35 @@ mod tests {
             }
         }
         assert!(!lu.etas.is_empty());
+    }
+
+    #[test]
+    fn seeded_forward_reach_keeps_the_exact_numeric_support_after_lower_solve() {
+        let m = 256;
+        let columns: Vec<Vec<(usize, f64)>> = (0..m)
+            .map(|p| {
+                let first = p / 8 * 8;
+                let next = |d| first + (p % 8 + d) % 8;
+                vec![(p, 4.), (next(1), 0.125), (next(2), -0.25)]
+            })
+            .collect();
+        let mut stock = factor(&columns, 100000).unwrap();
+        let mut seeded = factor(&columns, 100000).unwrap();
+        assert!(seeded.dense.is_none() && !seeded.l.value.is_empty());
+        let mut before = vec![0.; m];
+        let seeds = [42, 10, 42];
+        before[10] = 4.;
+        before[42] = -0.5;
+        let mut after = before.clone();
+        let mut before_index = Vec::new();
+        let mut after_index = Vec::new();
+        stock.ftran_entering_indexed(&mut before, &mut before_index, None);
+        seeded.ftran_entering_indexed(&mut after, &mut after_index, Some((&seeds, 12)));
+        assert!(seeded.work_sparse);
+        assert_eq!(after, before);
+        after_index.sort_unstable();
+        before_index.sort_unstable();
+        assert_eq!(after_index, before_index);
     }
 
     #[test]
@@ -1943,7 +1998,7 @@ mod tests {
                     for &(i, v) in &new {
                         rhs[i] = v;
                     }
-                    lu.ftran_entering_indexed(&mut rhs, &mut indices);
+                    lu.ftran_entering_indexed(&mut rhs, &mut indices, None);
                     assert_eq!(indices.len(), rhs.iter().filter(|&&v| v != 0.).count());
                     assert!(lu.update_sparse(p, &rhs, indices.iter().copied()));
                     columns[p] = new;

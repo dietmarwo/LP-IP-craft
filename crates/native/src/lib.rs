@@ -6,6 +6,7 @@
 mod active;
 mod balance_chain;
 mod batch;
+mod binary_enumeration;
 mod block_symmetry;
 mod boxed;
 mod certified_cuts;
@@ -13,17 +14,21 @@ mod choice_mass;
 mod choice_route;
 mod cliques;
 mod components;
+mod cutpool;
 mod cuts;
 #[cfg(feature = "decision-capture")]
 mod decision_capture;
 mod dense;
 mod diagnostics;
+mod domain;
+mod dominated;
 mod dyadic;
 mod frontier;
 mod ft;
 mod group_conflicts;
 mod grouped;
 mod heuristic_budget;
+mod implications;
 mod incumbent;
 mod integer_equality;
 mod integral_slack;
@@ -48,19 +53,27 @@ pub mod parallel;
 #[cfg(feature = "parallel-bench")]
 #[doc(hidden)]
 pub mod parallel_bench;
+mod parallel_columns;
+mod parallel_rows;
+mod path_cmir;
+mod postsolve;
 mod presolve;
 mod primal;
 pub mod profile;
 mod proof_conflicts;
 mod propagate;
+mod propagation_conflicts;
 mod rational;
 pub mod rcpsp;
 #[cfg(feature = "basis-replay")]
 pub mod replay;
+mod restart_progress;
 mod root;
 mod root_fix;
 mod root_policy;
 mod rootcuts;
+mod submip;
+mod transform;
 mod tree;
 mod weighted_stock;
 mod witness;
@@ -157,6 +170,10 @@ pub struct NativeOptions {
     pub strong_branching: bool,
     /// Bounded early-node probes until directional pseudocosts are reliable.
     pub reliability_branching: bool,
+    /// Budget strong branching by tree LP work and suppress degenerate probes.
+    pub adaptive_branching: bool,
+    /// Prefer the child whose bounds are nearer to the original root LP point.
+    pub root_solution_diving: bool,
     pub reliability_threshold: u32,
     pub reliability_max_probes: u64,
     /// Fix integer bound values using conservative opposite-domain dual bounds.
@@ -166,6 +183,8 @@ pub struct NativeOptions {
     pub mixed_fix_trials: usize,
     /// Maximum stored binary clauses proved from dual cutoffs.
     pub proof_conflict_limit: usize,
+    /// Maximum primal conflict clauses learned by exact propagation replay.
+    pub propagation_conflict_limit: u64,
     /// Search-node interval between global mining separation attempts.
     pub choice_tree_cut_interval: u64,
     /// Total global mining cuts separated below the shallow tree.
@@ -202,6 +221,15 @@ pub struct NativeOptions {
     pub mixed_root_rounds: usize,
     /// Revisit the root dual when the content of the certified incumbent improves.
     pub root_refit_sweeps: usize,
+    /// Reuse certified opposite-face bounds from the first checked root LP.
+    pub retained_root_fixing: bool,
+    /// Restart the general tree once when a certified root refit fixes this
+    /// fraction of its previously free integers. Zero disables restarts.
+    pub tree_restart_fixing_rate: f64,
+    /// Minimum processed nodes before a root-refit restart can fire.
+    pub tree_restart_min_nodes: u64,
+    /// Vote for one tree restart when estimated work is large and the gap stalls.
+    pub tree_restart_progress: bool,
     /// Minimum improvement as a fraction of the initial root gap.
     pub root_refit_fraction: f64,
     /// Propagate chronological and fuel support below this depth, 0 disables it.
@@ -273,6 +301,8 @@ pub struct NativeOptions {
     pub one_sided_mip: bool,
     /// Try shrinking dual prices before checking them on open domains.
     pub one_sided_shrink_first: bool,
+    /// Retry an unverifiable one-sided Farkas ray with rounded row prices.
+    pub one_sided_farkas_repair: bool,
     /// Choose bounded root separation for general MIPs.
     pub adaptive_root: bool,
     /// Exact big-M coefficient tightening on unfixed binary columns of
@@ -281,11 +311,33 @@ pub struct NativeOptions {
     /// Objective-directed fixing of empty and singleton columns. Preserves an
     /// optimum, not the feasible set.
     pub dual_presolve: bool,
+    /// Eliminate certified dominated binary literals in dual presolve.
+    pub dominated_column_presolve: bool,
+    /// Merge exactly proportional rows whose translated sides are representable.
+    pub parallel_row_presolve: bool,
+    /// Exact doubleton equality substitution, with original point reconstruction.
+    pub doubleton_presolve: bool,
+    /// Aggregate short equality rows on a provably implied-free pivot.
+    pub equality_aggregation: bool,
+    /// Merge exact equal or opposite columns with compatible integrality.
+    pub parallel_column_presolve: bool,
+    /// Extend parallel-column presolve to exactly representable nonunit scales.
+    pub scaled_parallel_columns: bool,
+    /// Mark continuous columns implied integer by exact equalities.
+    pub implied_integer_presolve: bool,
+    /// Enumerate short integral binary rows for additional fixings and cliques.
+    pub small_binary_enumeration: bool,
+    /// Fix columns when the objective and every row allow the same movement.
+    pub monotone_dual_fixing: bool,
     /// Presolve passes, 0 through 32.
     pub mip_presolve_rounds: usize,
     /// Gomory mixed-integer root cuts, derived exactly from advisory
     /// optimal-tableau rows.
     pub gmi_cuts: bool,
+    /// Try exact affine bound substitution in root GMI derivations.
+    pub gmi_affine_bounds: bool,
+    /// Include binary-probe affine bounds in exact affine GMI and path c-MIR.
+    pub probing_affine_bounds: bool,
     /// Mixed-integer rounding root cuts on model rows, with exact
     /// variable-upper-bound substitution.
     pub mir_cuts: bool,
@@ -334,6 +386,8 @@ pub struct NativeOptions {
     pub choice_route_restarts: usize,
     /// LP solves the root heuristics may use, 0 through 128.
     pub heuristic_lp_calls: usize,
+    /// Optional total pivot cap for root diving, pump and RENS.
+    pub root_heuristic_pivot_limit: Option<u64>,
     /// Pseudocost score: `weighted_sum` (0.8 min + 0.2 max, the default),
     /// `product`, or `highs`: the normalized product of the down and up
     /// pseudocost gains plus small inference and cutoff terms, as in HiGHS.
@@ -344,6 +398,9 @@ pub struct NativeOptions {
     /// default) disables it. Its pivots stay within 5% of the search's
     /// pivots plus 10000, as HiGHS's `mip_heuristic_effort` default.
     pub rins_interval: u64,
+    /// Fraction of accumulated tree LP pivots available to adaptive RINS/RENS.
+    /// Zero uses the original fixed-interval RINS policy, if enabled.
+    pub heuristic_effort: f64,
     /// Root restart: when the root stage (root heuristics with
     /// `mixed_root_rounds` or `root_probe_limit`) has fixed at least this
     /// fraction of the free integer columns, MIP presolve and the root stage
@@ -354,9 +411,26 @@ pub struct NativeOptions {
     /// continuous columns strictly inside their bounds (HiGHS's path
     /// separator), derived exactly like `mir_cuts`.
     pub path_cuts: bool,
+    /// Root path cut implementation: `classic` or `transformed`.
+    pub path_cut_strategy: String,
     /// Root clique cuts from a conflict graph of binary literals extracted
     /// from the rows, for at most `mip_cut_rounds` rounds.
     pub clique_cuts: bool,
+    /// Price globally valid cuts and generate exact MIR at nodes taken
+    /// from the general search queue. Off by default.
+    pub node_separation: bool,
+    /// Node separator sources: `both`, `root_pool`, or `mir`.
+    pub node_cut_source: String,
+    /// Retire inactive, zero-priced pool rows from the node LP.
+    pub node_cut_aging: bool,
+    /// Allow active pool rows to propagate bounds in the node box.
+    pub node_cut_propagation: bool,
+    /// Retain root probing implications and propagate them in the general tree.
+    pub mip_implications: bool,
+    /// Price exact two-column implied-bound cuts from root probing.
+    pub implied_bound_cuts: bool,
+    /// Maximum separation rounds per queued node, in 1..=4.
+    pub node_cut_rounds: usize,
     /// Open-node selection: `best_bound` (the default) or `hybrid`, which
     /// takes the node with the smallest `0.5 · bound + 0.5 · estimate` and
     /// every tenth time the best-bound node.
@@ -388,6 +462,9 @@ pub struct NativeOptions {
     pub devex: bool,
     /// Choose column pricing for dense BTRAN support when estimated work is lower.
     pub adaptive_pricing: bool,
+    /// Seed entering-column FTRAN from the matrix support, with this reach
+    /// cap as a percentage of basis rows. Zero uses the original path.
+    pub seeded_ftran_limit: usize,
     /// Replay validated numerical pivots for identical basis signatures.
     pub factor_replay: bool,
     /// Collect bounded observational MIP search diagnostics in backend metadata.
@@ -474,11 +551,14 @@ impl Default for NativeOptions {
             node_reoptimization: true,
             strong_branching: false,
             reliability_branching: false,
+            adaptive_branching: false,
+            root_solution_diving: false,
             reliability_threshold: 2,
             reliability_max_probes: 64,
             reduced_cost_fixing: true,
             mixed_fix_trials: 0,
             proof_conflict_limit: 0,
+            propagation_conflict_limit: 0,
             choice_tree_cut_interval: 64,
             choice_tree_cut_limit: 0,
             branch_probe_score: false,
@@ -497,6 +577,10 @@ impl Default for NativeOptions {
             mixed_fix_depth: 8,
             mixed_root_rounds: 0,
             root_refit_sweeps: 0,
+            retained_root_fixing: false,
+            tree_restart_fixing_rate: 0.,
+            tree_restart_min_nodes: 32,
+            tree_restart_progress: false,
             root_refit_fraction: 0.05,
             choice_route_depth: 0,
             choice_pair_depth: 0,
@@ -529,11 +613,23 @@ impl Default for NativeOptions {
             objective_cutoff_bounds: false,
             one_sided_mip: false,
             one_sided_shrink_first: false,
+            one_sided_farkas_repair: false,
             adaptive_root: false,
             coefficient_tightening: true,
             dual_presolve: false,
+            dominated_column_presolve: false,
+            parallel_row_presolve: false,
+            doubleton_presolve: false,
+            equality_aggregation: false,
+            parallel_column_presolve: false,
+            scaled_parallel_columns: false,
+            implied_integer_presolve: false,
+            small_binary_enumeration: false,
+            monotone_dual_fixing: false,
             mip_presolve_rounds: 8,
             gmi_cuts: false,
+            gmi_affine_bounds: false,
+            probing_affine_bounds: false,
             mir_cuts: false,
             flow_cover_cuts: false,
             root_cut_family_quota: false,
@@ -554,11 +650,21 @@ impl Default for NativeOptions {
             choice_route_passes: 0,
             choice_route_restarts: 1,
             heuristic_lp_calls: 16,
+            root_heuristic_pivot_limit: None,
             branching_score: "weighted_sum".into(),
             clique_cuts: false,
+            node_separation: false,
+            node_cut_source: "both".into(),
+            node_cut_aging: false,
+            node_cut_propagation: false,
+            mip_implications: false,
+            implied_bound_cuts: false,
+            node_cut_rounds: 1,
             path_cuts: false,
+            path_cut_strategy: "classic".into(),
             restart_fixing_rate: 0.,
             rins_interval: 0,
+            heuristic_effort: 0.,
             node_selection: "best_bound".into(),
             plunge_limit: 0,
             pseudocost_min_step: 0.,
@@ -571,6 +677,7 @@ impl Default for NativeOptions {
             avoid_dominant_components: true,
             devex: false,
             adaptive_pricing: true,
+            seeded_ftran_limit: 0,
             factor_replay: false,
             mip_diagnostics: false,
             mip_trace_limit: 256,
@@ -622,6 +729,10 @@ impl NativeOptions {
             }
         }
         for (valid, message) in [
+            (
+                self.seeded_ftran_limit <= 25,
+                "seeded_ftran_limit must be at most 25 percent",
+            ),
             (
                 self.mip_presolve_rounds <= 32,
                 "mip_presolve_rounds must be at most 32",
@@ -732,8 +843,36 @@ impl NativeOptions {
                 return Err(Error::InvalidInput(message.into()));
             }
         }
+        if !self.heuristic_effort.is_finite() || !(0.0..=0.5).contains(&self.heuristic_effort) {
+            return Err(Error::InvalidInput(
+                "heuristic_effort must lie in 0..=0.5".into(),
+            ));
+        }
+        if !self.tree_restart_fixing_rate.is_finite()
+            || !(0.0..=1.0).contains(&self.tree_restart_fixing_rate)
+        {
+            return Err(Error::InvalidInput(
+                "tree_restart_fixing_rate must lie in 0..=1".into(),
+            ));
+        }
         let phase = |t: Option<f64>| t.is_none_or(|t| t.is_finite() && t >= 0.);
         for (ok, message) in [
+            (
+                self.propagation_conflict_limit <= 256,
+                "propagation_conflict_limit must be at most 256",
+            ),
+            (
+                (1..=4).contains(&self.node_cut_rounds),
+                "node_cut_rounds must lie in 1..=4",
+            ),
+            (
+                ["both", "root_pool", "mir"].contains(&self.node_cut_source.as_str()),
+                "node_cut_source must be both, root_pool or mir",
+            ),
+            (
+                ["classic", "transformed"].contains(&self.path_cut_strategy.as_str()),
+                "path_cut_strategy must be classic or transformed",
+            ),
             (
                 (1..=32).contains(&self.packing_rounds),
                 "packing_rounds must lie in 1..=32",
@@ -1584,6 +1723,8 @@ struct Pseudocosts {
     /// Children that were infeasible or cut off by bound.
     cutoffs: Vec<[u32; 2]>,
     cutoff_total: u32,
+    conflicts: Option<Vec<[u32; 2]>>,
+    conflict_total: u32,
 }
 impl Pseudocosts {
     fn new(n: usize) -> Self {
@@ -1599,6 +1740,8 @@ impl Pseudocosts {
             inference_total_count: 0,
             cutoffs: vec![[0; 2]; n],
             cutoff_total: 0,
+            conflicts: None,
+            conflict_total: 0,
         }
     }
     fn infer(&mut self, origin: Origin, changes: usize) {
@@ -1612,8 +1755,14 @@ impl Pseudocosts {
         self.cutoffs[origin.j][usize::from(origin.up)] += 1;
         self.cutoff_total += 1;
     }
-    /// HiGHS's branching score (`HighsPseudocost::getScore`) without the
-    /// conflict term: each statistic is the product of its down and up
+    fn conflict(&mut self, branch: Origin) {
+        if let Some(conflicts) = &mut self.conflicts {
+            conflicts[branch.j][usize::from(branch.up)] += 1;
+            self.conflict_total += 1;
+        }
+    }
+    /// HiGHS's branching score (`HighsPseudocost::getScore`).
+    /// Each statistic is the product of its down and up
     /// values normalized by the squared mean and mapped by
     /// `s ↦ 1 − 1/(1 + s)`; cost has weight 1, cutoff rate and inferences
     /// 1e-4 each.
@@ -1639,7 +1788,13 @@ impl Pseudocosts {
         let total_rate = f64::from(self.cutoff_total)
             / (f64::from(self.cutoff_total) + f64::from(samples)).max(1.);
         let cutoff = rate(0).max(MIN) * rate(1).max(MIN) / (total_rate * total_rate).max(MIN);
-        map(cost) + 1e-4 * (map(cutoff) + map(inference))
+        let mut score = map(cost) + 1e-4 * (map(cutoff) + map(inference));
+        if let Some(counts) = &self.conflicts {
+            let [down, up] = counts[j].map(f64::from);
+            let mean = f64::from(self.conflict_total) / (2. * counts.len() as f64).max(1.);
+            score += 0.01 * map(down * up / (mean * mean).max(MIN));
+        }
+        score
     }
     fn record(&mut self, origin: Origin, objective: f64) {
         let gain =
@@ -1784,6 +1939,7 @@ impl NodeBox {
 
 struct RootRefit {
     duals: Duals,
+    basis: Option<Arc<Basis>>,
     last_upper: f64,
     min_gain: f64,
 }
@@ -1805,12 +1961,17 @@ struct Counters {
     implied_bounds: u64,
     strong_probes: u64,
     strong_pivots: u64,
+    node_lp_pivots: u64,
+    adaptive_probe_skips: u64,
     strong_work: u64,
     strong_work_exits: u64,
     reduced_cost_fixings: u64,
     mixed_fix_tests: u64,
     root_refit: root_fix::Stats,
     root_refit_sweeps: usize,
+    tree_restarts: u64,
+    tree_restart_fixed_integers: u64,
+    tree_restart_discarded_nodes: u64,
     root_refit_conflicts: u64,
     choice_route_bounds: u64,
     choice_pair_bounds: u64,
@@ -1847,6 +2008,7 @@ impl NativeSolver {
             diagnostic_original,
             pilot,
             None,
+            cutpool::Pool::default(),
         )
     }
 
@@ -1863,7 +2025,8 @@ impl NativeSolver {
         cancel: &CancellationToken,
         diagnostic_original: &Model,
         pilot: Option<&mut local_mip_bench::Trace<'_>>,
-        known_bound: Option<f64>,
+        mut known_bound: Option<f64>,
+        mut cut_pool: cutpool::Pool,
     ) -> Result<SolveResult> {
         options.validate()?;
         self.settings.validate()?;
@@ -1910,10 +2073,15 @@ impl NativeSolver {
             }
             _ => false,
         };
-        // A whole-model structural bound cannot be split across components.
-        if self.settings.decompose
+        let pool_enabled = model.is_mip()
+            && (self.settings.node_separation || self.settings.implied_bound_cuts)
             && !one_sided
-            && !(model.is_mip() && self.settings.has_gap_limit())
+            && presolve::supported_arithmetic();
+        let serial_search =
+            pool_enabled || one_sided || (model.is_mip() && self.settings.has_gap_limit());
+        // Whole-model cuts and structural bounds use the full column space.
+        if self.settings.decompose
+            && !serial_search
             && known_bound.is_none()
             && !preserve_start
             && model.nnz() > 0
@@ -1957,7 +2125,7 @@ impl NativeSolver {
             report
                 .effective_options
                 .push(("gap_limit_scope".into(), "whole_model".into()));
-        } else if model.is_mip() && (known_bound.is_some() || one_sided) {
+        } else if model.is_mip() && (known_bound.is_some() || one_sided || pool_enabled) {
             report.effective_options.retain(|(k, _)| k != "decompose");
             report
                 .effective_options
@@ -2035,14 +2203,63 @@ impl NativeSolver {
             && ((supported_choice_arithmetic && settings.choice_pair_depth > 0)
                 || settings.choice_local_depth > 0))
             .then(|| choice_mass::Separator::new(model, &budget));
+        let implications_enabled = model.is_mip()
+            && !one_sided
+            && (settings.mip_implications
+                || settings.implied_bound_cuts
+                || settings.small_binary_enumeration)
+            && presolve::supported_arithmetic();
+        let mut implications = implications_enabled.then(|| {
+            if settings.mip_implications || settings.implied_bound_cuts {
+                mip_presolve::implications(model, options.tolerances.feasibility, &budget)
+            } else {
+                implications::Store::new(model.n())
+            }
+        });
+        let mut clique_table = (implications_enabled
+            && (settings.mip_implications || settings.small_binary_enumeration))
+            .then(|| cliques::Table::extract(model, options.tolerances.feasibility, &budget));
+        let mut enumerated_rows = 0;
+        if let Some((store, table)) = implications
+            .as_mut()
+            .zip(clique_table.as_mut())
+            .filter(|_| settings.small_binary_enumeration)
+        {
+            let facts = binary_enumeration::extract(model, options.tolerances.feasibility, &budget);
+            enumerated_rows = facts.rows;
+            store.add_fixed(facts.fixed);
+            table.add_pairs(facts.conflicts);
+        }
+        let mut clique_propagated = 0;
+        let global_cut_model = model;
         let mut tree_model = None::<Model>;
+        let mut separation_retry = None::<(usize, Option<f64>)>;
         let mut tree_separator = (model.is_mip() && settings.choice_tree_cut_limit > 0)
             .then(|| choice_mass::Separator::new(model, &budget));
         let mut conflicts = proof_conflicts::Pool::default();
-        let mut root = std::borrow::Cow::Borrowed(model.variables());
+        let mut conflict_replay = (model.is_mip()
+            && settings.propagation_conflict_limit > 0
+            && presolve::supported_arithmetic())
+        .then(|| {
+            propagation_conflicts::Replay::new(global_cut_model, options.tolerances.feasibility)
+        });
+        let mut root = domain::Global::new(model.variables());
         let mut root_refit = None::<RootRefit>;
+        let mut retained_root = None::<root_fix::RetainedBounds>;
+        let tree_restart = model.is_mip()
+            && !one_sided
+            && (settings.tree_restart_fixing_rate > 0. || settings.tree_restart_progress)
+            && !postsolve::requires_original_layout(settings);
+        let mut restart_progress = (tree_restart && settings.tree_restart_progress)
+            .then(|| restart_progress::Progress::new(settings.tree_restart_min_nodes));
+        let mut progress_restarts = 0u64;
+        let refit_limit = if tree_restart && settings.tree_restart_fixing_rate > 0. {
+            settings.root_refit_sweeps.max(4)
+        } else {
+            settings.root_refit_sweeps
+        };
         let mut node_box = NodeBox {
-            bounds: root.as_ref().clone(),
+            bounds: (*root).clone(),
             changed: Vec::new(),
             path: Vec::new(),
             previous: Vec::new(),
@@ -2065,6 +2282,8 @@ impl NativeSolver {
             .then(|| branching_structure(model));
         let mut pseudocosts = Pseudocosts::new(model.n());
         pseudocosts.min_step = settings.pseudocost_min_step;
+        pseudocosts.conflicts = settings.adaptive_branching.then(|| vec![[0; 2]; model.n()]);
+        let mut root_solution: Option<Vec<f64>> = None;
         let mut certifier = Certifier {
             lp: None,
             attempts: 0,
@@ -2082,6 +2301,7 @@ impl NativeSolver {
         let mut all_bounds = true;
         let mut unresolved_leaf = f64::INFINITY;
         let mut consecutive_dive = 0usize;
+        let mut submip_effort = submip::Effort::default();
         let mut status = Status::Optimal;
         // Which check ended the solve with `numerical_failure`; reported in
         // the message and as `diagnostics.failure_site`.
@@ -2104,6 +2324,8 @@ impl NativeSolver {
                     open.len() + usize::from(dive.is_some()),
                 );
             }
+            let retry = separation_retry.take();
+            let mut from_queue = false;
             let mut node = match dive.take() {
                 Some(node) => {
                     consecutive_dive += 1;
@@ -2121,6 +2343,7 @@ impl NativeSolver {
                     } else {
                         plunge_floor = serial;
                         plunge_nodes = 0;
+                        from_queue = true;
                         open.pop()
                     };
                     match popped {
@@ -2202,10 +2425,31 @@ impl NativeSolver {
                     built
                 }
             };
+            let progress_restart = restart_progress.as_mut().is_some_and(|progress| {
+                if counters.tree_restarts != 0
+                    || !progress.due(result.nodes)
+                    || open.len() == 0
+                    || root_refit
+                        .as_ref()
+                        .is_none_or(|refit| refit.basis.is_none())
+                {
+                    return false;
+                }
+                let gap =
+                    diagnostic_frontier_bound(closed_bound, all_bounds, &open, Some(pop_bound))
+                        .map(|bound| pool.upper - known_bound.map_or(bound, |old| bound.max(old)));
+                let depths = open
+                    .values()
+                    .map(|n| n.depth)
+                    .chain(std::iter::once(node.depth));
+                progress.check(result.nodes, gap, depths)
+            });
+            let mut restart = progress_restart;
+            let mut restart_fixings = 0;
             // Rust 1.85 (the MSRV) has no let chains: match the pair, then test.
             let sweep = match (&mut root_refit, &pool.certified) {
                 (Some(refit), Some((seed, _)))
-                    if counters.root_refit_sweeps < settings.root_refit_sweeps
+                    if counters.root_refit_sweeps < refit_limit
                         && pool.upper < refit.last_upper
                         && refit.last_upper - pool.upper >= refit.min_gain =>
                 {
@@ -2213,6 +2457,7 @@ impl NativeSolver {
                 }
                 _ => None,
             };
+            let mut tightened_root = None;
             if let Some((refit, seed)) = sweep {
                 refit.last_upper = pool.upper;
                 counters.root_refit_sweeps += 1;
@@ -2231,35 +2476,105 @@ impl NativeSolver {
                         .all(|(j, &v)| tight.lower[j] <= v && v <= tight.upper[j])
                 });
                 if let Some(tight) = tight {
-                    // Keep the certificate for the discarded part of the old
-                    // frontier, including older queued branches.
-                    closed_bound = closed_bound.min(pool.upper);
-                    lp.set_bounds(&tight.lower, &tight.upper)?;
-                    root = std::borrow::Cow::Owned(tight);
-                    node_box.bounds = root.as_ref().clone();
-                    node_box.changed.clear();
-                    // Reinitialize the activity caches on the new root box;
-                    // all of its differences can affect queued branches.
-                    let mut data = model.data().clone();
-                    data.variables = root.as_ref().clone();
-                    let narrowed = Model::new(data)?;
-                    domain = propagate::Domain::with_equalities(
-                        &narrowed,
-                        settings.presolve,
-                        options.tolerances.feasibility,
-                        (settings.integer_equality_presolve && presolve::supported_arithmetic())
-                            .then_some(&options.tolerances),
-                    );
-                    mixed = mixed::Domain::new(
-                        &narrowed,
-                        settings.presolve && settings.mixed_propagation,
-                        options.tolerances.feasibility,
-                    );
-                    if pool.trace.is_some() && settings.presolve {
-                        domain.enable_statistics();
+                    let (mut free, mut fixed) = (0u64, 0u64);
+                    if tree_restart
+                        && counters.tree_restarts == 0
+                        && result.nodes >= settings.tree_restart_min_nodes
+                    {
+                        for (j, kind) in model.kinds().iter().enumerate() {
+                            if kind.is_integral() && root.lower[j] < root.upper[j] {
+                                free += 1;
+                                fixed += u64::from(tight.lower[j] == tight.upper[j]);
+                            }
+                        }
                     }
+                    restart |= settings.tree_restart_fixing_rate > 0.
+                        && fixed > 0
+                        && fixed as f64 >= settings.tree_restart_fixing_rate * free as f64;
+                    restart_fixings = fixed;
+                    tightened_root = Some(tight);
                     counters.root_refit.applied += 1;
                 }
+            }
+            let cached = retained_root
+                .as_mut()
+                .zip(pool.certified.as_ref())
+                .and_then(|(bounds, (seed, _))| {
+                    bounds.tighten(tightened_root.as_ref().unwrap_or(&root), seed, pool.upper)
+                });
+            if let Some(tight) = cached.or(tightened_root) {
+                // Keep the certificate for the discarded part of the old
+                // frontier, including older queued branches.
+                closed_bound = closed_bound.min(pool.upper);
+                lp.set_bounds(&tight.lower, &tight.upper)?;
+                root.replace(tight, domain::Reason::Cutoff(pool.upper));
+                node_box.bounds = (*root).clone();
+                node_box.changed.clear();
+                // Reinitialize base activity caches in the stable row space.
+                // Active pool rows have their own small cache.
+                let mut data = if pool_enabled && settings.node_cut_aging {
+                    global_cut_model
+                } else {
+                    model
+                }
+                .data()
+                .clone();
+                data.variables = (*root).clone();
+                let narrowed = Model::new(data)?;
+                domain = propagate::Domain::with_equalities(
+                    &narrowed,
+                    settings.presolve,
+                    options.tolerances.feasibility,
+                    (settings.integer_equality_presolve && presolve::supported_arithmetic())
+                        .then_some(&options.tolerances),
+                );
+                mixed = mixed::Domain::new(
+                    &narrowed,
+                    settings.presolve && settings.mixed_propagation,
+                    options.tolerances.feasibility,
+                );
+                if pool.trace.is_some() && settings.presolve {
+                    domain.enable_statistics();
+                }
+                if settings.node_cut_propagation {
+                    cut_pool.reset_propagation(
+                        global_cut_model,
+                        &root,
+                        options.tolerances.feasibility,
+                    )?;
+                }
+            }
+            if restart {
+                let restart_basis = root_refit.as_ref().and_then(|refit| refit.basis.clone());
+                progress_restarts += u64::from(progress_restart);
+                let inherited =
+                    diagnostic_frontier_bound(closed_bound, all_bounds, &open, Some(node.bound))
+                        .filter(|b| b.is_finite());
+                known_bound = [known_bound, inherited]
+                    .into_iter()
+                    .flatten()
+                    .reduce(f64::max);
+                counters.tree_restarts += 1;
+                counters.tree_restart_fixed_integers += restart_fixings;
+                counters.tree_restart_discarded_nodes += open.len() as u64 + 1;
+                open = frontier::Frontier::new(settings.node_selection == "hybrid");
+                snapshot_bytes = 0;
+                consecutive_dive = 0;
+                plunge_nodes = 0;
+                plunge_floor = serial;
+                root_solution = None;
+                dive = Some(Node {
+                    branch: None,
+                    depth: 0,
+                    bound: known_bound,
+                    basis: restart_basis,
+                    origin: None,
+                    estimate: None,
+                });
+                // A root LP snapshot precedes appended tree cuts.
+                // Lp::restore grows it with logicals for those rows.
+                result.backend.conversion_seconds += conversion.elapsed().as_secs_f64();
+                continue;
             }
             if !node_box.enter(&root, &node.branch, lp)? {
                 counters.root_refit_conflicts += 1;
@@ -2276,6 +2591,28 @@ impl NativeSolver {
                     if !feasible || previous == node_box.changed.len() {
                         break;
                     }
+                }
+            }
+            if let Some(store) = implications.as_mut().filter(|_| {
+                feasible && (settings.mip_implications || settings.small_binary_enumeration)
+            }) {
+                let prior = node_box.changed.len();
+                feasible = store.apply(&mut node_box.bounds, &mut node_box.changed, &budget);
+                if let Some(table) = clique_table.as_ref().filter(|_| feasible) {
+                    let before_cliques = node_box.changed.len();
+                    feasible =
+                        table.propagate(&mut node_box.bounds, &mut node_box.changed, &budget);
+                    clique_propagated += (node_box.changed.len() - before_cliques) as u64;
+                }
+                if feasible && node_box.changed.len() != prior {
+                    feasible = domain.apply(&mut node_box.bounds, &mut node_box.changed, &budget);
+                }
+            }
+            if feasible && pool_enabled && settings.node_cut_propagation {
+                let prior = node_box.changed.len();
+                feasible = cut_pool.propagate(&mut node_box.bounds, &mut node_box.changed, &budget);
+                if feasible && node_box.changed.len() != prior {
+                    feasible = domain.apply(&mut node_box.bounds, &mut node_box.changed, &budget);
                 }
             }
             if let Some(routes) = choice_domain
@@ -2300,7 +2637,7 @@ impl NativeSolver {
             {
                 feasible = domain.apply(&mut node_box.bounds, &mut node_box.changed, &budget);
             }
-            if feasible && settings.proof_conflict_limit > 0 {
+            if feasible && (settings.proof_conflict_limit > 0 || conflict_replay.is_some()) {
                 let prior = node_box.changed.len();
                 feasible = conflicts.apply(
                     &mut node_box.bounds,
@@ -2318,6 +2655,17 @@ impl NativeSolver {
                 }
             }
             if !feasible {
+                if let Some(replay) = conflict_replay.as_mut().filter(|_| {
+                    node.depth > 0 && conflicts.primal_learned < settings.propagation_conflict_limit
+                }) {
+                    if let Some(clause) = replay.learn(global_cut_model, &node_box.path, &budget) {
+                        if conflicts.add_primal(clause) {
+                            if let Some(branch) = node.origin {
+                                pseudocosts.conflict(branch);
+                            }
+                        }
+                    }
+                }
                 counters.propagated_infeasible += 1;
                 if node.depth == 0 {
                     status = if result.candidate.is_some() {
@@ -2438,7 +2786,12 @@ impl NativeSolver {
                         }
                     }
                     Status::Infeasible if one_sided => {
-                        checked_infeasible = one_sided::infeasible(&proof_node, lp, &budget)?;
+                        checked_infeasible = one_sided::infeasible(
+                            &proof_node,
+                            lp,
+                            &budget,
+                            Some(&mut certificates),
+                        )?;
                         !checked_infeasible
                     }
                     Status::Infeasible => !lp.infeasibility_verified(),
@@ -2516,7 +2869,9 @@ impl NativeSolver {
             }
             if s == Status::Infeasible {
                 if one_sided {
-                    if checked_infeasible || one_sided::infeasible(&proof_node, lp, &budget)? {
+                    if checked_infeasible
+                        || one_sided::infeasible(&proof_node, lp, &budget, Some(&mut certificates))?
+                    {
                         certificates.farkas_verified += 1;
                     } else {
                         certificates.farkas_rejected += 1;
@@ -2527,6 +2882,7 @@ impl NativeSolver {
                 }
             }
             let node_seconds = solve.elapsed().as_secs_f64();
+            counters.node_lp_pivots += budget.pivots - before_pivots;
             result.backend.solve_seconds += node_seconds;
             if let Some(trace) = &mut pool.trace {
                 trace.node_lp_solves += 1;
@@ -2804,6 +3160,129 @@ impl NativeSolver {
                 model,
                 model.objective().iter().zip(&x).map(|(c, v)| c * v).sum(),
             );
+            // The restarted root covers the full domain again. Its own LP
+            // can be weaker than the certified bound of the old frontier.
+            if retry.is_some() || counters.tree_restarts > 0 {
+                bound = [bound, pop_bound].into_iter().flatten().reduce(f64::max);
+            }
+            let rounds = if from_queue {
+                settings.node_cut_rounds
+            } else {
+                0
+            };
+            let rounds = retry.map_or(rounds, |(remaining, previous)| {
+                if previous.is_none_or(|value| {
+                    objective - value
+                        >= (1e-6 * (1. + value.abs())).max(0.01 * cut_pool.root_progress)
+                }) {
+                    remaining
+                } else {
+                    0
+                }
+            });
+            if pool_enabled
+                && rounds > 0
+                && budget.stop().is_none()
+                && settings.node_limit.is_none_or(|n| result.nodes < n)
+                && bound.is_none_or(|b| b < pool.upper)
+                && x.iter().zip(model.kinds()).any(|(&v, k)| {
+                    k.is_integral() && (v - v.round()).abs() > options.tolerances.integrality
+                })
+            {
+                if settings.node_cut_aging && from_queue {
+                    let retired = cut_pool.age_active(&x, &duals.row_duals);
+                    if !retired.is_empty() {
+                        let mut retain = vec![true; model.m()];
+                        for &row in &retired {
+                            retain[row] = false;
+                        }
+                        let compacted = rootcuts::retain_rows(model, &retain)?;
+                        let mask: Vec<_> = keep
+                            .iter()
+                            .zip(&retain)
+                            .filter_map(|(&k, &retained)| retained.then_some(k))
+                            .collect();
+                        if let Ok(mut compact_lp) = lp.rebuild_rows(&compacted, &mask) {
+                            compact_lp.set_bounds(&node_bounds.lower, &node_bounds.upper)?;
+                            *lp = compact_lp;
+                            keep = mask;
+                            if let Some(refit) = &mut root_refit {
+                                refit.duals.row_duals = refit
+                                    .duals
+                                    .row_duals
+                                    .iter()
+                                    .zip(&retain)
+                                    .filter_map(|(&price, &retained)| retained.then_some(price))
+                                    .collect();
+                            }
+                            for queued in open.values_mut() {
+                                queued.basis = None;
+                            }
+                            snapshot_bytes = 0;
+                            certifier.lp = None;
+                            cut_pool.retire(&retired);
+                            if settings.node_cut_propagation {
+                                cut_pool.reset_propagation(
+                                    global_cut_model,
+                                    &root,
+                                    options.tolerances.feasibility,
+                                )?;
+                            }
+                            node.basis = None;
+                            // Valid cuts certify scalar bounds even after
+                            // their LP rows are removed.
+                            node.bound = [bound, pop_bound].into_iter().flatten().reduce(f64::max);
+                            dive = Some(node);
+                            tree_model = Some(compacted);
+                            separation_retry = Some((rounds, None));
+                            result.backend.check_seconds += checks.elapsed().as_secs_f64();
+                            continue;
+                        }
+                    }
+                }
+                let implied = implications
+                    .as_ref()
+                    .filter(|_| settings.implied_bound_cuts)
+                    .map_or_else(Vec::new, |store| store.separate(model, &x));
+                let cuts = if cut_pool.available(&settings.node_cut_source, !implied.is_empty()) {
+                    cut_pool.separate(global_cut_model, model, &x, implied, &budget)
+                } else {
+                    Vec::new()
+                };
+                if !cuts.is_empty() && budget.stop().is_none() {
+                    let mut extended = model.clone();
+                    // Identical insertion semantics to the existing choice
+                    // cuts. Queued bases still describe a matrix prefix.
+                    certified_cuts::append(&mut extended, &cuts)?;
+                    match lp.extend_rows(&extended, model.m()) {
+                        Ok(mut added) => {
+                            added.set_bounds(&node_bounds.lower, &node_bounds.upper)?;
+                            *lp = added;
+                            keep.resize(extended.m(), true);
+                            if let Some(refit) = &mut root_refit {
+                                refit.duals.row_duals.resize(extended.m(), 0.);
+                            }
+                            certifier.lp = None;
+                            cut_pool.activate(&cuts, model.m());
+                            if settings.node_cut_propagation {
+                                cut_pool.reset_propagation(
+                                    global_cut_model,
+                                    &root,
+                                    options.tolerances.feasibility,
+                                )?;
+                            }
+                            node.basis = None;
+                            node.bound = [bound, pop_bound].into_iter().flatten().reduce(f64::max);
+                            dive = Some(node);
+                            tree_model = Some(extended);
+                            separation_retry = Some((rounds - 1, Some(objective)));
+                            result.backend.check_seconds += checks.elapsed().as_secs_f64();
+                            continue;
+                        }
+                        Err(_) => cut_pool.extend_failures += 1,
+                    }
+                }
+            }
             pool.pivots = budget.pivots;
             if let Some(trace) = &mut pool.trace {
                 trace.checkpoint(
@@ -2828,6 +3307,9 @@ impl NativeSolver {
                         fractional,
                     );
                 }
+            }
+            if settings.root_solution_diving && node.depth == 0 && root_solution.is_none() {
+                root_solution = Some(x.clone());
             }
             if let Some(origin) = node.origin {
                 pseudocosts.record(origin, objective);
@@ -2854,7 +3336,58 @@ impl NativeSolver {
                     pool.rounding_trials_left.saturating_sub(1)
                 };
             }
+            if branch.is_some() && settings.heuristic_effort > 0. && from_queue && !one_sided {
+                let interval = if settings.rins_interval == 0 {
+                    16
+                } else {
+                    settings.rins_interval
+                };
+                let allowance =
+                    submip_effort.allowance(settings.heuristic_effort, counters.node_lp_pivots);
+                // Schedule against an actual queue handoff. The first attempt
+                // may run immediately and later attempts are budget spaced.
+                let next = submip_effort.next_node;
+                if result.nodes >= next && allowance >= 32 && budget.stop().is_none() {
+                    submip_effort.next_node = result.nodes.saturating_add(interval);
+                    let incumbent = result.candidate.as_deref();
+                    let is_rens = incumbent.is_none();
+                    let neighborhood = submip::neighborhood(model, &root, &x, incumbent);
+                    if submip_effort.permits(&neighborhood) {
+                        let local_nodes = settings
+                            .node_limit
+                            .map_or(128, |cap| cap.saturating_sub(result.nodes).min(128));
+                        let before = budget.pivots;
+                        let previous_incumbent = (pool.best, pool.upper);
+                        if let Some(sub) = submip::solve(
+                            neighborhood.data,
+                            options,
+                            &mut budget,
+                            local_nodes,
+                            Some(allowance),
+                        ) {
+                            submip_effort.calls += 1;
+                            submip_effort.rens_calls += u64::from(is_rens);
+                            submip_effort.nodes += sub.nodes;
+                            result.nodes += sub.nodes;
+                            submip_effort.pivots += budget.pivots - before;
+                            pool.pivots = budget.pivots;
+                            if let Some(point) = sub.candidate.filter(|x| {
+                                check::evaluate(diagnostic_original, x, &options.tolerances)
+                                    .is_ok_and(|e| e.feasible_candidate)
+                            }) {
+                                let source = if is_rens { "tree_rens" } else { "rins" };
+                                consider(model, point, options, &mut result, &mut pool, source)?;
+                            }
+                            let improved = pool.best < previous_incumbent.0
+                                || pool.upper < previous_incumbent.1;
+                            submip_effort.found += u64::from(improved);
+                            submip_effort.learn(improved);
+                        }
+                    }
+                }
+            }
             if branch.is_some()
+                && settings.heuristic_effort == 0.
                 && settings.rins_interval > 0
                 && result.nodes % settings.rins_interval == 0
                 && counters.rins_pivots <= budget.pivots / 20 + 10_000
@@ -2937,9 +3470,11 @@ impl NativeSolver {
                     }
                 }
             }
-            if let Some(b) = bound.filter(|_| settings.root_refit_sweeps > 0 && node.depth == 0) {
+            if let Some(b) = bound.filter(|_| (refit_limit > 0 || tree_restart) && node.depth == 0)
+            {
                 root_refit = Some(RootRefit {
                     duals: duals.clone(),
+                    basis: tree_restart.then(|| Arc::new(lp.snapshot())),
                     last_upper: pool.upper,
                     min_gain: if pool.upper.is_finite() {
                         settings.root_refit_fraction * (pool.upper - b).max(0.)
@@ -2947,6 +3482,17 @@ impl NativeSolver {
                         0.
                     },
                 });
+            }
+            if settings.retained_root_fixing
+                && !one_sided
+                && node.depth == 0
+                && retained_root.is_none()
+                && branch.is_some()
+                && budget.stop().is_none()
+            {
+                retained_root = Some(root_fix::RetainedBounds::prepare(
+                    model, &root, &x, &duals, &budget,
+                )?);
             }
             let mut stop_after_root = false;
             if node.depth == 0 && branch.is_some() {
@@ -3046,9 +3592,22 @@ impl NativeSolver {
                     }
                 }
             }
+            let probe_degeneracy = if settings.adaptive_branching
+                && branch.is_some()
+                && (settings.reliability_branching
+                    || settings.scalable_branching
+                    || settings.strong_branching)
+                && node.depth <= 8
+            {
+                lp.branching_degeneracy()
+            } else {
+                1.
+            };
+            counters.adaptive_probe_skips += u64::from(probe_degeneracy >= 10.);
             let mut probe_seconds = 0.;
             let mut probe_bounds = Vec::new();
             let branch = if branch.is_some()
+                && probe_degeneracy < 10.
                 && (((settings.reliability_branching || settings.scalable_branching)
                     && node.depth <= 8
                     && probe_count_available(settings, &counters))
@@ -3076,6 +3635,7 @@ impl NativeSolver {
                     probe_structure.as_deref(),
                     &mut probe_bounds,
                     one_sided.then_some(node.depth),
+                    probe_degeneracy,
                 )?;
                 probe_seconds = probe_started.elapsed().as_secs_f64();
                 result.backend.solve_seconds += probe_seconds;
@@ -3323,7 +3883,9 @@ impl NativeSolver {
                     })
                 };
                 let (down, up) = (child(l, u.min(floor), false), child(l.max(ceil), u, true));
-                let prefer_up = if settings.estimated_diving {
+                let prefer_up = if let Some(root) = &root_solution {
+                    root[j] >= floor + 0.5
+                } else if settings.estimated_diving {
                     let up_gain = pseudocosts.estimate(j, true) * (ceil - x[j]);
                     let down_gain = pseudocosts.estimate(j, false) * (x[j] - floor);
                     up_gain < down_gain || (up_gain == down_gain && x[j] - floor >= 0.5)
@@ -3586,11 +4148,19 @@ impl NativeSolver {
                     all_bounds = false;
                 }
             }
-            if all_bounds && closed_bound.is_finite() {
+            let frontier_bound = (all_bounds && closed_bound.is_finite()).then_some(closed_bound);
+            let restart_bound = (counters.tree_restarts > 0)
+                .then_some(known_bound)
+                .flatten();
+            if let Some(bound) = [frontier_bound, restart_bound]
+                .into_iter()
+                .flatten()
+                .reduce(f64::max)
+            {
                 let bound = if lattice {
-                    incumbent::lattice_ceil(closed_bound)
+                    incumbent::lattice_ceil(bound)
                 } else {
-                    closed_bound
+                    bound
                 };
                 result.best_bound = Some(oriented(model, bound));
             }
@@ -3736,6 +4306,144 @@ impl NativeSolver {
         if let Some(trace) = pool.trace.take() {
             trace.finish(&mut result, domain.statistics(), diagnostic_original, model);
         }
+        if let Some(replay) = &conflict_replay {
+            for (key, value) in [
+                ("propagation_conflict_replays", replay.attempts),
+                ("propagation_conflicts_learned", conflicts.primal_learned),
+            ] {
+                result
+                    .backend
+                    .effective_options
+                    .push((format!("diagnostics.{key}"), value.to_string()));
+            }
+        }
+        if settings.retained_root_fixing {
+            if let Some(bounds) = &retained_root {
+                for (key, value) in [
+                    ("retained_root_tests", bounds.tests),
+                    ("retained_root_certificates", bounds.certificates() as u64),
+                    ("retained_root_sweeps", bounds.sweeps),
+                    ("retained_root_fixings", bounds.applied),
+                ] {
+                    result
+                        .backend
+                        .effective_options
+                        .push((format!("diagnostics.{key}"), value.to_string()));
+                }
+            }
+        }
+        if (settings.root_refit_sweeps > 0 || settings.retained_root_fixing) && model.is_mip() {
+            result.backend.effective_options.push((
+                "diagnostics.global_domain_epoch".into(),
+                root.epoch.to_string(),
+            ));
+            result.backend.effective_options.push((
+                "diagnostics.global_domain_cutoff_changes".into(),
+                root.changes.cutoff.to_string(),
+            ));
+            if let Some(value) = root.changes.cutoff_value {
+                result.backend.effective_options.push((
+                    "diagnostics.global_domain_last_cutoff".into(),
+                    value.to_string(),
+                ));
+            }
+        }
+        if let Some(store) = &implications {
+            for (key, value) in [
+                ("implication_probes", store.probes),
+                ("implications_stored", store.count() as u64),
+                ("implication_bounds", store.propagated),
+                ("implication_conflicts", store.conflicts),
+                ("clique_propagation_bounds", clique_propagated),
+                ("small_binary_rows_enumerated", enumerated_rows),
+            ] {
+                result
+                    .backend
+                    .effective_options
+                    .push((format!("diagnostics.{key}"), value.to_string()));
+            }
+        }
+        if (settings.node_separation || settings.implied_bound_cuts) && model.is_mip() {
+            result.backend.effective_options.push((
+                "diagnostics.node_separation_active".into(),
+                pool_enabled.to_string(),
+            ));
+            for (key, value) in [
+                ("node_cut_rounds", cut_pool.rounds),
+                ("node_cuts_added", cut_pool.added),
+                ("node_cuts_from_root", cut_pool.reused),
+                ("node_cuts_expired", cut_pool.expired),
+                ("node_cuts_retired", cut_pool.retired),
+                ("node_cut_propagated", cut_pool.propagated),
+                (
+                    "node_cut_propagation_conflicts",
+                    cut_pool.propagation_conflicts,
+                ),
+                ("node_cut_exact_work", cut_pool.exact_work),
+                ("node_cut_extend_failures", cut_pool.extend_failures),
+            ] {
+                result
+                    .backend
+                    .effective_options
+                    .push((format!("diagnostics.{key}"), value.to_string()));
+            }
+        }
+        if settings.tree_restart_fixing_rate > 0. || settings.tree_restart_progress {
+            for (key, value) in [
+                ("tree_restarts", counters.tree_restarts),
+                (
+                    "tree_restart_fixed_integers",
+                    counters.tree_restart_fixed_integers,
+                ),
+                (
+                    "tree_restart_discarded_nodes",
+                    counters.tree_restart_discarded_nodes,
+                ),
+            ] {
+                result
+                    .backend
+                    .effective_options
+                    .push((format!("diagnostics.{key}"), value.to_string()));
+            }
+        }
+        if let Some(progress) = restart_progress {
+            for (key, value) in [
+                ("tree_restart_progress_checks", progress.checks),
+                ("tree_restart_progress_votes", progress.votes),
+                ("tree_restart_progress_restarts", progress_restarts),
+            ] {
+                result
+                    .backend
+                    .effective_options
+                    .push((format!("diagnostics.{key}"), value.to_string()));
+            }
+            if let Some(estimate) = progress.estimated_nodes {
+                result.backend.effective_options.push((
+                    "diagnostics.tree_restart_estimated_nodes".into(),
+                    estimate.to_string(),
+                ));
+            }
+        }
+        if settings.adaptive_branching {
+            result.backend.effective_options.push((
+                "diagnostics.adaptive_probe_degenerate_nodes".into(),
+                counters.adaptive_probe_skips.to_string(),
+            ));
+        }
+        if settings.heuristic_effort > 0. {
+            for (key, value) in [
+                ("adaptive_submip_calls", submip_effort.calls),
+                ("adaptive_rens_calls", submip_effort.rens_calls),
+                ("adaptive_submip_nodes", submip_effort.nodes),
+                ("adaptive_submip_pivots", submip_effort.pivots),
+                ("adaptive_submip_incumbents", submip_effort.found),
+            ] {
+                result
+                    .backend
+                    .effective_options
+                    .push((format!("diagnostics.{key}"), value.to_string()));
+            }
+        }
         if settings.rins_interval > 0 {
             for (key, value) in [
                 ("rins_calls", counters.rins_calls),
@@ -3801,42 +4509,12 @@ fn rins(
     options: &Options,
     budget: &mut Budget<'_>,
 ) -> Result<Option<(Vec<f64>, u64)>> {
-    let mut data = model.data().clone();
-    data.variables = root.clone();
-    let (mut free, mut fixed) = (0usize, 0usize);
-    for j in 0..model.n() {
-        if !model.kinds()[j].is_integral() || root.lower[j] == root.upper[j] {
-            continue;
-        }
-        let v = incumbent[j].round();
-        if (x[j] - v).abs() <= 1e-6 && root.lower[j] <= v && v <= root.upper[j] {
-            data.variables.lower[j] = v;
-            data.variables.upper[j] = v;
-            fixed += 1;
-        } else {
-            free += 1;
-        }
-    }
-    if free == 0 || fixed < free {
+    let neighborhood = submip::neighborhood(model, root, x, Some(incumbent));
+    if neighborhood.free == 0 || neighborhood.fixed < neighborhood.free {
         return Ok(None);
     }
-    let mut s = packing::child_settings(budget.settings, budget.start);
-    s.node_limit = Some(500);
-    s.iteration_limit = budget
-        .settings
-        .iteration_limit
-        .map(|p| p.saturating_sub(budget.pivots));
-    s.mip_trace_limit = 0;
-    s.branch_trace_limit = 0;
-    let Ok(sub) = Model::new(data) else {
-        return Ok(None);
-    };
-    // A failed heuristic solve is not an error of the main search.
-    let Ok(r) = NativeSolver::new(s).solve(&sub, options, None, budget.cancel) else {
-        return Ok(None);
-    };
-    budget.pivots += r.iterations;
-    Ok(r.candidate.map(|c| (c, r.nodes)))
+    Ok(submip::solve(neighborhood.data, options, budget, 500, None)
+        .and_then(|r| r.candidate.map(|point| (point, r.nodes))))
 }
 
 fn repair_leaf(
@@ -4076,7 +4754,21 @@ fn branching_structure(model: &Model) -> Vec<f64> {
     structure
 }
 
+fn adaptive_probe_left(counters: &Counters) -> u64 {
+    let accrued = counters.node_lp_pivots;
+    let budget = 100_000u64.saturating_add(accrued / 2);
+    let limit = if accrued < 100_000 {
+        budget / 4
+    } else {
+        budget
+    };
+    limit.saturating_sub(counters.strong_pivots.max(counters.strong_probes))
+}
+
 fn probe_count_available(settings: &NativeOptions, counters: &Counters) -> bool {
+    if settings.adaptive_branching {
+        return adaptive_probe_left(counters) > 0;
+    }
     (settings.scalable_branching && settings.branch_probe_pivot_share > 0)
         || counters.strong_probes < settings.reliability_max_probes
 }
@@ -4111,15 +4803,19 @@ fn strong_branch(
     structure: Option<&[f64]>,
     proofs: &mut Vec<(usize, [Option<f64>; 2])>,
     open_parent_depth: Option<usize>,
+    degeneracy: f64,
 ) -> Result<Option<usize>> {
     let reliable = budget.settings.reliability_branching || budget.settings.scalable_branching;
+    let threshold = if budget.settings.adaptive_branching {
+        ((f64::from(budget.settings.reliability_threshold) / degeneracy.max(1.)).ceil() as u32)
+            .max(1)
+    } else {
+        budget.settings.reliability_threshold
+    };
     let eligible = |j: usize| {
         model.kinds()[j].is_integral()
             && (x[j] - x[j].round()).abs() > options.tolerances.integrality
-            && (!reliable
-                || pseudocosts.count[j]
-                    .iter()
-                    .any(|&n| n < budget.settings.reliability_threshold))
+            && (!reliable || pseudocosts.count[j].iter().any(|&n| n < threshold))
     };
     let mut candidates = Vec::new();
     if let Some(structure) = structure {
@@ -4189,7 +4885,7 @@ fn strong_branch(
                 complete = false;
                 break;
             }
-            let (probe_cap, unit) = if budget.settings.scalable_branching {
+            let (mut probe_cap, unit) = if budget.settings.scalable_branching {
                 let (cap, unit) = probe_work_available(model, budget, counters);
                 if cap == 0 {
                     counters.strong_work_exits += 1;
@@ -4203,6 +4899,13 @@ fn strong_branch(
             } else {
                 (32, 0)
             };
+            if budget.settings.adaptive_branching {
+                probe_cap = probe_cap.min(adaptive_probe_left(counters));
+                if probe_cap == 0 {
+                    complete = false;
+                    break;
+                }
+            }
             lp.set_bound(j, lo, hi)?;
             let mut settings = budget.settings.clone();
             settings.iteration_limit = Some(
@@ -4248,6 +4951,7 @@ fn strong_branch(
                                 },
                                 lp,
                                 budget,
+                                None,
                             )?
                         } else {
                             lp.infeasibility_verified()
@@ -4398,6 +5102,7 @@ fn controls(model: &Model, options: &Options, settings: &NativeOptions) -> lp::C
         max_factor_entries: settings.max_factor_entries,
         factor_replay: settings.factor_replay,
         adaptive_pricing: settings.adaptive_pricing,
+        seeded_ftran_limit: settings.seeded_ftran_limit,
         devex: settings.devex,
         steepest_edge: settings.steepest_edge,
         feasibility: options.tolerances.feasibility,
@@ -4490,6 +5195,10 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
             s.coefficient_tightening.to_string(),
         ),
         ("dual_presolve", s.dual_presolve.to_string()),
+        (
+            "dominated_column_presolve",
+            s.dominated_column_presolve.to_string(),
+        ),
         ("mip_presolve_rounds", s.mip_presolve_rounds.to_string()),
         ("gmi_cuts", s.gmi_cuts.to_string()),
         ("mir_cuts", s.mir_cuts.to_string()),
@@ -4505,6 +5214,10 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
         (
             "one_sided_shrink_first",
             s.one_sided_shrink_first.to_string(),
+        ),
+        (
+            "one_sided_farkas_repair",
+            s.one_sided_farkas_repair.to_string(),
         ),
         ("block_symmetry_bits", s.block_symmetry_bits.to_string()),
         ("one_sided_mip", s.one_sided_mip.to_string()),
@@ -4541,6 +5254,7 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
         ),
         ("devex", s.devex.to_string()),
         ("adaptive_pricing", s.adaptive_pricing.to_string()),
+        ("seeded_ftran_limit", s.seeded_ftran_limit.to_string()),
         ("factor_replay", s.factor_replay.to_string()),
         ("mip_diagnostics", s.mip_diagnostics.to_string()),
         ("mip_trace_limit", s.mip_trace_limit.to_string()),
@@ -4606,6 +5320,7 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
         ("mixed_fix_depth", s.mixed_fix_depth.to_string()),
         ("mixed_root_rounds", s.mixed_root_rounds.to_string()),
         ("root_refit_sweeps", s.root_refit_sweeps.to_string()),
+        ("retained_root_fixing", s.retained_root_fixing.to_string()),
         ("root_refit_fraction", s.root_refit_fraction.to_string()),
         ("choice_route_depth", s.choice_route_depth.to_string()),
         ("choice_pair_depth", s.choice_pair_depth.to_string()),
@@ -4663,6 +5378,75 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
     if let Some(value) = s.mip_absolute_gap {
         options.push(("mip_absolute_gap".into(), value.to_string()));
     }
+    if s.node_separation || s.node_cut_rounds != 1 {
+        options.push(("node_separation".into(), s.node_separation.to_string()));
+        options.push(("node_cut_source".into(), s.node_cut_source.clone()));
+        options.push(("node_cut_aging".into(), s.node_cut_aging.to_string()));
+        options.push((
+            "node_cut_propagation".into(),
+            s.node_cut_propagation.to_string(),
+        ));
+        options.push(("node_cut_rounds".into(), s.node_cut_rounds.to_string()));
+    }
+    if s.path_cuts || s.path_cut_strategy != "classic" {
+        options.push(("path_cut_strategy".into(), s.path_cut_strategy.clone()));
+    }
+    if s.gmi_affine_bounds {
+        options.push(("gmi_affine_bounds".into(), "true".into()));
+    }
+    if s.probing_affine_bounds {
+        options.push(("probing_affine_bounds".into(), "true".into()));
+    }
+    if s.tree_restart_progress {
+        options.push(("tree_restart_progress".into(), "true".into()));
+    }
+    if s.tree_restart_fixing_rate > 0. || s.tree_restart_min_nodes != 32 {
+        options.push((
+            "tree_restart_fixing_rate".into(),
+            s.tree_restart_fixing_rate.to_string(),
+        ));
+        options.push((
+            "tree_restart_min_nodes".into(),
+            s.tree_restart_min_nodes.to_string(),
+        ));
+    }
+    if s.adaptive_branching {
+        options.push(("adaptive_branching".into(), "true".into()));
+    }
+    if s.root_solution_diving {
+        options.push(("root_solution_diving".into(), "true".into()));
+    }
+    if let Some(limit) = s.root_heuristic_pivot_limit {
+        options.push(("root_heuristic_pivot_limit".into(), limit.to_string()));
+    }
+    if s.heuristic_effort > 0. {
+        options.push(("heuristic_effort".into(), s.heuristic_effort.to_string()));
+    }
+    if s.propagation_conflict_limit > 0 {
+        options.push((
+            "propagation_conflict_limit".into(),
+            s.propagation_conflict_limit.to_string(),
+        ));
+    }
+    if s.implied_integer_presolve {
+        options.push(("implied_integer_presolve".into(), "true".into()));
+    }
+    if s.small_binary_enumeration {
+        options.push(("small_binary_enumeration".into(), "true".into()));
+    }
+    if s.parallel_row_presolve {
+        options.push(("parallel_row_presolve".into(), "true".into()));
+    }
+    if s.monotone_dual_fixing {
+        options.push(("monotone_dual_fixing".into(), "true".into()));
+    }
+    if s.mip_implications || s.implied_bound_cuts {
+        options.push(("mip_implications".into(), s.mip_implications.to_string()));
+        options.push((
+            "implied_bound_cuts".into(),
+            s.implied_bound_cuts.to_string(),
+        ));
+    }
     if s.local_mip_effort != 0 {
         options.push(("local_mip_effort".into(), s.local_mip_effort.to_string()));
         options.push(("local_mip_seed".into(), s.local_mip_seed.to_string()));
@@ -4697,6 +5481,16 @@ impl LpIpSolver for NativeSolver {
                     "start must contain n finite values".into(),
                 ));
             }
+        }
+        if model.is_mip()
+            && self.settings.presolve
+            && (self.settings.doubleton_presolve
+                || self.settings.equality_aggregation
+                || self.settings.parallel_column_presolve
+                || self.settings.scaled_parallel_columns)
+            && presolve::supported_arithmetic()
+        {
+            return postsolve::solve(self, model, options, start, cancel, began);
         }
         if options.threads == 1 {
             let mut result = (|| {
@@ -5073,7 +5867,16 @@ mod known_bound_tests {
         let cancel = CancellationToken::default();
         let run = |known| {
             NativeSolver::new(settings.clone())
-                .solve_bounded(&m, &Options::default(), None, &cancel, &m, None, known)
+                .solve_bounded(
+                    &m,
+                    &Options::default(),
+                    None,
+                    &cancel,
+                    &m,
+                    None,
+                    known,
+                    cutpool::Pool::default(),
+                )
                 .unwrap()
         };
         let stock = run(None);
@@ -5098,5 +5901,59 @@ mod known_bound_tests {
                 .iter()
                 .any(|(k, v)| k == "decompose" && v == "false")
         );
+    }
+}
+
+#[cfg(test)]
+mod tree_restart_tests {
+    use super::*;
+    use lp_ip_craft::{CsrMatrix, ModelData, VariableKind};
+
+    #[test]
+    fn root_cutoff_restart_rebuilds_the_frontier_without_losing_the_bound() {
+        let model = Model::new(ModelData {
+            sense: Sense::Maximize,
+            objective: vec![3., 4., -100.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; 3], vec![1.; 3]),
+            kinds: vec![VariableKind::Binary; 3],
+            matrix: CsrMatrix::new(1, 3, vec![0, 2], vec![0, 1], vec![2., 3.]),
+            rows: Bounds::new(vec![f64::NEG_INFINITY], vec![3.]),
+        })
+        .unwrap();
+        let options = Options::default();
+        let cancel = CancellationToken::default();
+        let start = WarmStart::from_primal(vec![0.; 3]);
+        for limit in [None, Some(3)] {
+            let settings = NativeOptions {
+                presolve: false,
+                decompose: false,
+                incumbent_heuristic: false,
+                reduced_cost_fixing: false,
+                tree_restart_fixing_rate: 0.1,
+                tree_restart_min_nodes: 1,
+                node_limit: limit,
+                ..Default::default()
+            };
+            let r = NativeSolver::new(settings)
+                .solve(&model, &options, Some(&start), &cancel)
+                .unwrap();
+            assert_eq!(
+                r.evaluation.unwrap().objective,
+                if limit.is_some() { 3. } else { 4. }
+            );
+            assert!(r.best_bound.is_some_and(|b| b >= 4.));
+            assert!(
+                r.backend
+                    .effective_options
+                    .contains(&("diagnostics.tree_restarts".into(), "1".into()))
+            );
+            if let Some(limit) = limit {
+                assert_eq!(r.status, Status::NodeLimit);
+                assert_eq!(r.nodes, limit);
+            } else {
+                assert_eq!(r.status, Status::Optimal);
+            }
+        }
     }
 }

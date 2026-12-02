@@ -430,6 +430,9 @@ pub(crate) fn solve_observed(
             && !solver.settings.adaptive_root
             && !solver.settings.coefficient_tightening
             && !solver.settings.dual_presolve
+            && !solver.settings.parallel_row_presolve
+            && !solver.settings.implied_integer_presolve
+            && !solver.settings.monotone_dual_fixing
             && !solver.settings.gmi_cuts
             && !solver.settings.mir_cuts
             && !solver.settings.flow_cover_cuts
@@ -650,7 +653,10 @@ pub(crate) fn solve_observed(
     let mut presolve_stats = if model.is_mip()
         && (solver.settings.mip_presolve
             || solver.settings.coefficient_tightening
-            || solver.settings.dual_presolve)
+            || solver.settings.dual_presolve
+            || solver.settings.parallel_row_presolve
+            || solver.settings.implied_integer_presolve
+            || (solver.settings.monotone_dual_fixing && !one_sided))
     {
         mip_presolve::run(&mut reduced.model, &solver.settings, options, cancel, began)?
     } else {
@@ -663,6 +669,27 @@ pub(crate) fn solve_observed(
             presolve_stats = mip_presolve::Stats::default();
         }
     }
+    let dominance = if model.is_mip()
+        && solver.settings.dual_presolve
+        && solver.settings.dominated_column_presolve
+        && !postsolve::requires_original_layout(&solver.settings)
+        && !needs_finite_bounds(&reduced.model)
+    {
+        dominated::fix(
+            &mut reduced.model,
+            start.map(|s| s.primal.as_slice()),
+            options.tolerances.feasibility,
+            &Budget {
+                pivots: admission_work.1,
+                ..budget
+            },
+        )?
+    } else {
+        dominated::Stats::default()
+    };
+    presolve_stats
+        .changes
+        .record(domain::Reason::Dual, dominance.fixed);
     let removed_rows = model.m() + symmetry_rows - reduced.model.m();
     let ordered = if solver.settings.ordered_group_cuts && model.is_mip() {
         let budget = Budget {
@@ -909,6 +936,9 @@ pub(crate) fn solve_observed(
             controls.iteration_limit = controls
                 .iteration_limit
                 .map(|n| n.saturating_sub(first.pivots));
+            controls.root_heuristic_pivot_limit = controls
+                .root_heuristic_pivot_limit
+                .map(|cap| cap.saturating_sub(first.heuristic_pivots));
             let second = rootcuts::run(
                 &mut reduced.model,
                 model,
@@ -924,12 +954,23 @@ pub(crate) fn solve_observed(
             first.nodes += second.nodes;
             first.pivots += second.pivots;
             first.gmi += second.gmi;
+            first.affine_gmi_rows += second.affine_gmi_rows;
+            first.affine_gmi_slacks += second.affine_gmi_slacks;
+            first.probe_affine_links += second.probe_affine_links;
+            first.probe_affine_selected += second.probe_affine_selected;
+            first.cut_seconds += second.cut_seconds;
+            first.selection_seconds += second.selection_seconds;
+            first.tableau_solves += second.tableau_solves;
+            first.heuristic_pivots += second.heuristic_pivots;
             first.mir += second.mir;
             first.flow_covers += second.flow_covers;
             first.path += second.path;
+            first.path_work.add(&second.path_work);
             first.covers += second.covers;
             first.lifted += second.lifted;
             first.pruned += second.pruned;
+            let previous_pool = std::mem::replace(&mut first.cut_pool, second.cut_pool);
+            first.cut_pool.carry_root_cuts(previous_pool);
             first.mixed_root.applied += second.mixed_root.applied;
             if let Some(b) = second.bound {
                 first.bound = Some(first.bound.map_or(b, |old| {
@@ -1015,6 +1056,7 @@ pub(crate) fn solve_observed(
                 reduced.model = before;
                 advanced_stats.bound = None;
                 advanced_stats.stop = "preserve_start";
+                advanced_stats.cut_pool = cutpool::Pool::default();
             } else {
                 return original_after_preprocessing(
                     solver,
@@ -1046,6 +1088,9 @@ pub(crate) fn solve_observed(
     settings.balance_chain_cuts = crate::BalanceChainCuts::Off;
     settings.coefficient_tightening = false;
     settings.dual_presolve = false;
+    settings.parallel_row_presolve = false;
+    settings.implied_integer_presolve = false;
+    settings.monotone_dual_fixing = false;
     settings.gmi_cuts = false;
     settings.mir_cuts = false;
     settings.flow_cover_cuts = false;
@@ -1096,6 +1141,7 @@ pub(crate) fn solve_observed(
         model,
         pilot,
         known_bound,
+        std::mem::take(&mut advanced_stats.cut_pool),
     )?;
     if let Some((_, rounds)) = result
         .backend
@@ -1234,6 +1280,12 @@ pub(crate) fn solve_observed(
             .effective_options
             .push((format!("diagnostics.{key}"), value));
     }
+    if solver.settings.mip_diagnostics || solver.settings.root_heuristic_pivot_limit.is_some() {
+        result.backend.effective_options.push((
+            "diagnostics.root_heuristic_pivots".into(),
+            advanced_stats.heuristic_pivots.to_string(),
+        ));
+    }
     if let Some(policy) = policy {
         result.backend.effective_options.push((
             "diagnostics.adaptive_root_family".into(),
@@ -1245,6 +1297,20 @@ pub(crate) fn solve_observed(
         ));
     }
     if let Some([rows, columns, nnz, fixed]) = presolved_dimensions.filter(|_| model.is_mip()) {
+        result.backend.effective_options.extend([
+            (
+                "diagnostics.root_cut_seconds".into(),
+                advanced_stats.cut_seconds.to_string(),
+            ),
+            (
+                "diagnostics.root_cut_selection_seconds".into(),
+                advanced_stats.selection_seconds.to_string(),
+            ),
+            (
+                "diagnostics.root_cut_tableau_solves".into(),
+                advanced_stats.tableau_solves.to_string(),
+            ),
+        ]);
         for (family, work) in [
             ("gmi", advanced_stats.gmi_work),
             (
@@ -1373,11 +1439,103 @@ pub(crate) fn solve_observed(
                 .push((format!("diagnostics.{key}"), value.to_string()));
         }
     }
+    if solver.settings.implied_integer_presolve && model.is_mip() {
+        result
+            .backend
+            .effective_options
+            .push(("implied_integer_presolve".into(), "true".into()));
+        result.backend.effective_options.push((
+            "diagnostics.implied_integers".into(),
+            presolve_stats.implied_integers.to_string(),
+        ));
+    }
+    if solver.settings.parallel_row_presolve && model.is_mip() {
+        result
+            .backend
+            .effective_options
+            .push(("parallel_row_presolve".into(), "true".into()));
+        result.backend.effective_options.push((
+            "diagnostics.parallel_rows_merged".into(),
+            presolve_stats.parallel_rows.to_string(),
+        ));
+    }
+    if solver.settings.monotone_dual_fixing && model.is_mip() {
+        result
+            .backend
+            .effective_options
+            .push(("monotone_dual_fixing".into(), "true".into()));
+        result.backend.effective_options.push((
+            "diagnostics.monotone_columns_fixed".into(),
+            presolve_stats.monotone_fixed.to_string(),
+        ));
+    }
+    if solver.settings.dominated_column_presolve && model.is_mip() {
+        for (key, value) in [
+            ("dominated_column_tests", dominance.tests),
+            ("dominated_columns_fixed", dominance.fixed),
+        ] {
+            result
+                .backend
+                .effective_options
+                .push((format!("diagnostics.{key}"), value.to_string()));
+        }
+    }
+    if (solver.settings.mip_implications || solver.settings.monotone_dual_fixing) && model.is_mip()
+    {
+        result.backend.effective_options.extend([
+            (
+                "diagnostics.global_presolve_primal_changes".into(),
+                presolve_stats.changes.primal.to_string(),
+            ),
+            (
+                "diagnostics.global_presolve_dual_changes".into(),
+                presolve_stats.changes.dual.to_string(),
+            ),
+        ]);
+    }
     if solver.settings.path_cuts && model.is_mip() {
         result.backend.effective_options.push((
             "diagnostics.path_cuts".into(),
             advanced_stats.path.to_string(),
         ));
+        if solver.settings.path_cut_strategy == "transformed" {
+            for (key, value) in [
+                ("path_aggregates", advanced_stats.path_work.aggregates),
+                ("path_affine_slacks", advanced_stats.path_work.affine_slacks),
+                ("path_complements", advanced_stats.path_work.complements),
+                ("path_exact_work", advanced_stats.path_work.work),
+            ] {
+                result
+                    .backend
+                    .effective_options
+                    .push((format!("diagnostics.{key}"), value.to_string()));
+            }
+        }
+    }
+    if solver.settings.gmi_affine_bounds && model.is_mip() {
+        for (key, value) in [
+            ("gmi_affine_rows", advanced_stats.affine_gmi_rows),
+            ("gmi_affine_slacks", advanced_stats.affine_gmi_slacks),
+        ] {
+            result
+                .backend
+                .effective_options
+                .push((format!("diagnostics.{key}"), value.to_string()));
+        }
+    }
+    if solver.settings.probing_affine_bounds && model.is_mip() {
+        for (key, value) in [
+            ("probe_affine_links", advanced_stats.probe_affine_links),
+            (
+                "probe_affine_selected",
+                advanced_stats.probe_affine_selected,
+            ),
+        ] {
+            result
+                .backend
+                .effective_options
+                .push((format!("diagnostics.{key}"), value.to_string()));
+        }
     }
     if solver.settings.clique_cuts && model.is_mip() {
         for (key, value) in [
@@ -1548,6 +1706,7 @@ fn original_after_preprocessing(
         model,
         pilot,
         chain.bound,
+        cutpool::Pool::default(),
     )?;
     if solver.settings.mip_diagnostics && model.is_mip() {
         r.backend.effective_options.push((

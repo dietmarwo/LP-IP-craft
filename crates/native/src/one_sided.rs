@@ -82,6 +82,8 @@ pub(crate) struct Certificates {
     margin_pivots: u64,
     pub farkas_verified: u64,
     pub farkas_rejected: u64,
+    farkas_repair_checks: u64,
+    farkas_repaired: u64,
     pub unresolved_nodes: u64,
     first_failure: Option<String>,
     root_source: Option<&'static str>,
@@ -93,6 +95,62 @@ struct CheckedPrices {
 }
 
 impl Certificates {
+    fn repair_farkas(
+        &mut self,
+        node: &Node<'_>,
+        prices: &[f64],
+        budget: &Budget<'_>,
+    ) -> Result<bool> {
+        const CHECK_LIMIT: u64 = 64;
+        let size = node
+            .model
+            .n()
+            .saturating_add(node.model.m())
+            .saturating_add(node.model.nnz());
+        if size > 32_768 || self.farkas_repair_checks >= CHECK_LIMIT || budget.stop().is_some() {
+            return Ok(false);
+        }
+        let maximum = prices.iter().map(|x| x.abs()).fold(0., f64::max);
+        if maximum == 0. {
+            return Ok(false);
+        }
+        let rows = node.model.rows();
+        let mut repaired = vec![0.; prices.len()];
+        // Each grid only proposes multipliers. The verifier still determines
+        // their sign on open endpoints and the exact/conservative margin.
+        for grid in [1., 16., 256., 65_536., 4_294_967_296.] {
+            for sign in [1., -1.] {
+                if self.farkas_repair_checks >= CHECK_LIMIT || budget.stop().is_some() {
+                    return Ok(false);
+                }
+                let mut nonzero = false;
+                for (i, (target, price)) in repaired.iter_mut().zip(prices).enumerate() {
+                    let y = ((sign * price / maximum) * grid).round() / grid;
+                    *target = if (y > 0. && rows.lower[i].is_finite())
+                        || (y < 0. && rows.upper[i].is_finite())
+                    {
+                        nonzero = true;
+                        y
+                    } else {
+                        0.
+                    };
+                }
+                if !nonzero {
+                    continue;
+                }
+                self.farkas_repair_checks += 1;
+                if let Some(bound) = checked_farkas(node, &repaired, budget)? {
+                    self.farkas_repaired += 1;
+                    #[cfg(feature = "decision-capture")]
+                    capture(node, bound, "farkas", &repaired);
+                    let _ = bound;
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Prices from an auxiliary objective are advice. Every candidate is
     /// evaluated against this node's actual objective and original-unit box.
     pub fn bound(
@@ -317,6 +375,8 @@ impl Certificates {
                 ("margin_pivots", self.margin_pivots),
                 ("farkas_verified", self.farkas_verified),
                 ("farkas_rejected", self.farkas_rejected),
+                ("farkas_repair_checks", self.farkas_repair_checks),
+                ("farkas_repaired", self.farkas_repaired),
                 ("unresolved_nodes", self.unresolved_nodes),
             ]
             .map(|(key, value)| (format!("diagnostics.one_sided_{key}"), value.to_string())),
@@ -460,25 +520,37 @@ fn exact_bound(node: &Node<'_>, prices: &[f64], farkas: bool, budget: &Budget<'_
     total.bracket().map(|v| v.0)
 }
 
-pub(crate) fn infeasible(node: &Node<'_>, lp: &Lp, budget: &Budget<'_>) -> Result<bool> {
+fn checked_farkas(node: &Node<'_>, prices: &[f64], budget: &Budget<'_>) -> Result<Option<f64>> {
+    let margin = safe_farkas_margin(node.model, node.bounds, prices)?;
+    let exact = (margin.status == SafeBoundStatus::UnboundedVariable && budget.stop().is_none())
+        .then(|| exact_bound(node, prices, true, budget))
+        .flatten();
+    Ok(margin.bound.or(exact).filter(|&b| b > 0.))
+}
+
+pub(crate) fn infeasible(
+    node: &Node<'_>,
+    lp: &Lp,
+    budget: &Budget<'_>,
+    recovery: Option<&mut Certificates>,
+) -> Result<bool> {
     let Some(mut prices) = lp.infeasibility_prices(node.model) else {
         return Ok(false);
     };
     for _ in 0..2 {
-        let margin = safe_farkas_margin(node.model, node.bounds, &prices)?;
-        let exact = (margin.status == SafeBoundStatus::UnboundedVariable
-            && budget.stop().is_none())
-        .then(|| exact_bound(node, &prices, true, budget))
-        .flatten();
-        if let Some(b) = margin.bound.or(exact).filter(|&b| b > 0.) {
+        if let Some(bound) = checked_farkas(node, &prices, budget)? {
             #[cfg(feature = "decision-capture")]
-            capture(node, b, "farkas", &prices);
-            let _ = b;
+            capture(node, bound, "farkas", &prices);
+            let _ = bound;
             return Ok(true);
         }
         prices.iter_mut().for_each(|y| *y = -*y);
     }
-    Ok(false)
+    if let Some(recovery) = recovery.filter(|_| budget.settings.one_sided_farkas_repair) {
+        recovery.repair_farkas(node, &prices, budget)
+    } else {
+        Ok(false)
+    }
 }
 
 /// Verify a binary64 recession vector without ignoring tiny adverse terms.
@@ -550,5 +622,65 @@ fn capture(node: &Node<'_>, bound: f64, source: &str, prices: &[f64]) {
                 capture::floats(prices),
             ),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lp_ip_craft::{CancellationToken, CsrMatrix, ModelData, Sense, VariableKind};
+    use std::time::Instant;
+
+    #[test]
+    fn rounded_farkas_prices_require_a_positive_checked_margin() {
+        let cancel = CancellationToken::default();
+        let settings = NativeOptions {
+            one_sided_farkas_repair: true,
+            ..Default::default()
+        };
+        let budget = Budget {
+            start: Instant::now(),
+            settings: &settings,
+            cancel: &cancel,
+            pivots: 0,
+        };
+        for extra_side in [true, false] {
+            for upper in [1., 2.] {
+                let (lower_side, upper_side) = if extra_side {
+                    (f64::NEG_INFINITY, 4.)
+                } else {
+                    (0., f64::INFINITY)
+                };
+                let model = Model::new(ModelData {
+                    sense: Sense::Minimize,
+                    objective: vec![0.; 2],
+                    objective_offset: 0.,
+                    variables: Bounds::new(vec![0.; 2], vec![f64::INFINITY, 1.]),
+                    kinds: vec![VariableKind::Continuous, VariableKind::Binary],
+                    matrix: CsrMatrix::from_dense(3, 2, &[1., 0., 1., 0., 1., 1.]).unwrap(),
+                    rows: Bounds::new(
+                        vec![2., f64::NEG_INFINITY, lower_side],
+                        vec![f64::INFINITY, upper, upper_side],
+                    ),
+                })
+                .unwrap();
+                let node = Node {
+                    model: &model,
+                    bounds: model.variables(),
+                    #[cfg(feature = "decision-capture")]
+                    index: 0,
+                    depth: 0,
+                };
+                let prices = [1., -1., f64::EPSILON];
+                assert_eq!(checked_farkas(&node, &prices, &budget).unwrap(), None);
+                let mut certs = Certificates::default();
+                assert_eq!(
+                    certs.repair_farkas(&node, &prices, &budget).unwrap(),
+                    upper == 1.
+                );
+                assert_eq!(certs.farkas_repaired, u64::from(upper == 1.));
+                assert!(certs.farkas_repair_checks > 0);
+            }
+        }
     }
 }

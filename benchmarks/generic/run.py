@@ -164,10 +164,15 @@ def native(content, profile, cap):
     effective = dict(result.backend.effective_options)
     diagnostics = {k[len("diagnostics."):]: v for k, v in effective.items() if k.startswith("diagnostics.")}
     keep = ("restarts", "restart_fixed_columns", "clique_cuts", "path_cuts", "rins_calls", "rins_found",
-            "node_selections_hybrid", "node_selections_plunge", "failure_site")
+            "node_selections_hybrid", "node_selections_plunge", "failure_site",
+            "node_separation_active", "node_cut_rounds", "node_cuts_added",
+            "node_cuts_from_root", "node_cuts_expired", "node_cut_exact_work",
+            "node_cut_extend_failures")
     return dict(status=result.status, objective=None if audit is None else audit.objective,
                 feasible=None if audit is None else audit.feasible_candidate,
-                bound=result.best_bound, nodes=result.nodes, wall=wall,
+                bound=result.best_bound, nodes=result.nodes, pivots=result.iterations, wall=wall,
+                conversion_seconds=result.backend.conversion_seconds,
+                solve_seconds=result.backend.solve_seconds, check_seconds=result.backend.check_seconds,
                 diagnostics=diagnostics if ALL_DIAGNOSTICS else {k: diagnostics[k] for k in keep if k in diagnostics})
 
 
@@ -231,7 +236,10 @@ def solve(args):
                           else highs(content, overrides, args.cap))
         except Exception as error:  # an unsupported model is a result, not a crash
             record.update(status="error", message=str(error)[:200], wall=args.cap)
-        record["proof"] = record["status"] in ("optimal", "infeasible") and record["wall"] <= args.cap
+        record["proof"] = record["wall"] <= args.cap and (
+            record["status"] == "infeasible" or
+            (record["status"] == "optimal" and (args.arm == "highs" or record["feasible"]))
+        )
         print(json.dumps(record), flush=True)
 
 
