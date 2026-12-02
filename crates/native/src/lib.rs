@@ -11,6 +11,7 @@ mod boxed;
 mod certified_cuts;
 mod choice_mass;
 mod choice_route;
+mod cliques;
 mod components;
 mod cuts;
 #[cfg(feature = "decision-capture")]
@@ -18,6 +19,7 @@ mod decision_capture;
 mod dense;
 mod diagnostics;
 mod dyadic;
+mod frontier;
 mod ft;
 mod group_conflicts;
 mod grouped;
@@ -332,9 +334,38 @@ pub struct NativeOptions {
     pub choice_route_restarts: usize,
     /// LP solves the root heuristics may use, 0 through 128.
     pub heuristic_lp_calls: usize,
-    /// Pseudocost score: `weighted_sum` (0.8 min + 0.2 max, the default) or
-    /// `product`.
+    /// Pseudocost score: `weighted_sum` (0.8 min + 0.2 max, the default),
+    /// `product`, or `highs`: the normalized product of the down and up
+    /// pseudocost gains plus small inference and cutoff terms, as in HiGHS.
     pub branching_score: String,
+    /// Run RINS every this many tree nodes once an incumbent exists: the
+    /// sub-MIP that fixes every integer column whose node LP value agrees
+    /// with the incumbent, when at least half of them agree. Zero (the
+    /// default) disables it. Its pivots stay within 5% of the search's
+    /// pivots plus 10000, as HiGHS's `mip_heuristic_effort` default.
+    pub rins_interval: u64,
+    /// Root restart: when the root stage (root heuristics with
+    /// `mixed_root_rounds` or `root_probe_limit`) has fixed at least this
+    /// fraction of the free integer columns, MIP presolve and the root stage
+    /// run once more on the fixed model, as HiGHS restarts (it uses 0.025
+    /// and 0.10). Zero (the default) disables it.
+    pub restart_fixing_rate: f64,
+    /// Root c-MIR cuts on aggregations of up to six rows that cancel
+    /// continuous columns strictly inside their bounds (HiGHS's path
+    /// separator), derived exactly like `mir_cuts`.
+    pub path_cuts: bool,
+    /// Root clique cuts from a conflict graph of binary literals extracted
+    /// from the rows, for at most `mip_cut_rounds` rounds.
+    pub clique_cuts: bool,
+    /// Open-node selection: `best_bound` (the default) or `hybrid`, which
+    /// takes the node with the smallest `0.5 · bound + 0.5 · estimate` and
+    /// every tenth time the best-bound node.
+    pub node_selection: String,
+    /// After a node is taken from the queue, at most this many nodes of its
+    /// subtree are processed depth-first (dives and plunges to the newest
+    /// open sibling) before the queue rule applies again. Zero keeps the
+    /// child dives only.
+    pub plunge_limit: usize,
     /// Floor on the branching step when normalizing pseudocost gains, in
     /// 0..=0.5; zero keeps the unclamped gain.
     pub pseudocost_min_step: f64,
@@ -524,6 +555,12 @@ impl Default for NativeOptions {
             choice_route_restarts: 1,
             heuristic_lp_calls: 16,
             branching_score: "weighted_sum".into(),
+            clique_cuts: false,
+            path_cuts: false,
+            restart_fixing_rate: 0.,
+            rins_interval: 0,
+            node_selection: "best_bound".into(),
+            plunge_limit: 0,
             pseudocost_min_step: 0.,
             branch_trace_limit: 0,
             root_cut_rounds: 2,
@@ -669,8 +706,21 @@ impl NativeOptions {
                 "branch_trace_limit must be at most 256",
             ),
             (
-                ["weighted_sum", "product"].contains(&self.branching_score.as_str()),
-                "branching_score must be weighted_sum or product",
+                ["weighted_sum", "product", "highs"].contains(&self.branching_score.as_str()),
+                "branching_score must be weighted_sum, product or highs",
+            ),
+            (
+                ["best_bound", "hybrid"].contains(&self.node_selection.as_str()),
+                "node_selection must be best_bound or hybrid",
+            ),
+            (
+                self.plunge_limit <= 100_000,
+                "plunge_limit must be at most 100000",
+            ),
+            (
+                self.restart_fixing_rate.is_finite()
+                    && (0.0..=1.0).contains(&self.restart_fixing_rate),
+                "restart_fixing_rate must be finite in 0..=1",
             ),
             (
                 self.pseudocost_min_step.is_finite()
@@ -1502,6 +1552,9 @@ struct Node {
     bound: Option<f64>,
     basis: Option<Arc<Basis>>,
     origin: Option<Origin>,
+    /// The parent's pseudocost estimate of the best integer objective below
+    /// it; only `node_selection = hybrid` reads it.
+    estimate: Option<f64>,
 }
 
 /// How a child was created, to learn pseudocosts once it is solved.
@@ -1521,6 +1574,16 @@ struct Pseudocosts {
     total: [f64; 2],
     total_count: [u32; 2],
     min_step: f64,
+    /// Bound changes that propagation made after a branch, summed and
+    /// counted by variable and direction; they only feed `branching_score =
+    /// highs`.
+    inferences: Vec<[f64; 2]>,
+    inference_count: Vec<[u32; 2]>,
+    inference_total: f64,
+    inference_total_count: u32,
+    /// Children that were infeasible or cut off by bound.
+    cutoffs: Vec<[u32; 2]>,
+    cutoff_total: u32,
 }
 impl Pseudocosts {
     fn new(n: usize) -> Self {
@@ -1530,7 +1593,53 @@ impl Pseudocosts {
             total: [0.0; 2],
             total_count: [0; 2],
             min_step: 0.,
+            inferences: vec![[0.0; 2]; n],
+            inference_count: vec![[0; 2]; n],
+            inference_total: 0.,
+            inference_total_count: 0,
+            cutoffs: vec![[0; 2]; n],
+            cutoff_total: 0,
         }
+    }
+    fn infer(&mut self, origin: Origin, changes: usize) {
+        let d = usize::from(origin.up);
+        self.inferences[origin.j][d] += changes as f64;
+        self.inference_count[origin.j][d] += 1;
+        self.inference_total += changes as f64;
+        self.inference_total_count += 1;
+    }
+    fn cutoff(&mut self, origin: Origin) {
+        self.cutoffs[origin.j][usize::from(origin.up)] += 1;
+        self.cutoff_total += 1;
+    }
+    /// HiGHS's branching score (`HighsPseudocost::getScore`) without the
+    /// conflict term: each statistic is the product of its down and up
+    /// values normalized by the squared mean and mapped by
+    /// `s ↦ 1 − 1/(1 + s)`; cost has weight 1, cutoff rate and inferences
+    /// 1e-4 each.
+    fn highs_score(&self, j: usize, down_cost: f64, up_cost: f64) -> f64 {
+        const MIN: f64 = 1e-6;
+        let map = |s: f64| 1.0 - 1.0 / (1.0 + s);
+        let samples = self.total_count[0] + self.total_count[1];
+        let mean = if samples > 0 {
+            (self.total[0] + self.total[1]) / f64::from(samples)
+        } else {
+            1.
+        };
+        let cost = down_cost.max(MIN) * up_cost.max(MIN) / (mean * mean).max(MIN);
+        let average = |sum: f64, n: u32| if n > 0 { sum / f64::from(n) } else { 0. };
+        let inference_mean = average(self.inference_total, self.inference_total_count);
+        let inference = average(self.inferences[j][0], self.inference_count[j][0]).max(MIN)
+            * average(self.inferences[j][1], self.inference_count[j][1]).max(MIN)
+            / (inference_mean * inference_mean).max(MIN);
+        let rate = |d: usize| {
+            let c = f64::from(self.cutoffs[j][d]);
+            c / (c + f64::from(self.count[j][d])).max(1.)
+        };
+        let total_rate = f64::from(self.cutoff_total)
+            / (f64::from(self.cutoff_total) + f64::from(samples)).max(1.);
+        let cutoff = rate(0).max(MIN) * rate(1).max(MIN) / (total_rate * total_rate).max(MIN);
+        map(cost) + 1e-4 * (map(cutoff) + map(inference))
     }
     fn record(&mut self, origin: Origin, objective: f64) {
         let gain =
@@ -1560,28 +1669,20 @@ impl Pseudocosts {
     }
 }
 
-/// Open node ordered for best-bound selection: smaller bound first, then
-/// deeper, then newer.
-struct Open {
-    key: f64,
-    serial: u64,
-    node: Node,
-}
-
 /// Observational lower bound in internally minimized objective units. The
 /// heap puts every missing bound first; no scan or estimate is needed.
 fn diagnostic_frontier_bound(
     closed: f64,
     all_closed_known: bool,
-    open: &std::collections::BinaryHeap<Open>,
+    open: &frontier::Frontier<Node>,
     current: Option<Option<f64>>,
 ) -> Option<f64> {
     if !all_closed_known {
         return None;
     }
     let mut bound = closed;
-    if let Some(node) = open.peek() {
-        bound = bound.min(node.node.bound?);
+    if let Some(node) = open.peek_bound() {
+        bound = bound.min(node.bound?);
     }
     if let Some(node_bound) = current {
         bound = bound.min(node_bound?);
@@ -1631,25 +1732,9 @@ fn gap_reached(
         ))
 }
 
-impl PartialEq for Open {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other).is_eq()
-    }
-}
-impl Eq for Open {}
-impl PartialOrd for Open {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for Open {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        other
-            .key
-            .total_cmp(&self.key)
-            .then(self.node.depth.cmp(&other.node.depth))
-            .then(self.serial.cmp(&other.serial))
-    }
+/// Queues an open node under its bound `key`.
+fn queue(open: &mut frontier::Frontier<Node>, key: f64, serial: u64, node: Node) {
+    open.push(key, node.depth, node.estimate, serial, node);
 }
 
 /// Memory for basis snapshots held by open nodes; beyond it, open nodes
@@ -1711,6 +1796,10 @@ struct Counters {
     unweighted_retries: u64,
     unverified_infeasible: u64,
     heuristic_candidates: u64,
+    rins_calls: u64,
+    rins_found: u64,
+    rins_nodes: u64,
+    rins_pivots: u64,
     pruned_nodes: u64,
     propagated_infeasible: u64,
     implied_bounds: u64,
@@ -1958,7 +2047,10 @@ impl NativeSolver {
             path: Vec::new(),
             previous: Vec::new(),
         };
-        let mut open = std::collections::BinaryHeap::new();
+        let mut open = frontier::Frontier::<Node>::new(settings.node_selection == "hybrid");
+        // Plunging: the serial of the last node taken from the queue and the
+        // nodes processed since.
+        let (mut plunge_floor, mut plunge_nodes) = (0u64, 0usize);
         let (mut serial, mut snapshot_bytes) = (0u64, 0usize);
         let mut dive = Some(Node {
             branch: None,
@@ -1966,6 +2058,7 @@ impl NativeSolver {
             bound: if one_sided { known_bound } else { None },
             basis: None,
             origin: None,
+            estimate: None,
         });
         let probe_structure = settings
             .scalable_branching
@@ -2014,18 +2107,33 @@ impl NativeSolver {
             let mut node = match dive.take() {
                 Some(node) => {
                     consecutive_dive += 1;
+                    plunge_nodes += 1;
                     node
                 }
-                None => match open.pop() {
-                    Some(Open { node, .. }) => {
-                        consecutive_dive = 0;
-                        if let Some(basis) = &node.basis {
-                            snapshot_bytes -= basis.bytes();
+                None => {
+                    let plunged = (settings.plunge_limit > 0
+                        && plunge_nodes < settings.plunge_limit)
+                        .then(|| open.pop_newest(plunge_floor))
+                        .flatten();
+                    let popped = if plunged.is_some() {
+                        plunge_nodes += 1;
+                        plunged
+                    } else {
+                        plunge_floor = serial;
+                        plunge_nodes = 0;
+                        open.pop()
+                    };
+                    match popped {
+                        Some(node) => {
+                            consecutive_dive = 0;
+                            if let Some(basis) = &node.basis {
+                                snapshot_bytes -= basis.bytes();
+                            }
+                            node
                         }
-                        node
+                        None => break,
                     }
-                    None => break,
-                },
+                }
             };
             let stop = budget
                 .stop()
@@ -2053,11 +2161,12 @@ impl NativeSolver {
             if let Some(s) = stop {
                 status = s;
                 serial += 1;
-                open.push(Open {
-                    key: node.bound.unwrap_or(f64::NEG_INFINITY),
+                queue(
+                    &mut open,
+                    node.bound.unwrap_or(f64::NEG_INFINITY),
                     serial,
                     node,
-                });
+                );
                 break;
             }
             let pop_bound = match (node.bound, known_bound) {
@@ -2200,6 +2309,12 @@ impl NativeSolver {
                 );
                 if feasible && node_box.changed.len() != prior {
                     feasible = domain.apply(&mut node_box.bounds, &mut node_box.changed, &budget);
+                }
+            }
+            if let Some(origin) = node.origin {
+                pseudocosts.infer(origin, node_box.changed.len() - before);
+                if !feasible {
+                    pseudocosts.cutoff(origin);
                 }
             }
             if !feasible {
@@ -2439,6 +2554,9 @@ impl NativeSolver {
             }
             let checks = Instant::now();
             if let Some(bound) = cutoff {
+                if let Some(origin) = node.origin {
+                    pseudocosts.cutoff(origin);
+                }
                 if settings.proof_conflict_limit > 0 && result.nodes % 16 == 0 {
                     conflicts.learn(
                         model,
@@ -2493,6 +2611,9 @@ impl NativeSolver {
                 continue;
             }
             if s == Status::Infeasible {
+                if let Some(origin) = node.origin {
+                    pseudocosts.cutoff(origin);
+                }
                 if model.is_mip() && result.nodes == 1 {
                     status = if result.candidate.is_some() {
                         failure_site = Some("root_lp_infeasible_with_incumbent");
@@ -2593,14 +2714,15 @@ impl NativeSolver {
                     failure_site = Some("node_lp_numerical_failure");
                 }
                 serial += 1;
-                open.push(Open {
-                    key: node.bound.unwrap_or(f64::NEG_INFINITY),
+                queue(
+                    &mut open,
+                    node.bound.unwrap_or(f64::NEG_INFINITY),
                     serial,
-                    node: Node {
+                    Node {
                         basis: None,
                         ..node
                     },
-                });
+                );
                 break;
             }
             let checked = checked_solution.is_some();
@@ -2732,6 +2854,33 @@ impl NativeSolver {
                     pool.rounding_trials_left.saturating_sub(1)
                 };
             }
+            if branch.is_some()
+                && settings.rins_interval > 0
+                && result.nodes % settings.rins_interval == 0
+                && counters.rins_pivots <= budget.pivots / 20 + 10_000
+            {
+                if let Some(incumbent) = result.candidate.clone() {
+                    let before = budget.pivots;
+                    if let Some((point, nodes)) =
+                        rins(model, &root, &x, &incumbent, options, &mut budget)?
+                    {
+                        counters.rins_nodes += nodes;
+                        let improves = check::evaluate(model, &point, &options.tolerances)
+                            .is_ok_and(|e| {
+                                result.evaluation.as_ref().is_none_or(|old| {
+                                    oriented(model, e.objective) < oriented(model, old.objective)
+                                })
+                            });
+                        if improves
+                            && consider(model, point, options, &mut result, &mut pool, "rins")?
+                        {
+                            counters.rins_found += 1;
+                        }
+                    }
+                    counters.rins_calls += 1;
+                    counters.rins_pivots += budget.pivots - before;
+                }
+            }
             if node.depth == 0 {
                 if let Some(trace) = &mut pool.pilot {
                     trace.skip = if branch.is_some() {
@@ -2818,11 +2967,7 @@ impl NativeSolver {
             {
                 node.bound = bound;
                 serial += 1;
-                open.push(Open {
-                    key: bound.unwrap_or(f64::NEG_INFINITY),
-                    serial,
-                    node,
-                });
+                queue(&mut open, bound.unwrap_or(f64::NEG_INFINITY), serial, node);
                 status = if stop_after_root {
                     Status::Unknown
                 } else {
@@ -3104,6 +3249,23 @@ impl NativeSolver {
                     .map_or([None; 2], |(_, v)| *v);
                 let (l, u) = (node_bounds.lower[j], node_bounds.upper[j]);
                 let (floor, ceil) = (x[j].floor(), x[j].ceil());
+                // HiGHS's best estimate (`computeBestEstimate`): the LP value
+                // plus, per fractional integer, the cheaper pseudocost side.
+                let estimate = (settings.node_selection == "hybrid").then(|| {
+                    objective
+                        + oriented(model, model.objective_offset())
+                        + (0..model.n())
+                            .filter(|&k| {
+                                model.kinds()[k].is_integral()
+                                    && (x[k] - x[k].round()).abs() > options.tolerances.integrality
+                            })
+                            .map(|k| {
+                                let down = pseudocosts.estimate(k, false) * (x[k] - x[k].floor());
+                                let up = pseudocosts.estimate(k, true) * (x[k].ceil() - x[k]);
+                                down.min(up)
+                            })
+                            .sum::<f64>()
+                });
                 let mut child = |lower: f64, upper: f64, up: bool| {
                     let child_bound = match (bound, sides[usize::from(up)]) {
                         (Some(a), Some(b)) => Some(a.max(b)),
@@ -3151,6 +3313,7 @@ impl NativeSolver {
                         depth: node.depth + 1,
                         bound: child_bound,
                         basis: None,
+                        estimate,
                         origin: Some(Origin {
                             j,
                             up,
@@ -3182,11 +3345,12 @@ impl NativeSolver {
                         snapshot_bytes += size;
                     }
                     serial += 1;
-                    open.push(Open {
-                        key: other.bound.unwrap_or(f64::NEG_INFINITY),
+                    queue(
+                        &mut open,
+                        other.bound.unwrap_or(f64::NEG_INFINITY),
                         serial,
-                        node: other,
-                    });
+                        other,
+                    );
                 }
                 match next {
                     // A bounded dive returns to the best-bound queue.
@@ -3205,11 +3369,12 @@ impl NativeSolver {
                             snapshot_bytes += size;
                         }
                         serial += 1;
-                        open.push(Open {
-                            key: next.bound.unwrap_or(f64::NEG_INFINITY),
+                        queue(
+                            &mut open,
+                            next.bound.unwrap_or(f64::NEG_INFINITY),
                             serial,
-                            node: next,
-                        });
+                            next,
+                        );
                     }
                     next => dive = next,
                 }
@@ -3349,15 +3514,12 @@ impl NativeSolver {
                             depth: node.depth + 1,
                             basis: None,
                             origin: None,
+                            estimate: node.estimate,
                         };
                         let down = child(node_bounds.lower[j], split);
                         let up = child(split + 1., node_bounds.upper[j]);
                         serial += 1;
-                        open.push(Open {
-                            key: bound.unwrap_or(f64::NEG_INFINITY),
-                            serial,
-                            node: down,
-                        });
+                        queue(&mut open, bound.unwrap_or(f64::NEG_INFINITY), serial, down);
                         dive = Some(up);
                         counters.leaf_resplits += 1;
                         continue;
@@ -3408,8 +3570,8 @@ impl NativeSolver {
             }
             if let Some(trace) = &mut pool.trace {
                 trace.finish_frontier(
-                    open.iter()
-                        .map(|o| o.node.bound)
+                    open.values()
+                        .map(|n| n.bound)
                         .chain(dive.iter().map(|n| n.bound)),
                     closed_bound,
                     all_bounds,
@@ -3417,7 +3579,7 @@ impl NativeSolver {
                     pool.upper,
                 );
             }
-            for o in open.iter().map(|o| &o.node).chain(dive.as_ref()) {
+            for o in open.values().chain(dive.as_ref()) {
                 if let Some(b) = o.bound {
                     closed_bound = closed_bound.min(b);
                 } else {
@@ -3574,6 +3736,31 @@ impl NativeSolver {
         if let Some(trace) = pool.trace.take() {
             trace.finish(&mut result, domain.statistics(), diagnostic_original, model);
         }
+        if settings.rins_interval > 0 {
+            for (key, value) in [
+                ("rins_calls", counters.rins_calls),
+                ("rins_found", counters.rins_found),
+                ("rins_nodes", counters.rins_nodes),
+                ("rins_pivots", counters.rins_pivots),
+            ] {
+                result
+                    .backend
+                    .effective_options
+                    .push((format!("diagnostics.{key}"), value.to_string()));
+            }
+        }
+        if settings.node_selection != "best_bound" || settings.plunge_limit > 0 {
+            for (key, value) in [
+                ("node_selections_best_bound", open.counts[0]),
+                ("node_selections_hybrid", open.counts[1]),
+                ("node_selections_plunge", open.counts[2]),
+            ] {
+                result
+                    .backend
+                    .effective_options
+                    .push((format!("diagnostics.{key}"), value.to_string()));
+            }
+        }
         if settings.branch_trace_limit > 0 {
             result.backend.effective_options.push((
                 "diagnostics.branch_trace".into(),
@@ -3598,6 +3785,58 @@ impl NativeSolver {
             .is_some_and(|t| result.backend.total_seconds > t);
         Ok(result)
     }
+}
+
+/// RINS (Danna, Rothberg and Le Pape 2005; HiGHS `HighsPrimalHeuristics::RINS`):
+/// the sub-MIP of `model` in the root box `root` in which every integer
+/// column whose LP value `x` rounds to the incumbent's value is fixed there.
+/// It runs only when at least half of the unfixed integer columns agree,
+/// with 500 nodes and the remaining limits. Returns the sub-MIP's best point
+/// (feasible for `model`, still checked by the caller) and its nodes.
+fn rins(
+    model: &Model,
+    root: &Bounds,
+    x: &[f64],
+    incumbent: &[f64],
+    options: &Options,
+    budget: &mut Budget<'_>,
+) -> Result<Option<(Vec<f64>, u64)>> {
+    let mut data = model.data().clone();
+    data.variables = root.clone();
+    let (mut free, mut fixed) = (0usize, 0usize);
+    for j in 0..model.n() {
+        if !model.kinds()[j].is_integral() || root.lower[j] == root.upper[j] {
+            continue;
+        }
+        let v = incumbent[j].round();
+        if (x[j] - v).abs() <= 1e-6 && root.lower[j] <= v && v <= root.upper[j] {
+            data.variables.lower[j] = v;
+            data.variables.upper[j] = v;
+            fixed += 1;
+        } else {
+            free += 1;
+        }
+    }
+    if free == 0 || fixed < free {
+        return Ok(None);
+    }
+    let mut s = packing::child_settings(budget.settings, budget.start);
+    s.node_limit = Some(500);
+    s.iteration_limit = budget
+        .settings
+        .iteration_limit
+        .map(|p| p.saturating_sub(budget.pivots));
+    s.mip_trace_limit = 0;
+    s.branch_trace_limit = 0;
+    let Ok(sub) = Model::new(data) else {
+        return Ok(None);
+    };
+    // A failed heuristic solve is not an error of the main search.
+    let Ok(r) = NativeSolver::new(s).solve(&sub, options, None, budget.cancel) else {
+        return Ok(None);
+    };
+    budget.pivots += r.iterations;
+    Ok(r.candidate.map(|c| (c, r.nodes)))
 }
 
 fn repair_leaf(
@@ -4118,6 +4357,8 @@ fn branching_variable(
                 let b = (pseudocosts.estimate(j, true) * (1.0 - down)).max(1e-6);
                 let score = if settings.branching_score == "product" {
                     a.sqrt() * b.sqrt()
+                } else if settings.branching_score == "highs" {
+                    pseudocosts.highs_score(j, a, b)
                 } else {
                     0.8 * a.min(b) + 0.2 * a.max(b)
                 };
@@ -4281,6 +4522,12 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
         ("choice_route_restarts", s.choice_route_restarts.to_string()),
         ("heuristic_lp_calls", s.heuristic_lp_calls.to_string()),
         ("branching_score", s.branching_score.to_string()),
+        ("clique_cuts", s.clique_cuts.to_string()),
+        ("path_cuts", s.path_cuts.to_string()),
+        ("restart_fixing_rate", s.restart_fixing_rate.to_string()),
+        ("rins_interval", s.rins_interval.to_string()),
+        ("node_selection", s.node_selection.to_string()),
+        ("plunge_limit", s.plunge_limit.to_string()),
         ("pseudocost_min_step", s.pseudocost_min_step.to_string()),
         ("branch_trace_limit", s.branch_trace_limit.to_string()),
         ("root_cut_rounds", s.root_cut_rounds.to_string()),

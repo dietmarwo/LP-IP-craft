@@ -133,6 +133,8 @@ jobs:
       # against HiGHS on random models and near misses they must not claim.
       - run: python benchmarks/milpbench/validate_structural.py subset --cases 400 --seed 1 > subset-sum-oracle.json
       - run: python benchmarks/milpbench/validate_structural.py slack --cases 300 --seed 1 > integral-slack-oracle.json
+      # The HiGHS-derived search options against HiGHS on random MIPs.
+      - run: python benchmarks/generic/validate_search.py --cases 1000 --seed 1 > search-options-oracle.json
       # The PGLib-UC eight-hour unit commitment (Test 4): block symmetry, the
       # sparse exact incumbent witness and its profile must still prove it.
       - name: Test 4 eight-hour proof

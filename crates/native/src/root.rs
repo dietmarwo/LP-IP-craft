@@ -433,12 +433,14 @@ pub(crate) fn solve_observed(
             && !solver.settings.gmi_cuts
             && !solver.settings.mir_cuts
             && !solver.settings.flow_cover_cuts
+            && !solver.settings.path_cuts
             && solver.settings.block_symmetry_bits == 0
             && solver.settings.lot_sizing_cut_rounds == 0
             && !solver.settings.root_heuristics
             && !solver.settings.grouped_heuristics
             && !solver.settings.ordered_group_cuts
             && !solver.settings.group_conflict_cuts
+            && !solver.settings.clique_cuts
             && solver.settings.choice_mass_rounds == 0
             && !solver.settings.choice_order_presolve
             && solver.settings.choice_route_passes == 0
@@ -683,6 +685,11 @@ pub(crate) fn solve_observed(
     } else {
         group_conflicts::Stats::default()
     };
+    let clique_stats = if solver.settings.clique_cuts && model.is_mip() {
+        cliques::run(&mut reduced.model, options, &solver.settings, cancel, began)?
+    } else {
+        cliques::Stats::default()
+    };
     if mode == BalanceChainCuts::Presolved {
         let pass = Instant::now();
         chain = balance_chain::analyze(&reduced.model, mode, false, &budget);
@@ -718,6 +725,7 @@ pub(crate) fn solve_observed(
         || solver.settings.gmi_cuts
         || solver.settings.mir_cuts
         || solver.settings.flow_cover_cuts
+        || solver.settings.path_cuts
         || solver.settings.root_heuristics
         || solver.settings.grouped_heuristics
         || solver.settings.choice_mass_rounds > 0
@@ -746,8 +754,8 @@ pub(crate) fn solve_observed(
         0
     };
     let (mut separation_nodes, mut separation_pivots) = admission_work;
-    separation_nodes += conflicts.nodes;
-    separation_pivots += conflicts.pivots;
+    separation_nodes += conflicts.nodes + clique_stats.nodes;
+    separation_pivots += conflicts.pivots + clique_stats.pivots;
     let mut directed_cuts = 0usize;
     let mut lifted_cuts = 0usize;
     let mut cut_work = 0usize;
@@ -843,6 +851,19 @@ pub(crate) fn solve_observed(
         || solver.settings.choice_order_presolve)
         && start.is_some())
     .then(|| reduced.model.clone());
+    let integer_fixed = |m: &Model| {
+        (0..m.n())
+            .filter(|&j| {
+                m.kinds()[j].is_integral() && m.variables().lower[j] == m.variables().upper[j]
+            })
+            .count()
+    };
+    let fixed_before_root = integer_fixed(&reduced.model);
+    let free_before_root = (0..reduced.model.n())
+        .filter(|&j| reduced.model.kinds()[j].is_integral())
+        .count()
+        - fixed_before_root;
+    let mut restart = None::<(usize, mip_presolve::Stats)>;
     let mut advanced_stats = if advanced && model.is_mip() {
         let remaining;
         let cut_settings = if admission_work.0 > 0 {
@@ -858,7 +879,7 @@ pub(crate) fn solve_observed(
         } else {
             &solver.settings
         };
-        rootcuts::run(
+        let mut first = rootcuts::run(
             &mut reduced.model,
             model,
             options,
@@ -869,7 +890,63 @@ pub(crate) fn solve_observed(
             policy.as_ref(),
             lot_sizing,
             pilot.as_deref_mut(),
-        )?
+        )?;
+        // Root restart (HiGHS `performRestart`): once the root stage has
+        // fixed enough integer columns, presolve the fixed model again and
+        // run the root stage on it once more. Fixings keep the seed (the
+        // root stage checks it), so the second stage starts from it.
+        let newly = integer_fixed(&reduced.model).saturating_sub(fixed_before_root);
+        if solver.settings.restart_fixing_rate > 0.
+            && free_before_root > 0
+            && newly as f64 >= solver.settings.restart_fixing_rate * free_before_root as f64
+            && !cancel.is_cancelled()
+        {
+            let presolved =
+                mip_presolve::run(&mut reduced.model, &solver.settings, options, cancel, began)?;
+            let seed = first.seed.clone().map(WarmStart::from_primal);
+            let mut controls = cut_settings.clone();
+            controls.node_limit = controls.node_limit.map(|n| n.saturating_sub(first.nodes));
+            controls.iteration_limit = controls
+                .iteration_limit
+                .map(|n| n.saturating_sub(first.pivots));
+            let second = rootcuts::run(
+                &mut reduced.model,
+                model,
+                options,
+                &controls,
+                seed.as_ref().or(start),
+                cancel,
+                began,
+                policy.as_ref(),
+                None,
+                pilot.as_deref_mut(),
+            )?;
+            first.nodes += second.nodes;
+            first.pivots += second.pivots;
+            first.gmi += second.gmi;
+            first.mir += second.mir;
+            first.flow_covers += second.flow_covers;
+            first.path += second.path;
+            first.covers += second.covers;
+            first.lifted += second.lifted;
+            first.pruned += second.pruned;
+            first.mixed_root.applied += second.mixed_root.applied;
+            if let Some(b) = second.bound {
+                first.bound = Some(first.bound.map_or(b, |old| {
+                    if model.sense() == Sense::Minimize {
+                        old.max(b)
+                    } else {
+                        old.min(b)
+                    }
+                }));
+            }
+            if second.seed.is_some() {
+                first.seed = second.seed;
+            }
+            first.stages.extend(second.stages);
+            restart = Some((newly, presolved));
+        }
+        first
     } else {
         rootcuts::Stats::default()
     };
@@ -972,11 +1049,13 @@ pub(crate) fn solve_observed(
     settings.gmi_cuts = false;
     settings.mir_cuts = false;
     settings.flow_cover_cuts = false;
+    settings.path_cuts = false;
     settings.lot_sizing_cut_rounds = 0;
     settings.root_heuristics = false;
     settings.grouped_heuristics = false;
     settings.ordered_group_cuts = false;
     settings.group_conflict_cuts = false;
+    settings.clique_cuts = false;
     settings.choice_mass_rounds = 0;
     settings.choice_order_presolve = false;
     settings.choice_route_passes = 0;
@@ -1272,6 +1351,42 @@ pub(crate) fn solve_observed(
             ("group_conflict_cuts", conflicts.added),
             ("group_conflict_duplicates", conflicts.duplicates),
             ("group_conflict_pivots", conflicts.pivots),
+        ] {
+            result
+                .backend
+                .effective_options
+                .push((format!("diagnostics.{key}"), value.to_string()));
+        }
+    }
+    if solver.settings.restart_fixing_rate > 0. && model.is_mip() {
+        let (fixed, presolved) = restart.unwrap_or_default();
+        for (key, value) in [
+            ("restarts", u64::from(fixed > 0)),
+            ("restart_fixed_columns", fixed as u64),
+            ("restart_free_columns", free_before_root as u64),
+            ("restart_presolve_bounds", presolved.bounds),
+            ("restart_presolve_redundant", presolved.redundant),
+        ] {
+            result
+                .backend
+                .effective_options
+                .push((format!("diagnostics.{key}"), value.to_string()));
+        }
+    }
+    if solver.settings.path_cuts && model.is_mip() {
+        result.backend.effective_options.push((
+            "diagnostics.path_cuts".into(),
+            advanced_stats.path.to_string(),
+        ));
+    }
+    if solver.settings.clique_cuts && model.is_mip() {
+        for (key, value) in [
+            ("clique_table_cliques", clique_stats.cliques),
+            ("clique_table_entries", clique_stats.entries),
+            ("clique_separation_rounds", clique_stats.rounds),
+            ("clique_cuts", clique_stats.added),
+            ("clique_duplicates", clique_stats.duplicates),
+            ("clique_pivots", clique_stats.pivots),
         ] {
             result
                 .backend

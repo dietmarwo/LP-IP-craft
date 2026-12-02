@@ -159,6 +159,12 @@ class NativeOptions:
     choice_route_restarts: int = 1
     heuristic_lp_calls: int = 16
     branching_score: str = "weighted_sum"
+    clique_cuts: bool = False
+    path_cuts: bool = False
+    restart_fixing_rate: float = 0.0
+    rins_interval: int = 0
+    node_selection: Literal["best_bound", "hybrid"] = "best_bound"
+    plunge_limit: int = 0
     pseudocost_min_step: float = 0.0
     branch_trace_limit: int = 0
     root_cut_rounds: int = 2
