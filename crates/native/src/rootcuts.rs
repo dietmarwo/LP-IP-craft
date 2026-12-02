@@ -8,6 +8,7 @@ pub(crate) struct Stats {
     pub small_gap_skips: u64,
     pub mir: u64,
     pub flow_covers: u64,
+    pub path: u64,
     pub lot_sizing_cuts: u64,
     pub lot_sizing_pivots: u64,
     pub choice_mass: u64,
@@ -157,7 +158,11 @@ pub(crate) fn run(
     }
     let generic_rounds = policy.map_or_else(
         || {
-            if settings.gmi_cuts || settings.mir_cuts || settings.flow_cover_cuts {
+            if settings.gmi_cuts
+                || settings.mir_cuts
+                || settings.flow_cover_cuts
+                || settings.path_cuts
+            {
                 settings.mip_cut_rounds
             } else {
                 0
@@ -380,6 +385,7 @@ pub(crate) fn run(
         stats.gmi += selected.iter().filter(|c| c.family == "gmi").count() as u64;
         stats.mir += selected.iter().filter(|c| c.family == "mir").count() as u64;
         stats.flow_covers += selected.iter().filter(|c| c.family == "flow_cover").count() as u64;
+        stats.path += selected.iter().filter(|c| c.family == "path").count() as u64;
         certified_cuts::append(model, &selected)?;
         if settings.root_separation && (round < generic_rounds || choice_mass.is_none()) {
             let c = cuts::separate(model, &x, settings.cover_lifting, cancel)?;

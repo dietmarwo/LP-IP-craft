@@ -1,0 +1,14 @@
+{
+  "one_sided_mip": true,
+  "gmi_cuts": true,
+  "mir_cuts": true,
+  "flow_cover_cuts": true,
+  "root_cut_family_quota": true,
+  "root_heuristics": true,
+  "feasibility_jump": true,
+  "reliability_branching": true,
+  "reliability_threshold": 8,
+  "cutoff_pseudocosts": true,
+  "estimated_diving": true,
+  "dive_node_limit": 100
+}

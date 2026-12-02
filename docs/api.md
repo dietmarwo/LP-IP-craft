@@ -780,3 +780,79 @@ the incumbent. The bound is rounded up to the lattice and prunes only when
 the rounded value reaches the incumbent. With `dive_node_limit`, a child that
 a bounded dive returns to the queue keeps its parent's basis, within the
 snapshot budget.
+
+## HiGHS-derived search options (unreleased)
+
+Seven opt-in options follow methods of HiGHS 1.16 (`highs/mip/`, MIT). All
+default to off, so default solves are unchanged. Each keeps the contract: cuts
+are derived exactly or by an exact combinatorial argument, every point is
+checked on the original model and every bound is outward-safe.
+`benchmarks/generic/validate_search.py` checks them against HiGHS.
+
+| Option | Default | HiGHS source | Effect |
+|---|---|---|---|
+| `clique_cuts` | false | `HighsCliqueTable` | Root clique cuts from a conflict graph of binary literals (below), for at most `mip_cut_rounds` rounds of 256 cuts. |
+| `path_cuts` | false | `HighsPathSeparator` | Root c-MIR on aggregations of up to six rows (below). Runs with the generic root cut rounds, like `mir_cuts`. |
+| `node_selection` | `best_bound` | `HighsNodeQueue` | `hybrid` takes the open node with the smallest `0.5 · bound + 0.5 · estimate`, and every tenth time the best-bound node. The estimate is the LP value plus, per fractional integer, the cheaper pseudocost side. |
+| `plunge_limit` | 0 | `HighsSearch::backtrackPlunge` | After a node is taken from the queue, up to this many nodes of its subtree are processed depth-first: the dive continues, and when it ends the newest open node created since then is taken. |
+| `branching_score` | `weighted_sum` | `HighsPseudocost::getScore` | `highs` adds inference and cutoff statistics to a normalized product of the two pseudocost gains (below). |
+| `rins_interval` | 0 | `HighsPrimalHeuristics::RINS` | Every this many tree nodes with an incumbent, the sub-MIP that fixes each integer column whose node LP value agrees with the incumbent, when at least half agree; 500 nodes. RINS pivots stay within 5 % of the search's pivots plus 10,000. |
+| `restart_fixing_rate` | 0 | `HighsMipSolverData::performRestart` | When the root stage has fixed at least this fraction of the free integer columns, MIP presolve and the root stage run once more on the fixed model. |
+
+The selection rules never change what is proved: the global bound is always
+the smallest bound over all open nodes. Diagnostics appear only when an
+option is on: `node_selections_best_bound`, `_hybrid` and `_plunge`;
+`clique_table_cliques`, `clique_table_entries`, `clique_cuts`,
+`clique_duplicates`; `path_cuts`; `rins_calls`, `rins_found`, `rins_nodes`,
+`rins_pivots`; `restarts`, `restart_fixed_columns`, `restart_free_columns`.
+
+**Clique table.** A row side is written as `Σ c_j x_j ≤ r`. A non-binary
+column is replaced by its least contribution over its bounds; a row with an
+unbounded one is skipped. A binary with `c_j < 0` becomes its complement
+`1 − x_j` with weight `|c_j|`. Two literals conflict when the sum of their
+weights exceeds `r` by more than four times the feasibility tolerance,
+decided in exact dyadic arithmetic. With the weights sorted, the longest
+prefix whose last two weights conflict is a clique, and so is each later
+literal with the prefix it conflicts with (64 per side). Separation grows a
+set of pairwise conflicting literals greedily from each literal with a
+positive LP value and adds `Σ literals ≤ 1` when the values sum to more than
+`1 + 1e-6`. A cut over uncomplemented literals that a row of the model
+already contains is skipped.
+
+**Path aggregation.** A path starts from a row side that contains a
+fractional integer column and a continuous column strictly inside its
+bounds. At each step the continuous column farthest inside its bounds
+(weighted by its coefficient) is cancelled with the shortest unused row side
+that contains it with the opposite sign: the aggregate is multiplied by the
+magnitude of that row's coefficient and the row by the magnitude of the
+aggregate's, so the cancellation is exact. An equality row can be used with
+either sign, an inequality only in its own direction, so every aggregate is a
+nonnegative combination of valid row sides. Each aggregate of two to six rows
+goes through the `mir_cuts` derivation (variable upper bound substitution,
+divisors from the fractional integer coefficients) and its cuts are selected
+with the others.
+
+**Branching score `highs`.** With `a` and `b` the down and up pseudocost
+gains, `cost = max(a, 1e-6) · max(b, 1e-6) / max(1e-6, μ²)` with `μ` the mean
+pseudocost; the inference statistic is the same product over the mean bound
+changes that propagation made after each branch, and the cutoff statistic
+over the share of children that were infeasible or cut off. With
+`m(s) = 1 − 1/(1 + s)`, the score is
+`m(cost) + 1e-4 · (m(cutoff) + m(inference))`. HiGHS's conflict term and
+degeneracy weighting are not included.
+
+**Restart.** The root stage fixes integer columns only with root heuristics
+and `mixed_root_rounds` or `root_probe_limit`, which need an incumbent, so
+`restart_fixing_rate` acts only with those. Both need finite bounds, so a
+model that uses the `one_sided_mip` path cannot restart. The fixings keep the
+seed inside the box; the second root stage starts from it. HiGHS restarts at
+2.5 % (end of the root) and 10 % (during separation).
+
+On the generic MIPLIB 3 panel, `branching_score = "highs"` with hybrid
+selection and `plunge_limit = 100` on top of the existing root cuts,
+heuristics and reliability branching
+(`benchmarks/generic/profiles/highs_search.json`) gave the best native
+result on the held-out test split: 15 proofs against 14 and an 11 % lower
+shifted geometric mean. Clique cuts, path cuts and RINS cost more time
+than they saved there. HiGHS proved 21. The defaults are unchanged;
+[benchmarks/generic](../benchmarks/generic/README.md) has the measurements.

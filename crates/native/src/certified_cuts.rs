@@ -777,19 +777,34 @@ fn mir_base(
     acc: &mut Accumulator,
 ) -> Option<MirBase> {
     let a = model.matrix();
-    acc.clear();
     let range = a.pattern.indptr[row]..a.pattern.indptr[row + 1];
     let side = if sign > 0. {
         model.rows().upper[row]
     } else {
         -model.rows().lower[row]
     };
+    let mut row_terms = Vec::with_capacity(range.len());
+    for t in range {
+        row_terms.push((a.pattern.indices[t], exact(sign * a.values[t])?));
+    }
+    mir_base_terms(model, &row_terms, exact(side)?, x, vubs, acc)
+}
+/// [`mir_base`] for an exact row side `Σ c_j x_j <= side`, such as an
+/// aggregation of several rows.
+fn mir_base_terms(
+    model: &Model,
+    row_terms: &[(usize, Dy)],
+    side: Dy,
+    x: &[f64],
+    vubs: &[Option<Vub>],
+    acc: &mut Accumulator,
+) -> Option<MirBase> {
+    acc.clear();
     // A VUB coefficient with odd part o leaves a/c dyadic once the row is
     // multiplied by a multiple of o; collect the least common multiple.
     let mut scale = Int::from_u64(1);
     let mut substituted = Vec::new();
-    for t in range.clone() {
-        let j = a.pattern.indices[t];
+    for &(j, _) in row_terms {
         if let Some(v) = &vubs[j] {
             let odd = odd_part(v.coefficient);
             let (_, r) = scale.div_rem_euclid(&Int::from_u64(odd))?;
@@ -804,12 +819,12 @@ fn mir_base(
     let scale_dy = Dy::from_int(scale.clone());
     let mut slacks = Vec::new();
     let mut vub_divisors = Vec::new();
-    for t in range {
-        let j = a.pattern.indices[t];
-        let c = exact(sign * a.values[t])?.mul(&scale_dy)?;
+    for (j, c0) in row_terms {
+        let j = *j;
+        let c = c0.mul(&scale_dy)?;
         match &vubs[j] {
             Some(v) if substituted.contains(&j) => {
-                let d = (a.values[t] * v.slope / v.coefficient).abs();
+                let d = (c0.upper()? * v.slope / v.coefficient).abs();
                 let y = x[v.binary];
                 if y > 1e-6 && y < 1. - 1e-6 && d.is_normal() && !vub_divisors.contains(&d) {
                     vub_divisors.push(d);
@@ -828,7 +843,7 @@ fn mir_base(
             _ => acc.add(j, &c)?,
         }
     }
-    let mut beta = exact(side)?.mul(&scale_dy)?;
+    let mut beta = side.mul(&scale_dy)?;
     let mut terms = Vec::new();
     for (j, c) in acc.drain() {
         let integer = model.kinds()[j].is_integral();
@@ -913,6 +928,178 @@ fn mir(
     }
     enclose(model, acc.drain(), &rhs, "mir")
 }
+/// Longest row path that [`path_cuts`] aggregates, as in HiGHS.
+const MAX_PATH_ROWS: usize = 6;
+/// Path aggregation after HiGHS (`HighsPathSeparator`): starting from a row
+/// side with a fractional integer column, repeatedly cancel a continuous
+/// column strictly inside its bounds with another row that contains it,
+/// up to [`MAX_PATH_ROWS`] rows, and try c-MIR on each aggregate. Both rows
+/// are multiplied by the magnitude of the other's coefficient, so the
+/// cancellation is exact; an equality row may be used with either sign and
+/// an inequality only in its own direction, so every aggregate is a
+/// nonnegative combination of valid row sides. Cuts are derived exactly by
+/// [`mir`] and carry the family `path`.
+#[allow(clippy::too_many_arguments)]
+fn path_cuts(
+    model: &Model,
+    x: &[f64],
+    vubs: &[Option<Vub>],
+    budget: &Budget<'_>,
+    cap: u64,
+    acc: &mut Accumulator,
+    output: &mut Vec<Cut>,
+    stats: &mut Stats,
+) {
+    let a = model.matrix();
+    let vars = model.variables();
+    let rows = model.rows();
+    let mut by_column: Vec<Vec<(usize, f64)>> = vec![Vec::new(); model.n()];
+    for i in 0..model.m() {
+        for t in a.pattern.indptr[i]..a.pattern.indptr[i + 1] {
+            by_column[a.pattern.indices[t]].push((i, a.values[t]));
+        }
+    }
+    let inside = |j: usize| {
+        !model.kinds()[j].is_integral()
+            && x[j] - vars.lower[j] > 1e-6
+            && vars.upper[j] - x[j] > 1e-6
+    };
+    let fractional =
+        |j: usize| model.kinds()[j].is_integral() && (x[j] - x[j].round()).abs() > 1e-6;
+    let length = |i: usize| a.pattern.indptr[i + 1] - a.pattern.indptr[i];
+    let terms_of = |i: usize| a.pattern.indptr[i]..a.pattern.indptr[i + 1];
+    'starts: for start in 0..model.m() {
+        let range = terms_of(start);
+        let columns = &a.pattern.indices[range.clone()];
+        if !columns.iter().any(|&j| inside(j)) || !columns.iter().any(|&j| fractional(j)) {
+            continue;
+        }
+        for sign in [1., -1.] {
+            if budget.stop().is_some() || rational::work() >= cap {
+                break 'starts;
+            }
+            let side = if sign > 0. {
+                rows.upper[start]
+            } else {
+                -rows.lower[start]
+            };
+            if !side.is_finite() {
+                continue;
+            }
+            let mut aggregate = std::collections::BTreeMap::new();
+            let mut ok = true;
+            for t in range.clone() {
+                match exact(sign * a.values[t]) {
+                    Some(v) => {
+                        aggregate.insert(a.pattern.indices[t], v);
+                    }
+                    None => ok = false,
+                }
+            }
+            let Some(mut beta) = exact(side).filter(|_| ok) else {
+                continue;
+            };
+            let mut used = vec![start];
+            while used.len() < MAX_PATH_ROWS {
+                if budget.stop().is_some() || rational::work() >= cap {
+                    break 'starts;
+                }
+                // The continuous column farthest inside its bounds, weighted
+                // by its coefficient, is the arc to follow.
+                let arc = aggregate
+                    .iter()
+                    .filter(|(j, v)| !v.is_zero() && inside(**j))
+                    .map(|(&j, v)| {
+                        let slack = (x[j] - vars.lower[j]).min(vars.upper[j] - x[j]);
+                        (j, v.clone(), slack * v.upper().unwrap_or(0.).abs())
+                    })
+                    .max_by(|p, q| p.2.total_cmp(&q.2).then(q.0.cmp(&p.0)));
+                let Some((c, g, _)) = arc else {
+                    break;
+                };
+                // The shortest unused row side whose coefficient on c has
+                // the opposite sign.
+                let next = by_column[c]
+                    .iter()
+                    .filter(|(r, _)| !used.contains(r))
+                    .filter_map(|&(r, v)| {
+                        let s = if (v > 0.) == g.is_positive() { -1. } else { 1. };
+                        let rside = if s > 0. {
+                            rows.upper[r]
+                        } else {
+                            -rows.lower[r]
+                        };
+                        rside.is_finite().then_some((r, v, s, rside))
+                    })
+                    .min_by_key(|&(r, ..)| (length(r), r));
+                let Some((r, v, s, rside)) = next else {
+                    break;
+                };
+                let (Some(wa), Some(rside)) = (exact(v.abs()), exact(rside)) else {
+                    break;
+                };
+                let wb = if g.is_negative() { g.neg() } else { g };
+                // aggregate := |v| · aggregate + |g| · (s · row r).
+                let mut failed = false;
+                for value in aggregate.values_mut() {
+                    match value.mul(&wa) {
+                        Some(p) => *value = p,
+                        None => failed = true,
+                    }
+                }
+                // `rside` is already the side of `s · row r`.
+                let next_beta = beta.mul(&wa).and_then(|b| b.add(&wb.mul(&rside)?));
+                for t in terms_of(r) {
+                    let add = exact(s * a.values[t]).and_then(|e| e.mul(&wb));
+                    let entry = aggregate
+                        .entry(a.pattern.indices[t])
+                        .or_insert_with(Dy::zero);
+                    match add.and_then(|add| entry.add(&add)) {
+                        Some(sum) => *entry = sum,
+                        None => failed = true,
+                    }
+                }
+                let Some(next_beta) = next_beta.filter(|_| !failed) else {
+                    break;
+                };
+                beta = next_beta;
+                aggregate.retain(|_, v| !v.is_zero());
+                used.push(r);
+                let terms: Vec<(usize, Dy)> =
+                    aggregate.iter().map(|(&j, v)| (j, v.clone())).collect();
+                let Some(base) = mir_base_terms(model, &terms, beta.clone(), x, vubs, acc) else {
+                    continue;
+                };
+                let mut divisors = vec![1.];
+                for (j, v) in &terms {
+                    let d = v.upper().unwrap_or(0.).abs();
+                    if fractional(*j) && d > 1e-6 && d.is_finite() && !divisors.contains(&d) {
+                        divisors.push(d);
+                    }
+                }
+                divisors.truncate(6);
+                for &d in base.vub_divisors.iter().take(4) {
+                    if !divisors.contains(&d) {
+                        divisors.push(d);
+                    }
+                }
+                for divisor in divisors {
+                    if budget.stop().is_some() || rational::work() >= cap {
+                        break 'starts;
+                    }
+                    stats.candidates += 1;
+                    match mir(model, &base, divisor, budget, cap, acc) {
+                        Some(mut c) => {
+                            c.family = "path";
+                            output.push(c);
+                        }
+                        None => stats.rejected += 1,
+                    }
+                }
+            }
+        }
+    }
+}
 /// Separates GMI cuts from the optimal tableau and MIR cuts from every row,
 /// including earlier cuts (rank-2 MIR closes most of gt2's root gap).
 /// Separates the active families, `[gmi, mir]`. With both active, GMI may
@@ -959,7 +1146,8 @@ pub(crate) fn separate(
         }
     }
     stats.gmi_work = rational::work();
-    let vubs = (families[1] || settings.flow_cover_cuts).then(|| variable_bounds(model));
+    let vubs = (families[1] || settings.flow_cover_cuts || settings.path_cuts)
+        .then(|| variable_bounds(model));
     if let Some(vubs) = &vubs {
         stats.vubs = vubs.iter().filter(|v| v.is_some()).count() as u64;
     }
@@ -1014,6 +1202,19 @@ pub(crate) fn separate(
                 }
             }
         }
+    }
+    if settings.path_cuts && rational::work() < generic_cap {
+        path_cuts(
+            model,
+            x,
+            vubs.as_ref()
+                .expect("path_cuts computes the variable bounds"),
+            budget,
+            generic_cap,
+            &mut acc,
+            &mut output,
+            &mut stats,
+        );
     }
     if settings.flow_cover_cuts {
         let before = rational::work();

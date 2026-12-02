@@ -15,6 +15,26 @@ such as (#5) are pull requests.
 
 ### Added
 
+- HiGHS-derived search options, all opt-in (Rust and Python; see
+  [docs/api.md](docs/api.md#highs-derived-search-options-unreleased)):
+  `clique_cuts` (a conflict graph of binary literals extracted exactly from
+  the rows, with root clique separation), `path_cuts` (c-MIR on exact
+  aggregations of up to six rows that cancel continuous columns),
+  `node_selection = "hybrid"` (bound and pseudocost estimate, best bound
+  every tenth node), `plunge_limit` (depth-first plunging after a queue
+  selection), `branching_score = "highs"` (pseudocost product with
+  inference and cutoff statistics), `rins_interval` (RINS sub-MIPs in the
+  tree under a 5 % pivot budget) and `restart_fixing_rate` (MIP presolve
+  and the root stage once more after enough root fixings).
+- [`benchmarks/generic`](benchmarks/generic/README.md): a generic MIPLIB 3
+  panel (60 models from coin-or-tools/Data-Miplib3 with pinned SHA-256, a
+  fixed tuning/test split and the five previously tuned models as
+  controls), a runner for native profiles and HiGHS option ablations, the
+  profiles `stock`, `existing`, `highs_like` and `highs_search`, and
+  `validate_search.py`, which checks the new options against HiGHS on
+  random MIPs with near ties (in CI). The oracle solves each model with
+  HiGHS with and without presolve and accepts an optimum only if its point
+  passes `evaluate`, because HiGHS's presolve can misjudge a near tie.
 - Multiple subset sum presolve, on by default for cold maximization MIPs.
   It recognizes complete binary assignments: every item row allows one bin,
   and each bin row charges exactly the item's objective weight. The bound is
