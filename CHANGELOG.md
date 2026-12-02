@@ -15,6 +15,44 @@ such as (#5) are pull requests.
 
 ### Added
 
+- Opt-in entering-column FTRAN reach seeded by the matrix column support.
+- Opt-in dominated-column dual presolve for certified binary exchanges.
+- Opt-in retained root dual bounds for incumbent-preserving binary fixings.
+- Opt-in binary-probe affine bounds for root affine GMI and path c-MIR,
+  derived with conservative mixed-row propagation.
+- Opt-in one-sided Farkas repair with bounded rounding trials and
+  re-verification against the original node box.
+- Opt-in exact proportional column merging for MIPs, including nonunit
+  scales with gap-free integral intervals and reversible postsolve.
+- Opt-in transformed path c-MIR with exact affine lower and upper links,
+  integer complement trials, and path work diagnostics.
+- Opt-in affine bound substitution for exact GMI through the same
+  coordinate map.
+- Opt-in exact equal or opposite column merging for MIPs, with reversible
+  postsolve and original-model point checks.
+- Opt-in tree restart voting based on estimated remaining branch work
+  and certified gap progress.
+- Opt-in adaptive reliability branching, root-solution dive ordering,
+  queued RINS and RENS with shared pivot limits, and one certified
+  improving-domain tree restart. Added root primal pivot budgeting and
+  root separation diagnostics.
+- GMI computes tableau rows on demand. Cut selection caches violation
+  scores and verifies row duplicates through a coefficient index.
+- Opt-in `node_separation` for the finite-bound general MIP search. It
+  reuses dropped root cuts and adds globally valid exact MIR at queued
+  nodes within a bounded cut pool and a configurable `node_cut_rounds`
+  limit. Available in Rust and Python.
+- Independent pricing of dropped root cuts and fresh MIR, active cut
+  retirement, and propagation from active pool rows. Binary probe
+  implications and exact conflict replay are available in the general tree.
+- Opt-in exact parallel-row merging, doubleton substitution and short
+  implied-free equality aggregation with original-model checks. Also added
+  implied integrality, monotone objective fixing and small binary-row
+  enumeration.
+- `benchmarks/generic/validate_path_cmir.py` checks transformed path c-MIR,
+  affine GMI and probing-derived bounds against HiGHS on small fixed-charge
+  networks (in CI). `validate_search.py` gains arms for the new options and
+  can plant parallel, proportional and dominated columns.
 - HiGHS-derived search options, all opt-in (Rust and Python; see
   [docs/api.md](docs/api.md#highs-derived-search-options-unreleased)):
   `clique_cuts` (a conflict graph of binary literals extracted exactly from

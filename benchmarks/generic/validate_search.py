@@ -23,7 +23,7 @@ Arms: ``stock`` (no options, for comparison), ``clique`` (``clique_cuts``), ``hy
 ``plunge`` (``plunge_limit``), ``highs_score`` (``branching_score=highs``,
 ``reliability_branching``), ``rins`` (``rins_interval=2``, with root
 heuristics for an early incumbent), ``path`` (``path_cuts``), ``restart``
-(``restart_fixing_rate`` with root fixing) and ``all``.
+(``restart_fixing_rate`` with root fixing), ``node_cuts`` and ``all``.
 
 Equalities and the other row sides are set from a random point, so most
 models are feasible. Near ties sit clearly inside (1e-9) or outside (5e-6
@@ -50,8 +50,38 @@ ARMS = {
     "highs_score": dict(branching_score="highs", reliability_branching=True),
     "rins": dict(rins_interval=2, root_heuristics=True),
     "path": dict(path_cuts=True, mir_cuts=True),
+    "path_cmir": dict(path_cuts=True, path_cut_strategy="transformed", mir_cuts=True),
     "restart": dict(restart_fixing_rate=0.01, root_heuristics=True, mixed_root_rounds=2, mir_cuts=True),
-    "all": dict(clique_cuts=True, path_cuts=True, mir_cuts=True, gmi_cuts=True, node_selection="hybrid",
+    "node_cuts": dict(node_separation=True, node_cut_rounds=2, decompose=False, dive_node_limit=1),
+    "cut_lifecycle": dict(node_separation=True, node_cut_aging=True, node_cut_propagation=True,
+                          node_cut_rounds=2, decompose=False, dive_node_limit=1),
+    "implications": dict(mip_implications=True, implied_bound_cuts=True, dive_node_limit=1),
+    "prop_conflicts": dict(propagation_conflict_limit=32, dive_node_limit=1),
+    "parallel_rows": dict(parallel_row_presolve=True),
+    "parallel_columns": dict(parallel_column_presolve=True),
+    "scaled_columns": dict(scaled_parallel_columns=True),
+    "dominated_columns": dict(dual_presolve=True, dominated_column_presolve=True),
+    "column_postsolve": dict(parallel_column_presolve=True, doubleton_presolve=True,
+                             equality_aggregation=True),
+    "dual_fix": dict(monotone_dual_fixing=True),
+    "implied_integer": dict(implied_integer_presolve=True),
+    "enumeration": dict(small_binary_enumeration=True),
+    "postsolve": dict(doubleton_presolve=True, equality_aggregation=True),
+    "continued": dict(node_separation=True, node_cut_source="root_pool", node_cut_aging=True,
+                     node_cut_propagation=True, mip_implications=True, implied_bound_cuts=True,
+                     propagation_conflict_limit=32, parallel_row_presolve=True,
+                     monotone_dual_fixing=True, doubleton_presolve=True, equality_aggregation=True,
+                     dive_node_limit=1, mir_cuts=True),
+    "adaptive_branch": dict(adaptive_branching=True, reliability_branching=True, reliability_threshold=8,
+                            root_solution_diving=True, branching_score="highs", propagation_conflict_limit=32),
+    "adaptive_submip": dict(heuristic_effort=0.05, rins_interval=2, dive_node_limit=1),
+    "budgeted_root": dict(root_heuristics=True, root_heuristic_pivot_limit=16, mir_cuts=True),
+    "tree_restart": dict(tree_restart_fixing_rate=0.05, tree_restart_min_nodes=1, root_refit_sweeps=5),
+    "restart_progress": dict(tree_restart_progress=True, tree_restart_min_nodes=1),
+    "retained_root": dict(retained_root_fixing=True, root_heuristics=True),
+    "retained_refit": dict(retained_root_fixing=True, root_heuristics=True,
+                           root_refit_sweeps=2),
+    "all": dict(node_separation=True, clique_cuts=True, path_cuts=True, mir_cuts=True, gmi_cuts=True, node_selection="hybrid",
                 plunge_limit=20, branching_score="highs", rins_interval=2, root_heuristics=True,
                 mixed_root_rounds=2, restart_fixing_rate=0.01),
 }
@@ -189,28 +219,83 @@ def problem(sense, reference, optimum, r):
     return None
 
 
+def model_of(data):
+    sense, objective, lower, upper, kinds, rows = data
+    indptr, indices, values = [0], [], []
+    for _, _, terms in rows:
+        for j in sorted(terms):
+            indices.append(j)
+            values.append(terms[j])
+        indptr.append(len(indices))
+    return Model(objective=objective, lower=lower, upper=upper,
+                 row_lower=[lo for lo, _, _ in rows], row_upper=[hi for _, hi, _ in rows],
+                 indptr=indptr, indices=indices, values=values, kinds=kinds, sense=sense)
+
+
+def add_parallel_columns(data, rng, scaled=False):
+    """Plant exact pairs and a cost near miss while retaining the old points."""
+    sense, objective, lower, upper, kinds, rows = data
+    columns = sorted({j for _, _, terms in rows for j, coefficient in terms.items() if coefficient})
+    for copy, column in enumerate(rng.sample(columns, min(3, len(columns)))):
+        scales = (-3., -2., -0.5, 0.5, 2., 3.) if scaled else (-1., 1.)
+        direction = rng.choice(scales)
+        new = len(objective)
+        cost = objective[column] * direction
+        if copy == 2:
+            cost += 2. ** -20
+        objective.append(cost)
+        lower.append(0. if kinds[column] == "binary" else -2.)
+        upper.append(1. if kinds[column] == "binary" else 2.)
+        kinds.append(kinds[column])
+        for _, _, terms in rows:
+            if column in terms:
+                terms[new] = direction * terms[column]
+    return sense, objective, lower, upper, kinds, rows
+
+
+def add_dominated_columns(data, rng):
+    """Duplicate binary choices with a higher cost and a certified conflict."""
+    sense, objective, lower, upper, kinds, rows = data
+    binaries = [j for j, kind in enumerate(kinds) if kind == "binary"]
+    for copy, column in enumerate(rng.sample(binaries, min(2, len(binaries)))):
+        new = len(objective)
+        sign = 1. if sense == "minimize" else -1.
+        for _, _, terms in rows:
+            if column in terms:
+                terms[new] = terms[column]
+        objective.append(objective[column] + sign * 0.5)
+        lower.append(0.)
+        upper.append(1.)
+        kinds.append("binary")
+        rows.append((-math.inf, 1., {column: 1., new: 1.}))
+        if copy == 1:
+            # Moving to the cheaper column can hit an additional row side.
+            extra = next(j for j in binaries if j != column)
+            rows.append((-math.inf, 1., {column: 1., extra: 1.}))
+    return sense, objective, lower, upper, kinds, rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", type=int, default=300)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--arms", nargs="*", default=list(ARMS))
+    parser.add_argument("--parallel-columns", action="store_true", help="plant matching and opposite columns")
+    parser.add_argument("--scaled-columns", action="store_true", help="plant proportional columns")
+    parser.add_argument("--dominated-columns", action="store_true", help="plant dominated binary choices")
     args = parser.parse_args()
     banner_to_stderr()
     rng = random.Random(args.seed)
     wrong, statuses, diagnostics, conflicts, unverified = [], {}, {}, [], 0
     for case in range(args.cases):
-        sense, objective, lower, upper, kinds, rows = generate(rng)
-        indptr, indices, values = [0], [], []
-        for _, _, terms in rows:
-            for j in sorted(terms):
-                indices.append(j)
-                values.append(terms[j])
-            indptr.append(len(indices))
-        model = Model(objective=objective, lower=lower, upper=upper,
-                      row_lower=[lo for lo, _, _ in rows], row_upper=[hi for _, hi, _ in rows],
-                      indptr=indptr, indices=indices, values=values, kinds=kinds, sense=sense)
-        (reference, optimum), conflict = reference_answer(
-            model, sense, (sense, objective, lower, upper, kinds, rows))
+        data = generate(rng)
+        if args.parallel_columns or args.scaled_columns:
+            data = add_parallel_columns(data, rng, args.scaled_columns)
+        if args.dominated_columns:
+            data = add_dominated_columns(data, rng)
+        sense = data[0]
+        model = model_of(data)
+        (reference, optimum), conflict = reference_answer(model, sense, data)
         if conflict:
             conflicts.append(dict(case=case, highs=conflict, reference=[reference, optimum]))
         unverified += reference == "unverified"
@@ -222,13 +307,37 @@ def main():
             statuses[key] = statuses.get(key, 0) + 1
             for k, v in dict(r.backend.effective_options).items():
                 if k in ("diagnostics.clique_cuts", "diagnostics.rins_found", "diagnostics.path_cuts",
-                         "diagnostics.restarts",
+                         "diagnostics.path_aggregates", "diagnostics.path_affine_slacks",
+                         "diagnostics.path_complements", "diagnostics.path_exact_work",
+                         "diagnostics.restarts", "diagnostics.node_cuts_added",
+                         "diagnostics.node_cuts_retired", "diagnostics.node_cut_propagated",
+                         "diagnostics.implications_stored", "diagnostics.implication_bounds",
+                         "diagnostics.clique_propagation_bounds", "diagnostics.propagation_conflicts_learned",
+                         "diagnostics.parallel_rows_merged", "diagnostics.parallel_columns_merged",
+                         "diagnostics.parallel_columns_scaled",
+                         "diagnostics.dominated_columns_fixed",
+                         "diagnostics.dominated_column_tests",
+                         "diagnostics.retained_root_tests", "diagnostics.retained_root_certificates",
+                         "diagnostics.retained_root_fixings", "diagnostics.retained_root_sweeps",
+                         "diagnostics.monotone_columns_fixed",
+                         "diagnostics.doubletons", "diagnostics.aggregations",
+                         "diagnostics.implied_integers", "diagnostics.small_binary_rows_enumerated",
+                         "diagnostics.adaptive_probe_degenerate_nodes",
+                         "diagnostics.root_heuristic_pivots",
+                         "diagnostics.adaptive_submip_calls", "diagnostics.adaptive_rens_calls",
+                         "diagnostics.tree_restarts", "diagnostics.tree_restart_fixed_integers",
+                         "diagnostics.tree_restart_progress_checks",
+                         "diagnostics.tree_restart_progress_votes",
+                         "diagnostics.tree_restart_progress_restarts",
                          "diagnostics.node_selections_plunge", "diagnostics.node_selections_hybrid"):
                     diagnostics[f"{arm}:{k[12:]}"] = diagnostics.get(f"{arm}:{k[12:]}", 0) + int(v)
             issue = problem(sense, reference, optimum, r)
             if issue:
                 wrong.append(dict(case=case, arm=arm, problem=issue))
-    print(json.dumps(dict(cases=args.cases, seed=args.seed, wrong=len(wrong), examples=wrong[:10],
+    print(json.dumps(dict(cases=args.cases, seed=args.seed, parallel_columns=args.parallel_columns,
+                          scaled_columns=args.scaled_columns,
+                          dominated_columns=args.dominated_columns,
+                          wrong=len(wrong), examples=wrong[:10],
                           highs_presolve_conflicts=conflicts, unverified_references=unverified,
                           activity=dict(sorted(diagnostics.items())), statuses=dict(sorted(statuses.items())))))
     return 1 if wrong else 0

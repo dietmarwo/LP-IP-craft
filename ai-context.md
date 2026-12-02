@@ -264,6 +264,7 @@ that matter most:
 | `block_symmetry_bits` | 0 | Opt-in, 0–8: order the first binary columns of blocks that are exactly interchangeable (same columns, local rows and linking-row coefficients) in a cold MIP solve with presolve; a supplied start skips it. See [docs/api.md](docs/api.md#interchangeable-mip-blocks) and the unit-commitment profile in [benchmarks/gurobi-gap](benchmarks/gurobi-gap/README.md#test-4-unit-commitment) |
 | `integral_slack_reduction`, `weighted_stock_search` | false | Opt-in exact structural paths: common-slack models with local binaries and slacks (MILPBench `HEM_mik`), and bounded production-stock chains with shared capacities (MIPLIB `vpm2`). Unrecognized models use the general search. See [docs/api.md](docs/api.md) and [benchmarks/milpbench](benchmarks/milpbench/README.md) |
 | `clique_cuts`, `path_cuts`, `node_selection`, `plunge_limit`, `branching_score = "highs"`, `rins_interval`, `restart_fixing_rate` | false / `best_bound` / 0 | Opt-in methods after HiGHS 1.16: root clique and path-aggregation c-MIR cuts, hybrid node selection and plunging, the HiGHS branching score, RINS in the tree and a root restart. See [docs/api.md](docs/api.md#highs-derived-search-options-unreleased) and [benchmarks/generic](benchmarks/generic/README.md) |
+| Further HiGHS-derived options: cuts and search (`path_cut_strategy`, `gmi_affine_bounds`, `probing_affine_bounds`, `node_separation`, `node_cut_*`, `mip_implications`, `implied_bound_cuts`, `propagation_conflict_limit`, `adaptive_branching`, `root_solution_diving`, `heuristic_effort`, `root_heuristic_pivot_limit`, `tree_restart_*`, `retained_root_fixing`), presolve (`parallel_row_presolve`, `parallel_column_presolve`, `scaled_parallel_columns`, `dominated_column_presolve`, `doubleton_presolve`, `equality_aggregation`, `implied_integer_presolve`, `monotone_dual_fixing`, `small_binary_enumeration`), `one_sided_farkas_repair` and the LP option `seeded_ftran_limit` | off | Opt-in, unreleased; see [docs/api.md](docs/api.md#highs-derived-search-options-unreleased) |
 | `large_rational_witness` | false | Opt-in: sparse exact incumbent check up to 131,072 rows plus columns and 262,144 nonzeros |
 | `lot_sizing_cut_limit`, `lot_sizing_zero_dual_limit`, `one_sided_shrink_first` | 96, None, false | Interval cuts per lot-sizing round, retained tight zero-price root cuts, and shrunken-price checks first on open domains; tuned profiles in `benchmarks/gurobi-gap/test2.py` |
 | `mixed_lattice_pruning`, `component_progress` | false, "off" | Opt-in: lattice-rounded pruning on mixed models with an integral objective; component visiting order (`"small_first"`, `"dominant"`) |
@@ -769,7 +770,8 @@ benchmark smoke runs, the dependency audit and the SciPy oracle validations
 `highspy`), for `block_symmetry_bits` (`validate_block_symmetry.py`) and
 for the multiple subset sum presolve and `integral_slack_reduction`
 (`benchmarks/milpbench/validate_structural.py`), for the HiGHS-derived
-search options (`benchmarks/generic/validate_search.py`), a
+search options (`benchmarks/generic/validate_search.py` and
+`validate_path_cmir.py`), a
 proof of the Test 4 eight-hour unit commitment
 (`benchmarks/gurobi-gap/test4.py --require-proof`), and rechecks the
 committed exact SCIP verdicts on single search decisions

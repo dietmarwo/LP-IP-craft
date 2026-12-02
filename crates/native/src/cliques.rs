@@ -184,6 +184,17 @@ impl Table {
         table
     }
 
+    pub(crate) fn add_pairs(&mut self, pairs: Vec<(usize, usize)>) {
+        for (left, right) in pairs {
+            if !self.adjacent(left, right) {
+                let id = self.cliques.len() as u32;
+                self.by_literal[left].push(id);
+                self.by_literal[right].push(id);
+                self.cliques.push(vec![left, right]);
+            }
+        }
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.cliques.len()
     }
@@ -207,7 +218,7 @@ impl Table {
     }
 
     /// Literals that share a clique with `l`.
-    fn neighbours(&self, l: Literal) -> Vec<Literal> {
+    pub(crate) fn neighbours(&self, l: Literal) -> Vec<Literal> {
         let mut out: Vec<Literal> = self.by_literal[l]
             .iter()
             .flat_map(|&c| self.cliques[c as usize].iter().copied())
@@ -216,6 +227,49 @@ impl Table {
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    /// Fix every other literal in a clique when one literal is true.
+    pub(crate) fn propagate(
+        &self,
+        bounds: &mut Bounds,
+        changed: &mut Vec<usize>,
+        budget: &Budget<'_>,
+    ) -> bool {
+        const WORK: usize = 32768;
+        let mut work = 0;
+        let mut cursor = 0;
+        while cursor < changed.len() && work < WORK && budget.stop().is_none() {
+            let change = changed[cursor];
+            cursor += 1;
+            let Some(one) = implications::fixed_literal(bounds, change) else {
+                continue;
+            };
+            // Table literals use the opposite polarity from probe indices.
+            let active = one ^ 1;
+            for &clique in &self.by_literal[active] {
+                for &other in &self.cliques[clique as usize] {
+                    if work >= WORK {
+                        return true;
+                    }
+                    work += 1;
+                    if other == active {
+                        continue;
+                    }
+                    let j = other / 2;
+                    let required = (other % 2) as f64;
+                    if required < bounds.lower[j] || required > bounds.upper[j] {
+                        return false;
+                    }
+                    if bounds.lower[j] != required || bounds.upper[j] != required {
+                        bounds.lower[j] = required;
+                        bounds.upper[j] = required;
+                        changed.push(j);
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// Violated clique cuts at `x`, at most `limit`, most violated first.

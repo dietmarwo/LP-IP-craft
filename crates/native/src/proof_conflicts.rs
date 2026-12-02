@@ -11,6 +11,7 @@ struct Clause {
 pub(crate) struct Pool {
     clauses: Vec<Clause>,
     pub learned: u64,
+    pub primal_learned: u64,
     pub prunes: u64,
     pub implications: u64,
 }
@@ -74,6 +75,22 @@ impl Pool {
         Ok(())
     }
 
+    pub fn add_primal(&mut self, literals: Vec<(usize, bool)>) -> bool {
+        if self
+            .clauses
+            .iter()
+            .any(|clause| clause.literals == literals && clause.lower_bound.is_infinite())
+        {
+            return false;
+        }
+        self.clauses.push(Clause {
+            literals,
+            lower_bound: f64::INFINITY,
+        });
+        self.primal_learned += 1;
+        true
+    }
+
     /// A forbidden assignment may be dropped wherever the same literals
     /// recur. The excluded objective region remains in the global bound.
     pub(crate) fn apply(
@@ -94,7 +111,10 @@ impl Pool {
                 }
             }
             *closed = closed.min(clause.lower_bound);
-            if let Some((j, value)) = open {
+            if let Some((j, value)) = open.filter(|&(j, value)| {
+                let opposite = 1. - value;
+                bounds.lower[j] <= opposite && opposite <= bounds.upper[j]
+            }) {
                 bounds.lower[j] = 1. - value;
                 bounds.upper[j] = 1. - value;
                 changes.push(j);

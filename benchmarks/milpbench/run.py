@@ -126,14 +126,17 @@ def parse(content):
     big = lambda v: v if abs(v) < 1e30 else math.copysign(math.inf, v)
     n, m = lp.num_col_, lp.num_row_
     a = lp.a_matrix_
+    # highspy exposes each property as an array copy. Read each once
+    # before traversing the sparse matrix in Python.
+    offsets, locations, coefficients = a.start_, a.index_, a.value_
     rows = [[] for _ in range(m)]
     if a.format_ == highspy.MatrixFormat.kColwise:
         for j in range(n):
-            for k in range(a.start_[j], a.start_[j + 1]):
-                rows[a.index_[k]].append((j, a.value_[k]))
+            for k in range(offsets[j], offsets[j + 1]):
+                rows[locations[k]].append((j, coefficients[k]))
     else:
         for i in range(m):
-            rows[i] = [(a.index_[k], a.value_[k]) for k in range(a.start_[i], a.start_[i + 1])]
+            rows[i] = [(locations[k], coefficients[k]) for k in range(offsets[i], offsets[i + 1])]
     integrality = list(lp.integrality_) or [highspy.HighsVarType.kContinuous] * n
     lower, upper = [big(v) for v in lp.col_lower_], [big(v) for v in lp.col_upper_]
     kinds = ["continuous" if t == highspy.HighsVarType.kContinuous else

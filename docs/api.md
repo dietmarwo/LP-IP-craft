@@ -83,6 +83,10 @@ are in [simplex/README.md](simplex/README.md); in brief:
   follow `basis_update`: Forrest–Tomlin row updates or a product-form (eta)
   file, chosen adaptively by the default `auto`; a singular basis is repaired
   by logicals.
+  `seeded_ftran_limit` can start the entering-column reach from known
+  nonzero rows. Values from 1 to 25 set the maximum reached fraction of the
+  basis in percent. Zero uses the established scan. Numeric triangular
+  updates retain their pivot order.
 - **Iteration.** Dual steepest-edge pricing, the tableau row from
   `ρ = B⁻ᵀ e_r` with a row-wise matrix copy, a bound-flipping ratio test with
   Harris tolerances, and a row/column consistency check that forces a
@@ -319,6 +323,14 @@ small shrink and uses the resulting bound if the usual conservative check
 places it near the LP objective. Otherwise the regular verification sequence
 continues. The option defaults to false.
 
+`one_sided_farkas_repair` is an opt-in Rust and Python option. If both
+signs of an LP's infeasibility ray fail verification, it tries rounded
+row prices on a short sequence of dyadic grids. Each candidate must have
+a verified, strictly positive Farkas margin on the current box. The
+retry spends no simplex pivots and caps its work at 64 candidate checks
+per tree. The report counts attempted checks and recovered rays in
+`one_sided_farkas_repair_checks` and `one_sided_farkas_repaired`.
+
 With `rational_certification` enabled, the one-sided tree also tries to
 round a nearly integral completion to integer coordinates. It checks the
 result against the original model before using its objective for pruning.
@@ -448,6 +460,11 @@ These controls come from the GTOC12 44-asteroid scheduling work
   bound when the certified incumbent improves. `root_refit_fraction` (default
   0.05) is the minimum gain as a fraction of the initial root gap. Queued
   nodes intersect their branches with each certified global reduction.
+- `retained_root_fixing` (default false) stores checked opposite-face bounds
+  for up to 2,048 binary candidates from the first checked tree root. When a
+  certified incumbent reaches a stored bound, the corresponding global fixing
+  can be applied while keeping that incumbent. It shares the improving-domain
+  update with root refit and makes no extra LP solves.
 - `choice_route_depth` and `choice_pair_depth` (0 to 256, default 0) limit
   exact route support and conservative clock and mining-interval propagation
   to nodes below the configured depth. At a depth of 1 only the root is
@@ -783,21 +800,49 @@ snapshot budget.
 
 ## HiGHS-derived search options (unreleased)
 
-Seven opt-in options follow methods of HiGHS 1.16 (`highs/mip/`, MIT). All
-default to off, so default solves are unchanged. Each keeps the contract: cuts
-are derived exactly or by an exact combinatorial argument, every point is
-checked on the original model and every bound is outward-safe.
-`benchmarks/generic/validate_search.py` checks them against HiGHS.
+These opt-in options follow methods of HiGHS 1.16 (`highs/mip/` and
+`highs/presolve/`, MIT). All default to off, so default solves are unchanged.
+Each keeps the contract: cuts are derived exactly or by an exact
+combinatorial argument, every point is checked on the original model and
+every bound is outward-safe. `benchmarks/generic/validate_search.py` and
+`benchmarks/generic/validate_path_cmir.py` check them against HiGHS.
 
 | Option | Default | HiGHS source | Effect |
 |---|---|---|---|
 | `clique_cuts` | false | `HighsCliqueTable` | Root clique cuts from a conflict graph of binary literals (below), for at most `mip_cut_rounds` rounds of 256 cuts. |
 | `path_cuts` | false | `HighsPathSeparator` | Root c-MIR on aggregations of up to six rows (below). Runs with the generic root cut rounds, like `mir_cuts`. |
+| `path_cut_strategy` | `classic` | `HighsTransformedLp` | With `path_cuts`, choose `classic` or `transformed` to use affine lower and upper links and try integer complements. |
+| `gmi_affine_bounds` | false | `HighsTransformedLp` | With `gmi_cuts`, substitute affine lower and upper links in the exact root tableau aggregation. |
+| `probing_affine_bounds` | false | `HighsImplications` | Add binary-probe links to root affine GMI and transformed path c-MIR on finite mixed-integer boxes. |
+| `node_separation` | false | `HighsSeparation`, `HighsCutPool` | Reprice dropped root cuts and separate globally valid MIR at fractional nodes taken from the queue. |
+| `node_cut_rounds` | 1 | `HighsSeparation` | Rounds per selected node (1–4). Further rounds require improvement of at least 1% of root cut progress, with a scaled numerical floor. |
+| `node_cut_source` | `both` | `HighsCutPool` | Use dropped `root_pool` cuts, fresh global `mir`, or both. |
+| `node_cut_aging` | false | `HighsLpRelaxation::performAging` | Retire cuts after ten checks with positive slack and zero row price. Keep them available for re-pricing. |
+| `node_cut_propagation` | false | `HighsDomain::CutpoolPropagation` | Propagate from the active cut rows in the current node box. |
+| `mip_implications` | false | `HighsImplications` | Reuse conditional integer bounds from root probing and propagate row-derived cliques. |
+| `implied_bound_cuts` | false | `HighsImplications::separateImpliedBounds` | Price exact interpolated bound cuts from binary probes at queued fractional nodes. |
+| `propagation_conflict_limit` | 0 | `HighsDomain::conflictAnalysis` | Learn up to this many short binary clauses by replaying exact integer propagation from the root box. |
+| `parallel_row_presolve` | false | `HPresolveParallelRowsAndCols` | Merge exact parallel rows when both translated sides are representable. |
+| `parallel_column_presolve` | false | `HPresolveParallelRowsAndCols` | Merge identical or opposite objective and matrix columns with compatible integrality and exactly representable summed bounds. MIP only. |
+| `scaled_parallel_columns` | false | `HPresolveParallelRowsAndCols` | Enable parallel-column presolve with exactly proportional matrix and objective coefficients, including nonunit scales. MIP only. |
+| `dominated_column_presolve` | false | `HPresolve::dominatedColumns` | With `dual_presolve`, remove a dominated binary choice when a certified clique makes the alternate choice available. |
+| `doubleton_presolve` | false | `HPresolve::doubletonEq` | Eliminate a column from short two-term equations and reconstruct its value after the solve. |
+| `equality_aggregation` | false | `HPresolveAggregator` | Eliminate an implied-free column from equations with three to six terms and limited fill. |
+| `implied_integer_presolve` | false | `HPresolveImpliedInts` | Treat a continuous column implied integral by an exact equality as integer in the reduced model. |
+| `monotone_dual_fixing` | false | `HPresolveDualFixing` | Fix a column when movement to one bound improves or preserves the objective and satisfies all row directions. |
+| `small_binary_enumeration` | false | `HPresolveEnumeration` | Enumerate short integral binary rows to recover fixings and literal conflicts. |
 | `node_selection` | `best_bound` | `HighsNodeQueue` | `hybrid` takes the open node with the smallest `0.5 · bound + 0.5 · estimate`, and every tenth time the best-bound node. The estimate is the LP value plus, per fractional integer, the cheaper pseudocost side. |
 | `plunge_limit` | 0 | `HighsSearch::backtrackPlunge` | After a node is taken from the queue, up to this many nodes of its subtree are processed depth-first: the dive continues, and when it ends the newest open node created since then is taken. |
 | `branching_score` | `weighted_sum` | `HighsPseudocost::getScore` | `highs` adds inference and cutoff statistics to a normalized product of the two pseudocost gains (below). |
 | `rins_interval` | 0 | `HighsPrimalHeuristics::RINS` | Every this many tree nodes with an incumbent, the sub-MIP that fixes each integer column whose node LP value agrees with the incumbent, when at least half agree; 500 nodes. RINS pivots stay within 5 % of the search's pivots plus 10,000. |
 | `restart_fixing_rate` | 0 | `HighsMipSolverData::performRestart` | When the root stage has fixed at least this fraction of the free integer columns, MIP presolve and the root stage run once more on the fixed model. |
+| `tree_restart_fixing_rate` | 0 | Root refit and restart | Restart the finite-bound general tree once when a certified improving-domain refit fixes this fraction of its remaining integer columns. |
+| `tree_restart_min_nodes` | 32 | Root refit and restart | Minimum processed nodes before a refit or tree-progress vote can restart the tree. |
+| `tree_restart_progress` | false | `HighsMipSolver::checkRestart` | Vote for one restart in the finite-bound general tree when projected work is large and the certified gap stalls. |
+| `adaptive_branching` | false | `HighsSearch` | Uses accumulated node LP pivots to budget reliability probes and skips a probe on a highly degenerate basis. |
+| `root_solution_diving` | false | `HighsSearch` | Orders children using their distance to the original root LP value for the branching column. |
+| `heuristic_effort` | 0 | `HighsPrimalHeuristics` | Fraction of accrued node LP pivots available to adaptive RINS and RENS at queued nodes. |
+| `root_heuristic_pivot_limit` | none | Root primal work | Shared pivot cap for root diving, feasibility pump and root RENS. |
 
 The selection rules never change what is proved: the global bound is always
 the smallest bound over all open nodes. Diagnostics appear only when an
@@ -832,14 +877,135 @@ goes through the `mir_cuts` derivation (variable upper bound substitution,
 divisors from the fractional integer coefficients) and its cuts are selected
 with the others.
 
+The `transformed` strategy also starts from rows with fractional binary
+controllers on continuous columns. It ranks adjacent row sides by their
+slack at the relaxation point. Simple bounds and affine lower or upper
+links provide nonnegative coordinates. The link coefficients and offsets
+are taken from finite model row sides, and both the substitution and its
+inverse use exact dyadics. Each path prefix tries up to six divisors and
+four single-integer complements, retaining the strongest violated cut
+from those trials. The separator checks the work allowance between
+derivations. With GMI or MIR active, the path search can use the first
+third of the generic work allowance. The other families can spend
+unused work. After enabling this strategy, inspect `path_aggregates`,
+`path_affine_slacks`, `path_complements`, and `path_exact_work`.
+
+With `gmi_affine_bounds`, GMI uses the same exact affine coordinate
+map. It scales both the aggregated column coefficients and the row
+activities before rounding and expands the affine slacks back to
+original columns before enclosure. `gmi_affine_rows` counts successful
+derivations that used an affine slack, and `gmi_affine_slacks` counts
+those slacks.
+
+With `probing_affine_bounds`, binary propagation supplies additional
+affine bounds on continuous columns at the root. Each side follows from
+the bounds proved at the two binary values. The selector considers those
+bounds alongside input-row sides for affine GMI and transformed path c-MIR.
+`probe_affine_links` counts candidates produced by probing.
+`probe_affine_selected` counts candidates selected by the affine-bound
+ranking across root separation calls.
+
+**Parallel columns.** Matching objective and matrix coefficients let two
+columns share a sum or difference coordinate. Both columns must be
+continuous or both integral. Integral bounds must be whole numbers. An
+integral merged column represents every integer in its summed interval.
+The postsolve stack splits the coordinate in reverse order, using the warm
+start's split when it still fits. The solver checks the resulting point on
+the original model. If an exact split fails, the original solve receives the
+remaining budget. Structural profiles and one-sided boxes skip this pass.
+With `scaled_parallel_columns`, both orientations can propose a retained
+coordinate `x + scale * y`. The scale and transformed interval must be
+exactly representable in binary64. For integral columns, the scale must be
+an integer, and the retained column's width must span at least
+`abs(scale) - 1`. Adjacent translated intervals then cover the whole
+integer interval. `parallel_columns_scaled` counts nonunit merges.
+
+**Dominated columns.** With `dual_presolve`, an opt-in exchange check
+compares two mutually exclusive binary literals. The preferred choice must
+preserve both finite sides of every affected row and have a no-worse
+objective. The solver can then fix the dominated literal false while
+retaining an optimum. A fixing must also retain the supplied MIP start.
+
+**Node separation.** The finite-bound general MIP search keeps a pool of
+up to 256 pending cuts, expiring cuts after 30 separation rounds without a
+violation. Newly generated MIR uses the search model's global rows and
+bounds. Up to eight cuts are inserted per round and 128 per solve, with
+at most 64 rounds and the smaller of `cut_exact_work` and 100,000 exact
+work units per round. Aging rebuilds the compacted LP and invalidates
+queued bases whose row positions are stale. Scalar bound certificates
+obtained using globally valid cut rows remain valid after retirement.
+Extra LP solves count against the node and pivot budgets. The option uses a
+single tree with the original column space and skips separation for the
+one-sided certificate path. Specialized packing and worker sub-MIPs have
+their own settings. Diagnostics include `node_separation_active`,
+`node_cut_rounds`, `node_cuts_added`, `node_cuts_from_root`,
+`node_cuts_expired`, `node_cuts_retired`, `node_cut_propagated`,
+`node_cut_exact_work` and `node_cut_extend_failures`.
+
+**Implications and conflict replay.** Up to 128 binary probes record
+conditional integer bounds. The implication separator interpolates the
+two bounds over the binary and encloses the result exactly. Propagation
+conflict replay takes at most eight binary branch assumptions, replays
+exact propagation over the stable search model, and retests shortened
+clauses. Verified primal conflicts can remove assignments anywhere in
+that tree. Cutoff clauses also carry an objective bound. Short binary
+enumeration uses an outward tolerance margin and contributes pair
+conflicts to the clique table.
+
+**Equality presolve.** The solver accepts up to eight substitutions per
+solve. Changes to coefficients, right-hand sides, and objective offset
+must be exactly representable. General equality aggregation checks
+implied-freeness through outward activity bounds and permits up to ten
+added nonzeros per substitution. The solver transforms a warm start
+through the same stack and checks reconstructed results against the
+original model. Failed reconstruction retries the original problem with
+the remaining node, pivot, and time budgets. Structural search and
+separation profiles preserve their matrix layout and column kinds. They also
+skip monotone fixing because it can remove valid warm starts from the reduced
+box and bypass the structural preprocessing in those profiles. Monotone
+fixing preserves an optimum and can remove feasible points.
+
+**Adaptive search.** The optional probe allowance is 100,000 plus half
+the accumulated node LP pivots, quartered while node LP work is below
+100,000 pivots. Every probe consumes at least one work unit. When the
+basis degeneracy factor reaches 10, probing is skipped. Learned binary
+clauses can contribute to the `highs` score when adaptive branching is
+enabled. The adaptive sub-MIP allowance uses actual node LP pivots plus
+a small initial allowance. An eligible RINS or RENS call is capped at
+128 nodes and 4,096 pivots, further limited by the parent budgets. Its
+minimum fixing fraction rises after an unsuccessful attempt and falls
+after an incumbent improvement. Only checked primal results can pass
+back to the parent.
+
+**Tree restart.** A restart requires a certified improved incumbent and
+a successful root refit. It carries forward the incumbent, pseudocosts,
+valid global cuts, conservative frontier bound and the saved root basis.
+The incumbent must still fit the tightened box. Structural search
+profiles and the one-sided path keep their original search mechanisms.
+This restart trigger uses the fraction of fixed integers.
+
+With `tree_restart_progress`, the serial tree samples the closed fraction
+of the binary search tree from the weights of open branches. It checks
+every 100 processed nodes after the initial minimum. Two consecutive
+checks must estimate at least 20 times the work completed so far with
+less than 5% gap reduction. A finite certified incumbent gap and a saved
+root basis are required. Saving the basis for voting keeps the configured
+root refit sweep limit. The restart carries the same certified frontier bound and shares
+the one-restart limit with the fixing trigger.
+
+**Root cut diagnostics.** With `mip_diagnostics`, reports include
+`root_cut_seconds`, `root_cut_selection_seconds`,
+`root_cut_tableau_solves`, and `root_heuristic_pivots`.
+The optional root primal cap is separate from LP solves used for proofs.
+
 **Branching score `highs`.** With `a` and `b` the down and up pseudocost
 gains, `cost = max(a, 1e-6) · max(b, 1e-6) / max(1e-6, μ²)` with `μ` the mean
 pseudocost; the inference statistic is the same product over the mean bound
 changes that propagation made after each branch, and the cutoff statistic
 over the share of children that were infeasible or cut off. With
 `m(s) = 1 − 1/(1 + s)`, the score is
-`m(cost) + 1e-4 · (m(cutoff) + m(inference))`. HiGHS's conflict term and
-degeneracy weighting are not included.
+`m(cost) + 1e-4 · (m(cutoff) + m(inference))`. Adaptive branching can add conflict observations. Its degeneracy score
+also controls probe effort.
 
 **Restart.** The root stage fixes integer columns only with root heuristics
 and `mixed_root_rounds` or `root_probe_limit`, which need an incumbent, so
