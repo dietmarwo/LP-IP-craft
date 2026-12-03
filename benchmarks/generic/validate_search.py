@@ -44,6 +44,7 @@ from lp_ip_craft import Model, NativeOptions, Options, evaluate, solve
 
 ARMS = {
     "stock": dict(),
+    "cold_perturbation": dict(cold_start_perturbation=True),
     "clique": dict(clique_cuts=True),
     "hybrid": dict(node_selection="hybrid"),
     "plunge": dict(plunge_limit=20, dive_node_limit=4),

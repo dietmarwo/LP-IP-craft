@@ -84,3 +84,20 @@ def test_tolerance_only_start_cannot_trigger_a_gap_stop():
     ))
     assert r.status == "node_limit"
     assert r.best_bound <= 5e-8
+
+
+def test_helpful_open_integer_uses_a_checked_dominance_cap():
+    model = Model(
+        objective=[1., 2.], kinds=["integer", "integer"],
+        lower=[0.5, 0.], upper=[inf, 2.],
+        row_lower=[7.5], row_upper=[inf],
+        indptr=[0, 2], indices=[0, 1], values=[2., 1.],
+    )
+    options = NativeOptions(one_sided_mip=True, root_propagation=False, singleton_presolve=False)
+    for start in (None, [100., 0.]):
+        result = solve(model, backend="native", start=start, backend_options=options)
+        assert result.status == "optimal"
+        assert result.backend.effective_options["diagnostics.monotone_open_integer_caps"] == "1"
+        assert result.candidate == [4., 0.]
+        assert evaluate(model, result.candidate).feasible_candidate
+        assert result.best_bound == 4.

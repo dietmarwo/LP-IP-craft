@@ -56,3 +56,24 @@ def test_diagnostics_are_reported():
                 "certification_solves", "certified_incumbents", "unverified_infeasible_nodes"]:
         assert int(d[f"diagnostics.{key}"]) >= 0
     assert int(d["diagnostics.refactorizations"]) >= 1
+
+
+def test_cold_start_perturbation_keeps_original_optimum_and_phase_one():
+    m = Model(objective=[1., 1.], lower=[0., 0.], upper=[1., 1.],
+              row_lower=[0.5], row_upper=[math.inf],
+              indptr=[0, 2], indices=[0, 1], values=[1., 1.])
+    r = solve(m, backend="native", backend_options=NativeOptions(
+        presolve=False, cold_start_perturbation=True))
+    assert r.status == "optimal" and r.evaluation.objective == pytest.approx(0.5)
+    assert r.backend.effective_options["diagnostics.cost_perturbations"] == "1"
+    assert r.backend.effective_options["diagnostics.phase_one_pivots"] == "0"
+    residuals = lp_residuals(m, r.candidate, r.duals)
+    assert max(residuals.primal, residuals.duality_gap, residuals.stationarity) < 1e-7
+
+    phase_one_model = fixture()
+    phase_one = solve(phase_one_model, backend="native", backend_options=NativeOptions(
+        presolve=False, cold_start_perturbation=True))
+    assert phase_one.status == "optimal"
+    assert phase_one.evaluation.objective == pytest.approx(9.)
+    assert int(phase_one.backend.effective_options["diagnostics.phase_one_pivots"]) > 0
+    assert phase_one.backend.effective_options["diagnostics.cost_perturbations"] == "0"

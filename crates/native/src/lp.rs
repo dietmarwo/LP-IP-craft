@@ -16,7 +16,8 @@
 //! ratio test and Harris tolerances. Dual infeasibility on columns without a
 //! finite box is removed by an auxiliary phase 1 (bounds replaced by
 //! `{0}`, `[0, 1]`, `[−1, 0]` or `[−1, 1]`). Cost perturbation is switched on
-//! after a run of degenerate steps and removed before optimality is declared.
+//! after a run of degenerate steps, or on an eligible cold start if requested,
+//! and removed before optimality is declared.
 //! Optima are declared on primal and dual values recomputed from scratch
 //! (after a refactorization for cold solves); callers check them again.
 
@@ -57,6 +58,7 @@ pub(crate) struct Controls {
     pub adaptive_pricing: bool,
     pub seeded_ftran_limit: usize,
     pub seeded_update_solve_limit: usize,
+    pub cold_start_perturbation: bool,
     pub devex: bool,
     pub steepest_edge: bool,
     /// Primal tolerance target in original units.
@@ -71,6 +73,7 @@ pub(crate) struct Stats {
     pub peak_entries: usize,
     pub refactors: u64,
     pub phase_one_pivots: u64,
+    pub phase_one_cost_carries: u64,
     pub degenerate_pivots: u64,
     pub weight_resets: u64,
     pub row_pricings: u64,
@@ -1711,6 +1714,7 @@ impl Lp {
         &mut self,
         budget: &mut Budget<'_>,
         iterations: &mut u64,
+        carry_costs: bool,
     ) -> Result<Option<Status>> {
         self.trace("phase1_enter", *iterations);
         let true_lower = self.lower.clone();
@@ -1734,15 +1738,32 @@ impl Lp {
         let mut outcome = self.phase_two(budget, iterations, None)?;
         self.stats.phase_one_pivots += *iterations - before;
         self.trace("phase1_auxiliary_finished", *iterations);
-        // Optimality for perturbed costs cannot establish dual infeasibility
-        // of the original objective. Retry it before classifying the LP.
-        if self.unperturb() {
+        // A basis dual feasible for the true bounds with the working
+        // costs can enter Phase II. Classifying the original objective
+        // still requires an unperturbed solve.
+        let keep_costs = carry_costs
+            && self.perturbed
+            && matches!(outcome, Outcome::Optimal)
+            && (0..self.n + self.m).all(|j| {
+                if self.state[j] == State::Basic {
+                    return true;
+                }
+                let d = self.d[j];
+                match (true_lower[j].is_finite(), true_upper[j].is_finite()) {
+                    (true, true) => true,
+                    (true, false) => d >= -self.dtol[j],
+                    (false, true) => d <= self.dtol[j],
+                    (false, false) => d.abs() <= self.dtol[j],
+                }
+            });
+        self.stats.phase_one_cost_carries += u64::from(keep_costs);
+        if !keep_costs && self.unperturb() {
             self.compute_dual();
             if matches!(outcome, Outcome::Optimal) {
                 outcome = Outcome::Restart;
             }
         }
-        if budget.settings.one_sided_mip && matches!(outcome, Outcome::Optimal) {
+        if !keep_costs && budget.settings.one_sided_mip && matches!(outcome, Outcome::Optimal) {
             let mut direction = vec![0.; self.col_of.len()];
             for (j, &c) in self.cols.iter().enumerate() {
                 direction[c] = self.x[j] * self.col_scale[j];
@@ -1758,7 +1779,9 @@ impl Lp {
         }
         self.compute_primal();
         Ok(match outcome {
-            Outcome::Optimal if self.nonboxed_dual_infeasible() => Some(Status::Unbounded),
+            Outcome::Optimal if !keep_costs && self.nonboxed_dual_infeasible() => {
+                Some(Status::Unbounded)
+            }
             Outcome::Optimal | Outcome::Restart => None,
             Outcome::Stopped(s) => Some(s),
             Outcome::Infeasible | Outcome::Failure => Some(Status::NumericalFailure),
@@ -1774,7 +1797,7 @@ impl Lp {
         self.perturbed = false;
         self.compute_dual();
         self.trace("classify_enter", *iterations);
-        let status = self.optimize(budget, iterations, false, None)?;
+        let status = self.optimize(budget, iterations, false, false, None)?;
         self.trace("classify_finished", *iterations);
         self.cost0 = costs;
         self.cost.clone_from(&self.cost0);
@@ -2012,6 +2035,11 @@ impl Lp {
         if let Some(s) = budget.stop() {
             return Ok(s);
         }
+        let perturb_cold = self.controls.cold_start_perturbation
+            && fresh_optimum
+            && self.lu.is_none()
+            && self.stats.refactors == 0
+            && self.basic.iter().copied().eq(self.n..self.n + self.m);
         if self.lu.is_none() {
             self.refactor()?;
             self.dual_stale = true;
@@ -2022,9 +2050,14 @@ impl Lp {
         if self.primal_stale {
             self.compute_primal();
         }
+        // Phase I classifies the original costs. Leave its starting basis
+        // alone when nonboxed variables need dual infeasibility repair.
+        if perturb_cold && !self.nonboxed_dual_infeasible() && self.choose_row().is_some() {
+            self.perturb();
+        }
         let mut iterations = 0u64;
         self.fresh_optimum = fresh_optimum;
-        self.optimize(budget, &mut iterations, true, cutoff)
+        self.optimize(budget, &mut iterations, true, perturb_cold, cutoff)
     }
 
     /// Restartable driver: dual phase 1 when needed, phase 2, and the final
@@ -2035,6 +2068,7 @@ impl Lp {
         budget: &mut Budget<'_>,
         iterations: &mut u64,
         classify: bool,
+        carry_phase_one_costs: bool,
         mut cutoff: Option<&mut Cutoff<'_>>,
     ) -> Result<Status> {
         let mut fresh = self.fresh_optimum;
@@ -2070,7 +2104,7 @@ impl Lp {
                     self.compute_dual();
                     continue;
                 }
-                match self.phase_one(budget, iterations)? {
+                match self.phase_one(budget, iterations, carry_phase_one_costs)? {
                     None => continue,
                     Some(Status::Unbounded) => {
                         self.trace("dual_unbounded", *iterations);
@@ -2233,6 +2267,7 @@ mod tests {
             adaptive_pricing: true,
             seeded_ftran_limit: 0,
             seeded_update_solve_limit: 0,
+            cold_start_perturbation: false,
             devex: false,
             steepest_edge: true,
             feasibility: 1e-7,
@@ -2258,6 +2293,49 @@ mod tests {
         .unwrap();
         let status = lp.solve(&mut budget, true).unwrap();
         (status, lp)
+    }
+
+    #[test]
+    fn phase_one_can_carry_working_costs_and_still_optimize_original_costs() {
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![-1.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.], vec![f64::INFINITY]),
+            kinds: vec![VariableKind::Continuous],
+            matrix: CsrMatrix::from_dense(1, 1, &[1.]).unwrap(),
+            rows: Bounds::new(vec![f64::NEG_INFINITY], vec![10.]),
+        })
+        .unwrap();
+        let settings = NativeOptions::default();
+        let cancel = CancellationToken::default();
+        let mut budget = Budget {
+            start: std::time::Instant::now(),
+            settings: &settings,
+            cancel: &cancel,
+            pivots: 0,
+        };
+        let mut lp = Lp::new(&model, &[true], &[true], controls()).unwrap();
+        lp.refactor().unwrap();
+        // This working objective has a dual-feasible logical basis and
+        // prefers x = 0. Cleanup must recover x = 10 for the original cost.
+        lp.cost[0] = 1.;
+        lp.perturbed = true;
+        lp.compute_dual();
+        let mut iterations = 0;
+        assert_eq!(
+            lp.phase_one(&mut budget, &mut iterations, true).unwrap(),
+            None
+        );
+        assert!(lp.perturbed);
+        assert_eq!(lp.stats.phase_one_cost_carries, 1);
+        assert_eq!(
+            lp.optimize(&mut budget, &mut iterations, true, true, None)
+                .unwrap(),
+            Status::Optimal,
+        );
+        assert!(!lp.perturbed);
+        assert_eq!(lp.point(), vec![10.]);
     }
 
     #[test]

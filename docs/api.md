@@ -97,6 +97,12 @@ are in [simplex/README.md](simplex/README.md); in brief:
   `ρ = B⁻ᵀ e_r` with a row-wise matrix copy, a bound-flipping ratio test with
   Harris tolerances, and a row/column consistency check that forces a
   refactorization. Dual degeneracy switches on a temporary cost perturbation.
+  Opt-in `cold_start_perturbation` perturbs a new primal-infeasible
+  logical basis when it can enter Phase II directly. On the same cold
+  solve, Phase I may retain its working costs if the resulting basis is
+  dual feasible on the original bounds. `phase_one_cost_carries` counts
+  these transitions. The normal cleanup recomputes the primal and dual
+  solution with the original costs before the result is checked.
   Since 0.35.0, a step clamped at zero and a breakpoint passed with a
   slightly wrong-signed reduced cost shift that column's cost (counted in
   `cost_shifts`), so the updated reduced costs stay those of the current
@@ -224,7 +230,10 @@ and retry with tighter primal and dual tolerances. If checks still fail at
 a finite MIP node and `repair_integral_leaves` is enabled, the node can
 split into two integer boxes with the same inherited verified bound.
 The `residual_polish_attempts` and `residual_resplits` diagnostics count
-these recoveries.
+these recoveries and appear when their counts are nonzero. Diagnostics for
+plateau pruning, staged separation, mixed covers and reduced-cost root
+search appear when the corresponding feature is enabled or the count is
+nonzero.
 Since 0.33.0, presolve rounds integer bounds and integer row limits after widening them by the
 feasibility tolerance, so a point that the result check accepts is not removed
 because decimal data or a computed right-hand side is off in the last place.
@@ -311,7 +320,14 @@ Set `one_sided_mip=true` in Rust, `one_sided_mip=True` in Python, or set
 the Boolean in an `lp-ip.solve/1` payload. The serial tree accepts finite
 discrete domains and continuous columns with at least one finite side.
 Each finite endpoint has magnitude at most 2^53−1. Root row inference runs
-when configured. Set `objective_cutoff_bounds=False` to exercise search on
+when configured. If an open integer prevents admission, the root can cap
+it where every incident row stays feasible when the integer is decreased
+to the cap. This requires a nonnegative oriented cost and finite adverse
+bounds for the remaining row terms. The caps keep at least one optimal
+point but can remove feasible points, like the other dual reductions.
+Starts are projected onto any such caps.
+`diagnostics.monotone_open_integer_caps` counts completed caps. Set
+`objective_cutoff_bounds=False` to exercise search on
 the open domains directly. The flag also works with `presolve=False`.
 
 The node bound uses the original objective and variable sides. On an
@@ -836,12 +852,18 @@ snapshot budget.
 
 ## HiGHS-derived search options (unreleased)
 
-These opt-in options follow methods of HiGHS 1.16 (`highs/mip/` and
-`highs/presolve/`, MIT). All default to off, so default solves are unchanged.
-Each keeps the contract: cuts are derived exactly or by an exact
-combinatorial argument, every point is checked on the original model and
-every bound is outward-safe. `benchmarks/generic/validate_search.py` and
-`benchmarks/generic/validate_path_cmir.py` check them against HiGHS.
+| Configuration | Settings |
+|---|---|
+| Default | `NativeOptions()` uses the solver defaults. |
+| MIP search | [`highs_search.json`](../benchmarks/generic/profiles/highs_search.json) combines root separation, primal heuristics and the hybrid queue for the generic MIP panel. In three repeats on the MIPLIB 3 held-out split at 20 s, the hybrid queue proved one or two fewer models than the defaults (it lost `air03`) at about the same mean time, and it doubled the mean time of the Test 2 controls. |
+| Large LP | [`large_lp.json`](../benchmarks/generic/profiles/large_lp.json) combines early cost perturbation with sparse simplex reach limits. It is meant for large or strongly degenerate continuous LPs: the cold 48-hour unit-commitment LP solved in 26.7 s instead of 101 s, and `10teams` in 0.16 s instead of 3.4 s. In MIP search the perturbation changes the search path; it lost proofs on Transportation and on two MIPLIB 2017 models and slowed the Test 2 and Test 4 controls by about 50–100 %. |
+
+The JSON settings can be passed as keyword arguments to Python's
+`NativeOptions`. The individual controls below are experimental. They
+follow methods of HiGHS 1.16 (`highs/mip/` and `highs/presolve/`, MIT).
+The solver derives cuts exactly, checks candidates on the original model
+and computes outward-safe bounds. The generic search and path c-MIR
+oracles check these options against HiGHS.
 
 | Option | Default | HiGHS source | Effect |
 |---|---|---|---|
@@ -882,7 +904,7 @@ every bound is outward-safe. `benchmarks/generic/validate_search.py` and
 | `root_reduced_cost_submip` | false | Root primal work | Run a bounded neighborhood from the checked root LP. Fix up to two thirds of the free integer columns at their most strongly priced endpoints and leave weak and fractional columns available. The child supplies only candidates rechecked on the original model. It uses at most 64 work nodes, 4,096 pivots and one second per root pass, within the whole-solve and root heuristic budgets. |
 | `root_cut_reoptimize` | false | Root separation | Sweep the enabled tableau, path, MIR, flow-cover and mixed-cover families in that order. Re-optimize after each nonempty batch with the extended basis. The configured cut and exact-work budgets cover the whole sweep. Empty batches reuse the checked LP. |
 | `root_cut_propagation` | false | Root separation | With staged separation, apply bounded exact integer propagation and outward-rounded mixed-row propagation after each nonempty batch on finite models. Retain the incumbent and update the extended basis's bounds before re-solving. |
-| `mixed_integer_cover_cuts` | false | Root separation | Derive exact threshold covers from mixed rows and bounded integers. Negative continuous terms remain as capacity slack. Covers at integer upper endpoints can lift a binary outside the cover. |
+| `mixed_integer_cover_cuts` | false | Root separation | Derive exact threshold covers from mixed rows and bounded integers. Negative continuous terms remain as capacity slack. Threshold reciprocals are rounded upward before exact dyadic multiplication. Covers at integer upper endpoints can lift a binary outside the cover. |
 | `mir_integer_divisors` | false | MIR separation | Prioritize up to two coefficients of wide integer columns in the six standard row-divisor trials. The existing exact derivation and work cap still apply. |
 | `probing_affine_patience` | 0 | Root cuts | With affine probing, stop after this many consecutive probed binaries yield no affine coordinate preferred at the current checked root point. The comparison includes simple bounds and affine links already present in rows. Zero uses the full probe pass. General presolve and tree probes keep their own limits. |
 | `root_heuristic_pivot_limit` | none | Root primal work | Shared pivot cap for root diving, feasibility pump, RENS and reduced-cost search. |

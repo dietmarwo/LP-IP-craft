@@ -478,6 +478,9 @@ pub struct NativeOptions {
     pub singleton_presolve: bool,
     /// Keep large near-monolithic models in a single numerical solve.
     pub avoid_dominant_components: bool,
+    /// Use temporary costs when starting a cold LP and carry them through
+    /// Phase I when the basis is dual feasible for the true bounds.
+    pub cold_start_perturbation: bool,
     /// Use bounded Devex-style approximate weights instead of exact DSE maintenance.
     pub devex: bool,
     /// Choose column pricing for dense BTRAN support when estimated work is lower.
@@ -706,6 +709,7 @@ impl Default for NativeOptions {
             mixed_propagation: false,
             singleton_presolve: true,
             avoid_dominant_components: true,
+            cold_start_perturbation: false,
             devex: false,
             adaptive_pricing: true,
             seeded_ftran_limit: 0,
@@ -4454,16 +4458,6 @@ impl NativeSolver {
                 ("choice_local_prunes", counters.choice_local_prunes),
                 ("safe_node_prunes", counters.safe_node_prunes),
                 ("dual_cutoff_prunes", counters.dual_cutoff_prunes),
-                (
-                    "residual_polish_attempts",
-                    counters.residual_polish_attempts,
-                ),
-                ("residual_resplits", counters.residual_resplits),
-                (
-                    "contradictory_recession_retries",
-                    counters.contradictory_recession_retries,
-                ),
-                ("plateau_prunes", counters.plateau_prunes),
                 ("probe_proof_prunes", counters.probe_proof_prunes),
                 ("probe_proof_fixings", counters.probe_proof_fixings),
                 ("choice_tree_cuts", counters.choice_tree_cuts as u64),
@@ -4493,6 +4487,36 @@ impl NativeSolver {
         }
         result.status = status;
         result.iterations = budget.pivots;
+        for (key, value, enabled) in [
+            (
+                "residual_polish_attempts",
+                counters.residual_polish_attempts,
+                false,
+            ),
+            ("residual_resplits", counters.residual_resplits, false),
+            (
+                "contradictory_recession_retries",
+                counters.contradictory_recession_retries,
+                false,
+            ),
+            (
+                "plateau_prunes",
+                counters.plateau_prunes,
+                plateau_tolerance > 0.,
+            ),
+            (
+                "phase_one_cost_carries",
+                stats.phase_one_cost_carries,
+                settings.cold_start_perturbation,
+            ),
+        ] {
+            if enabled || value != 0 {
+                result
+                    .backend
+                    .effective_options
+                    .push((format!("diagnostics.{key}"), value.to_string()));
+            }
+        }
         if counters.plateau_prunes > 0 {
             result.backend.effective_options.push((
                 "diagnostics.plateau_tolerance_used".into(),
@@ -5353,6 +5377,7 @@ fn controls(model: &Model, options: &Options, settings: &NativeOptions) -> lp::C
         adaptive_pricing: settings.adaptive_pricing,
         seeded_ftran_limit: settings.seeded_ftran_limit,
         seeded_update_solve_limit: settings.seeded_update_solve_limit,
+        cold_start_perturbation: settings.cold_start_perturbation,
         devex: settings.devex,
         steepest_edge: settings.steepest_edge,
         feasibility: options.tolerances.feasibility,
@@ -5635,6 +5660,9 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
             "component_progress".into(),
             s.component_progress.as_str().into(),
         ));
+    }
+    if s.cold_start_perturbation {
+        options.push(("cold_start_perturbation".into(), "true".into()));
     }
     if s.mixed_lattice_pruning {
         options.push(("mixed_lattice_pruning".into(), "true".into()));
@@ -6060,6 +6088,62 @@ mod leaf_repair_tests {
             rows: Bounds::new(vec![2.5], vec![2.5]),
         })
         .unwrap()
+    }
+
+    #[test]
+    fn node_box_intersects_current_root_and_restores_siblings() {
+        let model = model();
+        let settings = NativeOptions::default();
+        let options = Options::default();
+        let mut lp = Lp::new(
+            &model,
+            &[true],
+            &[true; 2],
+            controls(&model, &options, &settings),
+        )
+        .unwrap();
+        let mut root = domain::Global::new(model.variables());
+        for (root_lower, root_upper) in [(0., 3.), (1., 3.), (1., 2.)] {
+            root.replace(
+                Bounds::new(vec![root_lower, 0.], vec![root_upper, 1.]),
+                domain::Reason::Cutoff(10. - root_lower - (3. - root_upper)),
+            );
+            lp.set_bounds(&root.lower, &root.upper).unwrap();
+            let mut active = NodeBox {
+                bounds: (*root).clone(),
+                changed: Vec::new(),
+                path: Vec::new(),
+                previous: Vec::new(),
+            };
+            for upper in 0..=3 {
+                let parent = Some(Arc::new(Branch {
+                    parent: None,
+                    j: 0,
+                    lower: 0.,
+                    upper: f64::from(upper),
+                }));
+                for lower in (0..=3).rev() {
+                    let child = Some(Arc::new(Branch {
+                        parent: parent.clone(),
+                        j: 0,
+                        lower: f64::from(lower),
+                        upper: 3.,
+                    }));
+                    let expected_lower = root_lower.max(f64::from(lower));
+                    let expected_upper = root_upper.min(f64::from(upper));
+                    assert_eq!(
+                        active.enter(&root, &child, &mut lp).unwrap(),
+                        expected_lower <= expected_upper,
+                    );
+                    assert_eq!(active.bounds.lower, [expected_lower, 0.]);
+                    assert_eq!(active.bounds.upper, [expected_upper, 1.]);
+                }
+            }
+            assert!(active.enter(&root, &None, &mut lp).unwrap());
+            assert_eq!(active.bounds.lower, root.lower);
+            assert_eq!(active.bounds.upper, root.upper);
+        }
+        assert_eq!(root.epoch, 2);
     }
 
     #[test]

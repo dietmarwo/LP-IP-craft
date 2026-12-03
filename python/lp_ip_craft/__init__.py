@@ -121,6 +121,7 @@ class NativeOptions:
     seeded_ftran_limit: int = 0
     seeded_update_solve_limit: int = 0
     devex: bool = False
+    cold_start_perturbation: bool = False
     avoid_dominant_components: bool = True
     singleton_presolve: bool = True
     root_propagation: bool = True

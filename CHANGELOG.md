@@ -15,12 +15,22 @@ such as (#5) are pull requests.
 
 ### Added
 
+- Opt-in `cold_start_perturbation` perturbs eligible cold dual-simplex starts
+  and can carry temporary costs through a dual-feasible Phase I. Final checks
+  use the original costs.
+- One-sided MIP admission can derive objective-preserving caps for open
+  integer columns whose increase only helps constraint feasibility. The caps
+  are tried only when admission would otherwise fail; with them,
+  MIPLIB 2017 `nu25-pr12` is admitted.
+- `benchmarks/generic/cold_lp.py` compares cold LP relaxations of MPS models
+  with HiGHS, and `profiles/large_lp.json` holds the large-LP settings.
 - An opt-in reduced-cost sub-MIP searches a bounded root neighborhood for
   independently checked incumbents.
 - Opt-in staged root separation re-optimizes between nonempty cut families
   within a shared sweep budget and can propagate bounds between batches.
-- Opt-in mixed-integer covers use exact threshold inequalities and bounded
-  binary lifting.
+- Opt-in mixed-integer covers use threshold inequalities and bounded binary
+  lifting. Upward enclosures of threshold reciprocals preserve more strength
+  before the exact dyadic derivation and final row enclosure.
 - Opt-in MIR divisor selection considers coefficients of wide integer columns
   before spending the standard row-divisor trials.
 - Opt-in affine probing can stop early after an unproductive run of binary
@@ -326,6 +336,8 @@ such as (#5) are pull requests.
 
 ### Changed
 
+- The native report omits inactive zero-valued plateau, recovery, staged
+  separation, mixed cover and reduced-cost root search diagnostics.
 - Eligible finite MIP searches retain checked opposite-face bounds from the
   first tree root by default. Set `retained_root_fixing=False` for the
   earlier behaviour.

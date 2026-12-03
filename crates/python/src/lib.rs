@@ -471,6 +471,7 @@ fn native_settings(
             "mip_diagnostics" => settings.mip_diagnostics = field(&value, &key)?,
             "mip_trace_limit" => settings.mip_trace_limit = field(&value, &key)?,
             "adaptive_pricing" => settings.adaptive_pricing = field(&value, &key)?,
+            "cold_start_perturbation" => settings.cold_start_perturbation = field(&value, &key)?,
             "seeded_ftran_limit" => settings.seeded_ftran_limit = field(&value, &key)?,
             "seeded_update_solve_limit" => {
                 settings.seeded_update_solve_limit = field(&value, &key)?
