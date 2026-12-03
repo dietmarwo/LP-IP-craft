@@ -47,7 +47,25 @@ The primal integral averages the relative incumbent-to-reference gap over
 the whole cap, using one before the first incumbent. Traces with dropped
 incumbent events are omitted from this measure.
 
+## Cold LP diagnosis
+
+`cold_lp.py` relaxes the integrality of the original MPS models. It records
+LP solve time after parsing, objective agreement, original-model candidate
+feasibility and the native simplex counters. Repeats alternate solve order
+within each model. Optional logs record HiGHS's presolved dimensions and
+simplex phases.
+
+```sh
+python benchmarks/generic/cold_lp.py /tmp/miplib3 --logs /tmp/cold-lp-highs
+python benchmarks/generic/cold_lp.py /tmp/miplib3 \
+    --arms native native-sparse highs-raw --repeats 3
+```
+
 ## Profiles
+
+For the supported solver configurations, see
+[HiGHS-derived search options](../../docs/api.md#highs-derived-search-options-unreleased).
+The table records the profiles used in the MIPLIB experiments.
 
 | Profile | Contents |
 |---|---|

@@ -129,3 +129,24 @@ def test_root_preprocessing_retains_original_acceptance_and_clock_offset():
     assert d["totals"]["original_check_rejections"] == 0
     assert float(r.backend.effective_options["diagnostics.mip_search.preprocessing_seconds"]) >= 0
     assert lp.evaluate(m, r.candidate).feasible_candidate
+
+
+def test_optional_diagnostics_follow_enabled_features():
+    def reported(**options):
+        result = solve(model(), **options)
+        assert result.status == "optimal"
+        return dict(result.backend.effective_options)
+
+    baseline = reported(gmi_cuts=True)
+    enabled = reported(gmi_cuts=True, mip_plateau_tolerance=1e-8,
+                       mixed_integer_cover_cuts=True, root_cut_reoptimize=True,
+                       root_cut_propagation=True, root_reduced_cost_submip=True)
+    for name in ("plateau_prunes", "mixed_cover_cuts", "mixed_cover_exact_work",
+                 "root_staged_cut_sweeps", "root_staged_cut_resolves",
+                 "root_staged_propagation_calls", "root_staged_propagated_bounds",
+                 "root_reduced_cost_submip_calls"):
+        key = f"diagnostics.{name}"
+        assert key not in baseline
+        assert int(enabled[key]) >= 0
+    assert "diagnostics.residual_polish_attempts" not in baseline
+    assert "diagnostics.residual_resplits" not in baseline

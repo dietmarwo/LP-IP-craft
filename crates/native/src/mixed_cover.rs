@@ -208,14 +208,22 @@ fn derive(
 ) -> Option<Cut> {
     // All thresholds met require at least lambda units of slack. If one
     // threshold is missed, U_i - z_i >= U_i - t_i + 1 for that integer.
-    // Rounding this denominator down to a power of two weakens the cut
-    // and lets all final coefficients stay dyadic.
+    // An upper enclosure of the reciprocal keeps the inequality safe
+    // when an integer misses its threshold. Multiplying it by the excess
+    // exactly keeps the final coefficients dyadic.
     acc.clear();
     let mut rhs = excess.neg();
     for &(i, units) in cover {
         let item = &row.items[i];
         let width = item.width - units + 1;
-        let coefficient = excess.scale2(-i64::from(width.ilog2()));
+        let coefficient = if width.is_power_of_two() {
+            excess.scale2(-i64::from(width.ilog2()))
+        } else {
+            // Width is an exactly representable positive integer. One
+            // successor of the rounded quotient encloses 1 / width above.
+            let reciprocal = crate::root::up(1. / width as f64);
+            excess.mul(&Dy::from_f64(reciprocal)?)?
+        };
         rhs = rhs.add(&coefficient.mul(&Dy::from_f64(item.width as f64)?)?)?;
         let (coefficient, constant) = item.anchor.expand(coefficient)?;
         acc.add(item.column, &coefficient)?;
@@ -394,5 +402,32 @@ mod tests {
         let (cover, excess) = minimum_cover(&row, &thresholds(&row, true)).unwrap();
         let cut = derive(&m, &row, &cover, &excess, &mut Accumulator::new(2)).unwrap();
         assert!(satisfied(&cut, &[1., 0.]));
+    }
+
+    #[test]
+    fn reciprocal_cover_separates_fractional_threshold_point() {
+        let m = model(
+            &[4., 4., -1.],
+            vec![0.; 3],
+            vec![3., 1., f64::INFINITY],
+            vec![
+                VariableKind::Integer,
+                VariableKind::Binary,
+                VariableKind::Continuous,
+            ],
+            6.,
+        );
+        let point = [0.5, 1., 0.];
+        let row = transform_row(&m, 0, 1., 6., &point, 1e-7).unwrap();
+        let (cover, excess) = minimum_cover(&row, &thresholds(&row, false)).unwrap();
+        assert_eq!(cover.len(), 2);
+        let cut = derive(&m, &row, &cover, &excess, &mut Accumulator::new(3)).unwrap();
+        assert!(!satisfied(&cut, &point));
+        for x in 0..=3 {
+            for y in 0..=1 {
+                let slack = f64::from(4 * x + 4 * y - 6).max(0.);
+                assert!(satisfied(&cut, &[f64::from(x), f64::from(y), slack]));
+            }
+        }
     }
 }
