@@ -15,6 +15,15 @@ such as (#5) are pull requests.
 
 ### Added
 
+- The frozen 59-model MIPLIB 2017 benchmark records source hashes, the
+  group-based split and root and incumbent diagnostics for each solve.
+- Opt-in `lp_singleton_columns` substitutes continuous singleton columns
+  in LP equalities when the transformed problem is exactly representable.
+  It checks the reconstructed primal point and duals on the original LP.
+  `benchmarks/generic/validate_singleton_lp.py` checks it against exact
+  vertex enumeration in CI.
+- `root_reduced_cost_submip_nodes` controls the size of the opt-in
+  reduced-cost root neighborhood within the parent solve limits.
 - Opt-in `cold_start_perturbation` perturbs eligible cold dual-simplex starts
   and can carry temporary costs through a dual-feasible Phase I. Final checks
   use the original costs.

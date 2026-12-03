@@ -481,6 +481,7 @@ fn native_settings(
                 settings.avoid_dominant_components = field(&value, &key)?
             }
             "singleton_presolve" => settings.singleton_presolve = field(&value, &key)?,
+            "lp_singleton_columns" => settings.lp_singleton_columns = field(&value, &key)?,
             "root_propagation" => settings.root_propagation = field(&value, &key)?,
             "mixed_propagation" => settings.mixed_propagation = field(&value, &key)?,
             "root_cuts" => settings.root_cuts = field(&value, &key)?,
@@ -549,6 +550,9 @@ fn native_settings(
             "cut_exact_work" => settings.cut_exact_work = field(&value, &key)?,
             "root_heuristics" => settings.root_heuristics = field(&value, &key)?,
             "root_reduced_cost_submip" => settings.root_reduced_cost_submip = field(&value, &key)?,
+            "root_reduced_cost_submip_nodes" => {
+                settings.root_reduced_cost_submip_nodes = field(&value, &key)?
+            }
             "grouped_heuristics" => settings.grouped_heuristics = field(&value, &key)?,
             "ordered_group_cuts" => settings.ordered_group_cuts = field(&value, &key)?,
             "group_conflict_cuts" => settings.group_conflict_cuts = field(&value, &key)?,

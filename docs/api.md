@@ -125,6 +125,23 @@ minimization, positive multipliers select lower bounds; negative select upper
 bounds. Maximization reverses these signs. MIP results do not expose LP
 duals. Independent primal and LP residual checks remain callable.
 
+`lp_singleton_columns` is an opt-in presolve option for cold LP solves
+(continuous models without a start). It substitutes a continuous column
+that occurs in one equality and rewrites its bounds as bounds on the
+remaining row activity. It applies only when all transformed coefficients,
+objective terms and finite row sides are exactly representable. The solver reconstructs the original primal point, row
+prices and reduced costs and checks them against the original LP before
+accepting the reduced optimum. Other reduced outcomes and rejected
+reconstructions use the original solver with the remaining time and
+iteration budgets. `diagnostics.lp_singleton_columns` counts the
+substitutions and `diagnostics.lp_singleton_fallback` records this retry.
+
+In three alternating repeats, `lp_singleton_columns` reduced the
+`rentacar` median from 1.28 s to 0.76 s. With the Large LP settings, it
+reduced the January 48-hour unit-commitment relaxation from 27.27 s to
+20.17 s. These measurements used one solver thread and checked the
+reconstructed primal and dual solution on each original relaxation.
+
 The additional Rust APIs `check::lp_residuals_with_bounds` and
 `safe_dual_bound_with_bounds` accept replacement variable bounds; their
 results refer to that modified subproblem, not automatically to the whole
@@ -901,7 +918,8 @@ oracles check these options against HiGHS.
 | `adaptive_branching` | false | `HighsSearch` | Uses accumulated node LP pivots to budget reliability probes and skips a probe on a highly degenerate basis. |
 | `root_solution_diving` | false | `HighsSearch` | Orders children using their distance to the original root LP value for the branching column. |
 | `heuristic_effort` | 0 | `HighsPrimalHeuristics` | Fraction of accrued node LP pivots available to adaptive RINS and RENS at queued nodes. |
-| `root_reduced_cost_submip` | false | Root primal work | Run a bounded neighborhood from the checked root LP. Fix up to two thirds of the free integer columns at their most strongly priced endpoints and leave weak and fractional columns available. The child supplies only candidates rechecked on the original model. It uses at most 64 work nodes, 4,096 pivots and one second per root pass, within the whole-solve and root heuristic budgets. |
+| `root_reduced_cost_submip` | false | Root primal work | Run a bounded neighborhood from the checked root LP. Fix up to two thirds of the free integer columns at their most strongly priced endpoints and leave weak and fractional columns available. The child supplies only candidates rechecked on the original model. The default budget is 64 work nodes, 4,096 pivots and one second per root pass, within the parent and root heuristic budgets. |
+| `root_reduced_cost_submip_nodes` | 64 | Root primal work | Change the reduced-cost child's work-node ceiling. The child receives at most 64 pivots per allowed node and at most one second per 64 allowed nodes. It stays within the parent time, node and pivot budgets. Zero skips the child. |
 | `root_cut_reoptimize` | false | Root separation | Sweep the enabled tableau, path, MIR, flow-cover and mixed-cover families in that order. Re-optimize after each nonempty batch with the extended basis. The configured cut and exact-work budgets cover the whole sweep. Empty batches reuse the checked LP. |
 | `root_cut_propagation` | false | Root separation | With staged separation, apply bounded exact integer propagation and outward-rounded mixed-row propagation after each nonempty batch on finite models. Retain the incumbent and update the extended basis's bounds before re-solving. |
 | `mixed_integer_cover_cuts` | false | Root separation | Derive exact threshold covers from mixed rows and bounded integers. Negative continuous terms remain as capacity slack. Threshold reciprocals are rounded upward before exact dyadic multiplication. Covers at integer upper endpoints can lift a binary outside the cover. |

@@ -140,6 +140,10 @@ jobs:
       # Transformed path c-MIR, affine GMI and probing-derived affine bounds
       # on small fixed-charge networks, with links only implied through rows.
       - run: python benchmarks/generic/validate_path_cmir.py --cases 500 --seed 1 --indirect-bounds > path-cmir-oracle.json
+      # lp_singleton_columns against exact vertex enumeration; fails on wrong
+      # answers and on rejected reconstructions of LPs with an optimum.
+      - run: python benchmarks/generic/validate_singleton_lp.py --cases 1000 --seed 1 > singleton-lp-oracle.json
+      - run: python benchmarks/generic/validate_singleton_lp.py --cases 1000 --seed 1 --shared > singleton-lp-shared-oracle.json
       # The PGLib-UC eight-hour unit commitment (Test 4): block symmetry, the
       # sparse exact incumbent witness and its profile must still prove it.
       - name: Test 4 eight-hour proof

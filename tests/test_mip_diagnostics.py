@@ -150,3 +150,19 @@ def test_optional_diagnostics_follow_enabled_features():
         assert int(enabled[key]) >= 0
     assert "diagnostics.residual_polish_attempts" not in baseline
     assert "diagnostics.residual_resplits" not in baseline
+
+
+def test_reduced_cost_root_child_uses_configured_node_budget():
+    instance = lp.Model(objective=[10., 8., 7., 1.], sense="maximize",
+                        lower=[0.]*4, upper=[1.]*4, kinds=["binary"]*4,
+                        row_lower=[-float("inf")], row_upper=[3.5],
+                        indptr=[0, 4], indices=[0, 1, 2, 3], values=[1., 1., 2., 1.])
+    for cap in (0, 1):
+        result = solve(instance, root_reduced_cost_submip=True,
+                       root_reduced_cost_submip_nodes=cap, root_heuristic_pivot_limit=16)
+        diagnostics = result.backend.effective_options
+        assert diagnostics["root_reduced_cost_submip_nodes"] == str(cap)
+        assert int(diagnostics["diagnostics.root_reduced_cost_submip_calls"]) == cap
+        assert int(diagnostics["diagnostics.root_reduced_cost_submip_nodes"]) <= cap
+        assert int(diagnostics["diagnostics.root_reduced_cost_submip_pivots"]) <= 16
+        assert result.status == "optimal" and result.evaluation.objective == pytest.approx(19.)

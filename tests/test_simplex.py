@@ -48,6 +48,46 @@ def test_independent_concurrent_calls():
     assert all(r.status == "optimal" and r.evaluation.objective == pytest.approx(9.) for r in results)
 
 
+@pytest.mark.parametrize("coefficient,lower,upper,rhs,cost,sense,point,value", [
+    (1., 1., 3., 5., [2., 1.], "minimize", [1., 4.], 6.),
+    (-2., -math.inf, math.inf, 1., [2., 3.], "maximize", [1.5, 4.], 15.),
+])
+def test_lp_singleton_postsolve(coefficient, lower, upper, rhs, cost, sense, point, value):
+    model = Model(objective=cost, lower=[lower, 0.], upper=[upper, 8.],
+                  row_lower=[rhs, 2.], row_upper=[rhs, 4.],
+                  indptr=[0, 2, 3], indices=[0, 1, 1], values=[coefficient, 1., 1.], sense=sense)
+    result = solve(model, backend="native", backend_options=NativeOptions(lp_singleton_columns=True))
+    effective = result.backend.effective_options
+    assert effective["diagnostics.lp_singleton_columns"] == "1"
+    assert effective["diagnostics.lp_singleton_fallback"] == "false"
+    assert result.status == "optimal" and result.evaluation.objective == pytest.approx(value)
+    assert result.candidate == pytest.approx(point)
+    residuals = lp_residuals(model, result.candidate, result.duals)
+    assert max(residuals.primal, residuals.duality_gap, residuals.dual_sign, residuals.stationarity) < 1e-8
+
+
+def test_lp_singleton_rejects_inexact_objective_substitution_and_honors_limit():
+    model = Model(objective=[1., -1.], lower=[0., 0.], upper=[4., 5.],
+                  row_lower=[7., 0.], row_upper=[7., 5.],
+                  indptr=[0, 2, 3], indices=[0, 1, 1], values=[3., 1., 1.])
+    result = solve(model, backend="native", backend_options=NativeOptions(lp_singleton_columns=True))
+    assert result.status == "optimal"
+    assert result.backend.effective_options["diagnostics.lp_singleton_columns"] == "0"
+    limited = solve(model, backend="native", backend_options=NativeOptions(
+        lp_singleton_columns=True, iteration_limit=0))
+    assert limited.status == "iteration_limit" and limited.iterations == 0
+
+
+def test_lp_singleton_keeps_original_unbounded_classification():
+    model = Model(objective=[0., -1.], lower=[-math.inf, 0.], upper=[math.inf, math.inf],
+                  row_lower=[0., 1.], row_upper=[0., math.inf],
+                  indptr=[0, 2, 3], indices=[0, 1, 1], values=[1., -1., 1.])
+    result = solve(model, backend="native", backend_options=NativeOptions(lp_singleton_columns=True))
+    assert result.status == "unbounded"
+    assert result.backend.effective_options["diagnostics.lp_singleton_columns"] == "1"
+    assert result.backend.effective_options["diagnostics.lp_singleton_fallback"] == "true"
+
+
 def test_diagnostics_are_reported():
     r = solve(fixture(), backend="native")
     d = r.backend.effective_options
