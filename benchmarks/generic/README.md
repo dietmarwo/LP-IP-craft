@@ -38,6 +38,14 @@ python benchmarks/generic/run.py summary existing.jsonl path.jsonl highs-noresta
 ```
 
 `--all-diagnostics` keeps every native diagnostic in the records.
+Use `--metrics` on a native run to record root bounds and incumbent
+progress. With a matching HiGHS proof, `summary` reports the median root
+gap closed and normalized primal integral for each cap and label. It also
+reports the number of usable cases and median node count on proofs. A
+custom independent comparison label can be selected with `--reference-arm`.
+The primal integral averages the relative incumbent-to-reference gap over
+the whole cap, using one before the first incumbent. Traces with dropped
+incumbent events are omitted from this measure.
 
 ## Profiles
 
@@ -47,6 +55,9 @@ python benchmarks/generic/run.py summary existing.jsonl path.jsonl highs-noresta
 | `existing.json` | `stock` plus options that existed before this round: GMI, MIR and flow-cover cuts with the family quota, root heuristics, Feasibility Jump, reliability branching at threshold 8, cutoff pseudocosts, estimated diving with 100 dive nodes |
 | `highs_like.json` | `existing` plus all new options: `clique_cuts`, `path_cuts`, `branching_score = "highs"`, `node_selection = "hybrid"`, `plunge_limit = 100`, `rins_interval = 50` (it keeps the 100 dive nodes but not estimated diving) |
 | `highs_search.json` | `existing` plus the new search options that helped on the tuning split one at a time: `branching_score = "highs"`, `node_selection = "hybrid"`, `plunge_limit = 100` |
+| `probe_path.json` | `highs_search` with transformed path c-MIR and probing-derived affine bounds |
+| `retained_root.json` | `highs_search` with retained root reduced-cost fixing |
+| `combined_methods.json` | `probe_path` with affine GMI, one-sided Farkas repair, scaled parallel columns, and retained root fixing |
 
 `highs_search` was put together from the tuning-split ablations below
 before its test-split run. Its measured runs also set
@@ -59,6 +70,30 @@ LP-IP-craft at the branch of this round, HiGHS 1.16.0 (`highspy`). One run
 per cell on a 2-core Intel Xeon at 2.1 GHz, two solves in parallel.
 Differences below about 10 % in the geometric mean are within run-to-run
 noise. No proof disagreed with any other proof.
+
+### Measurements after pull request #72
+
+The recorded comparator was HiGHS 1.16.0 on one solver thread. Each row gives
+the number of verified outcomes within the cap. The original source MPS
+knapsack results used generic profiles with the integral-slack reduction
+disabled.
+
+| Cases | Cap | Previous profile | Best native profile | HiGHS |
+|---|---:|---:|---:|---:|
+| MIPLIB 3 held out (34) | 15 s | 14 | 15 | 21 |
+| MIPLIB 3 held out (34) | 60 s | 16 | 18 | 26 |
+| Fixed-charge LP files (20) | 60 s | 4 | 7 | 20 |
+| Transportation LP files (32) | 60 s | 11 | 13 | 15 |
+| Mixed-integer knapsack MPS files (90) | 60 s | 30 | 32 | 90 |
+
+On the held-out panel at 60 seconds, `probe_path` reduced the shifted
+geometric mean from 14.38 to 13.48 seconds. HiGHS recorded 5.66 seconds.
+`retained_root` proved seven fixed-charge LPs. The combined profile
+proved three. Column order affected the fixed-charge outcomes, so
+the MILPBench driver can report the median over three fixed column orders.
+On the exact `HEM_mik` LPs at 15 seconds, the generic baseline proved 18,
+the transformed path profile proved 26, and HiGHS proved 88. The
+separately measured integral-slack reduction proved all 90.
 
 ### Held-out test split (34 models)
 

@@ -1,6 +1,6 @@
 //! Conservative integer-domain propagation with incremental exact activities.
 use crate::diagnostics::PropagationStats;
-use crate::{Budget, integer_equality};
+use crate::{Budget, integer_equality, transform::integer_row_limits};
 use lp_ip_craft::{Bounds, Model, Tolerances};
 use std::collections::VecDeque;
 
@@ -12,6 +12,51 @@ struct Row {
     min: i128,
     max: i128,
     max_width: i128,
+}
+
+/// Dependency masks for branch assumptions in an exact replay. A zero
+/// reason denotes a bound from the stable model itself.
+pub(crate) struct Reasons {
+    pub lower: Vec<u64>,
+    pub upper: Vec<u64>,
+    conflict: Option<u64>,
+    work: usize,
+}
+
+impl Reasons {
+    const WORK_LIMIT: usize = 32_768;
+
+    pub fn new(columns: usize) -> Self {
+        Self {
+            lower: vec![0; columns],
+            upper: vec![0; columns],
+            conflict: None,
+            work: 0,
+        }
+    }
+
+    pub fn conflict(&self) -> Option<u64> {
+        (self.work <= Self::WORK_LIMIT)
+            .then_some(self.conflict)
+            .flatten()
+    }
+
+    fn extrema(&mut self, row: &Row, maximum: bool, skip: Option<usize>) -> u64 {
+        self.work = self.work.saturating_add(row.terms.len());
+        if self.work > Self::WORK_LIMIT {
+            return 0;
+        }
+        row.terms
+            .iter()
+            .filter(|&&(j, _)| Some(j) != skip)
+            .fold(0, |mask, &(j, a)| {
+                mask | if (a > 0) == maximum {
+                    self.upper[j]
+                } else {
+                    self.lower[j]
+                }
+            })
+    }
 }
 pub(crate) struct Domain {
     integers: Vec<usize>,
@@ -109,8 +154,9 @@ impl Domain {
             let endpoint =
                 |v: f64| (v.is_finite() && v.abs() <= 1_125_899_906_842_624.).then_some(v as i128);
             let (terms, lower, upper, residues) = if basic {
-                let lower = endpoint((model.rows().lower[i] - feasibility).ceil());
-                let upper = endpoint((model.rows().upper[i] + feasibility).floor());
+                let (lower, upper) =
+                    integer_row_limits(model.rows().lower[i], model.rows().upper[i], feasibility);
+                let (lower, upper) = (endpoint(lower), endpoint(upper));
                 if lower.is_none() && upper.is_none() {
                     continue;
                 }
@@ -220,9 +266,32 @@ impl Domain {
         changed: &mut Vec<usize>,
         budget: &Budget<'_>,
     ) -> bool {
+        self.apply_recording(bounds, changed, budget, None)
+    }
+
+    pub fn apply_explained(
+        &mut self,
+        bounds: &mut Bounds,
+        changed: &mut Vec<usize>,
+        budget: &Budget<'_>,
+        reasons: &mut Reasons,
+    ) -> bool {
+        self.apply_recording(bounds, changed, budget, Some(reasons))
+    }
+
+    fn apply_recording(
+        &mut self,
+        bounds: &mut Bounds,
+        changed: &mut Vec<usize>,
+        budget: &Budget<'_>,
+        mut reasons: Option<&mut Reasons>,
+    ) -> bool {
         for &j in &self.integers {
             let (l, u) = (bounds.lower[j].ceil(), bounds.upper[j].floor());
             if l > u {
+                if let Some(reason) = &mut reasons {
+                    reason.conflict = Some(reason.lower[j] | reason.upper[j]);
+                }
                 if let Some(stats) = &mut self.statistics {
                     stats.infeasibilities += 1;
                 }
@@ -277,6 +346,10 @@ impl Domain {
             }
             let row = &self.rows[i];
             if row.lower.is_some_and(|l| row.max < l) || row.upper.is_some_and(|u| row.min > u) {
+                if let Some(reason) = &mut reasons {
+                    reason.conflict =
+                        Some(reason.extrema(row, row.lower.is_some_and(|l| row.max < l), None));
+                }
                 if let Some(stats) = &mut self.statistics {
                     stats.infeasibilities += 1;
                 }
@@ -326,9 +399,24 @@ impl Domain {
                         hi = hi.min(floor_div((row.max - amax) - b, -a));
                     }
                 }
+                let (row_lower, row_upper) = (lo, hi);
                 if let Some(&(r, step)) = row.residues.get(k).and_then(Option::as_ref) {
                     lo += (r - lo).rem_euclid(step);
                     hi -= (hi - r).rem_euclid(step);
+                }
+                if lo == l && hi == u {
+                    continue;
+                }
+                if let Some(reason) = &mut reasons {
+                    if row_lower > l {
+                        reason.lower[j] = reason.extrema(row, a > 0, Some(j));
+                    }
+                    if row_upper < u {
+                        reason.upper[j] = reason.extrema(row, a < 0, Some(j));
+                    }
+                    if lo > hi {
+                        reason.conflict = Some(reason.lower[j] | reason.upper[j]);
+                    }
                 }
                 if lo > hi {
                     if let Some(stats) = &mut self.statistics {
@@ -336,16 +424,14 @@ impl Domain {
                     }
                     return false;
                 }
-                if lo != l || hi != u {
-                    bounds.lower[j] = lo as f64;
-                    bounds.upper[j] = hi as f64;
-                    changed.push(j);
-                    if let Some(stats) = &mut self.statistics {
-                        stats.bound_changes += 1;
-                    }
-                    self.last_changed.push(j);
-                    self.synchronize(j, lo, hi);
+                bounds.lower[j] = lo as f64;
+                bounds.upper[j] = hi as f64;
+                changed.push(j);
+                if let Some(stats) = &mut self.statistics {
+                    stats.bound_changes += 1;
                 }
+                self.last_changed.push(j);
+                self.synchronize(j, lo, hi);
             }
         }
         true

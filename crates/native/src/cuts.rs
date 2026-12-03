@@ -47,6 +47,7 @@ pub(crate) fn separate(
     model: &mut Model,
     x: &[f64],
     lifting: bool,
+    feasibility: f64,
     cancel: &CancellationToken,
 ) -> Result<Stats> {
     let mut stats = Stats::default();
@@ -83,7 +84,8 @@ pub(crate) fn separate(
         if !valid {
             continue;
         }
-        let capacity = b.floor() as i128;
+        let (_, capacity) = crate::transform::integer_row_limits(f64::NEG_INFINITY, b, feasibility);
+        let capacity = capacity as i128;
         for order in 0..2 {
             let mut sorted = weights.clone();
             sorted.sort_by(|&(j, w), &(k, v)| {
@@ -208,6 +210,7 @@ mod tests {
             &mut m,
             &[0.55, 0.55, 0.55, 0.],
             true,
+            Tolerances::default().feasibility,
             &CancellationToken::default(),
         )
         .unwrap();
@@ -241,7 +244,14 @@ mod tests {
         .unwrap();
         let original = m.clone();
         let x = [0.55, 0.55, 0.55, 0., 0.];
-        let stats = separate(&mut m, &x, true, &CancellationToken::default()).unwrap();
+        let stats = separate(
+            &mut m,
+            &x,
+            true,
+            Tolerances::default().feasibility,
+            &CancellationToken::default(),
+        )
+        .unwrap();
         assert!(stats.added > 0);
         let a = m.matrix();
         let lifted_x4 = (1..m.m()).any(|i| {
@@ -262,6 +272,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn cover_keeps_a_binary_point_inside_the_row_tolerance() {
+        let mut model = Model::new(ModelData {
+            sense: Sense::Maximize,
+            objective: vec![1.; 3],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; 3], vec![1.; 3]),
+            kinds: vec![VariableKind::Binary; 3],
+            matrix: CsrMatrix::from_dense(1, 3, &[1., 1., 1.]).unwrap(),
+            rows: Bounds::new(vec![f64::NEG_INFINITY], vec![3. - 1e-9]),
+        })
+        .unwrap();
+        let point = [1.; 3];
+        let tolerances = Tolerances::default();
+        assert!(
+            check::evaluate(&model, &point, &tolerances)
+                .unwrap()
+                .feasible_candidate
+        );
+        let stats = separate(
+            &mut model,
+            &point,
+            true,
+            tolerances.feasibility,
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        assert_eq!(stats.added, 0);
     }
     #[test]
     fn exact_profit_matches_enumeration() {

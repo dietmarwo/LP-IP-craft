@@ -56,6 +56,7 @@ pub(crate) struct Controls {
     pub factor_replay: bool,
     pub adaptive_pricing: bool,
     pub seeded_ftran_limit: usize,
+    pub seeded_update_solve_limit: usize,
     pub devex: bool,
     pub steepest_edge: bool,
     /// Primal tolerance target in original units.
@@ -519,15 +520,19 @@ impl Lp {
         result
     }
 
-    /// Polish a numerically optimal basis whose original-coordinate residuals
-    /// failed. Smaller reduced-cost tolerances expose missed bound flips.
-    pub(crate) fn polish_duals(&mut self, budget: &mut Budget<'_>) -> Result<Status> {
-        let original = self.dtol.clone();
-        for tolerance in &mut self.dtol {
-            *tolerance = (*tolerance * 0.01).max(1e-13);
+    /// Polish a basis after the original-coordinate residual check failed.
+    /// Refactor before recomputing the primal and dual so the rejection cannot
+    /// survive merely because a long sequence of updates lost precision.
+    pub(crate) fn polish_residuals(&mut self, budget: &mut Budget<'_>) -> Result<Status> {
+        let primal = self.ptol.clone();
+        let dual = self.dtol.clone();
+        for tolerance in self.ptol.iter_mut().chain(&mut self.dtol) {
+            *tolerance = (*tolerance * 0.01).max(1e-13).min(*tolerance);
         }
+        self.lu = None;
         let result = self.solve(budget, true);
-        self.dtol = original;
+        self.ptol = primal;
+        self.dtol = dual;
         result
     }
 
@@ -1142,7 +1147,12 @@ impl Lp {
         }
         self.rho[r] = 1.0;
         let lu = self.lu.as_mut().expect("factorized basis");
-        lu.btran_unit_indexed(r, &mut self.rho, &mut self.rho_index);
+        lu.btran_unit_indexed(
+            r,
+            &mut self.rho,
+            &mut self.rho_index,
+            self.controls.seeded_update_solve_limit,
+        );
         if self.controls.steepest_edge && !self.controls.devex {
             self.price_dirty[r / PRICE_BLOCK] = true;
             self.weight[r] = self
@@ -1493,7 +1503,13 @@ impl Lp {
             } else {
                 self.tau.copy_from_slice(&self.rho);
                 let lu = self.lu.as_mut().expect("factorized basis");
-                lu.ftran(&mut self.tau);
+                let limit = self.controls.seeded_update_solve_limit;
+                if limit > 0 && self.rho_index.len() <= m.saturating_mul(limit) / 100 {
+                    crate::profile::count("calls.seeded_edge_ftran", 1);
+                    lu.ftran_seeded(&mut self.tau, &self.rho_index);
+                } else {
+                    lu.ftran(&mut self.tau);
+                }
                 let (wr, ar) = (self.weight[r], self.column[r]);
                 for &i in &self.column_index {
                     let v = self.column[i];
@@ -1831,9 +1847,12 @@ impl Lp {
         let mut rho = vec![0.; self.m];
         rho[basis_row] = 1.;
         let mut index = Vec::new();
-        self.lu
-            .as_mut()?
-            .btran_unit_indexed(basis_row, &mut rho, &mut index);
+        self.lu.as_mut()?.btran_unit_indexed(
+            basis_row,
+            &mut rho,
+            &mut index,
+            self.controls.seeded_update_solve_limit,
+        );
         let mut weights = vec![0.; model.m()];
         for (k, &row) in self.rows.iter().enumerate() {
             weights[row] = rho[k] * self.row_scale[k];
@@ -2213,6 +2232,7 @@ mod tests {
             factor_replay: false,
             adaptive_pricing: true,
             seeded_ftran_limit: 0,
+            seeded_update_solve_limit: 0,
             devex: false,
             steepest_edge: true,
             feasibility: 1e-7,

@@ -39,6 +39,17 @@ def test_combined_mode_shared_limits_keep_safe_bounds_and_checked_start():
         assert r.best_bound is None or r.best_bound>=1-1e-7
         if cap==1: assert r.status=='node_limit'
 
+
+def test_adaptive_work_reports_family_budgets_without_path_cuts():
+    m = model([1., 1.], [[2., 2.]], [0., 0.], [2., 2.], [-math.inf], [3.], ["integer"] * 2)
+    r = run(m, gmi_cuts=True, mir_cuts=True, adaptive_cut_effort=True,
+            mip_presolve=False, coefficient_tightening=False, mip_cut_rounds=3)
+    diagnostics = r.backend.effective_options
+    assert r.status == "optimal"
+    assert int(diagnostics["diagnostics.adaptive_cut_rounds"]) > 0
+    assert int(diagnostics["diagnostics.adaptive_gmi_allocated"]) > 0
+    assert diagnostics["diagnostics.adaptive_path_allocated"] == "0"
+
 def test_root_heuristics_do_not_change_proof_or_drop_feasible_candidates():
     m=model([1.,1.,1.],[[1.,1.,0.],[0.,1.,1.],[1.,0.,1.]],[0.]*3,[1.]*3,[-math.inf]*3,[1.]*3,['binary']*3)
     r=run(m,root_heuristics=True,heuristic_lp_calls=8,node_limit=20)

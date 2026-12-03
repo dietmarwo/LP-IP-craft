@@ -436,10 +436,12 @@ pub(crate) fn solve_observed(
             && !solver.settings.gmi_cuts
             && !solver.settings.mir_cuts
             && !solver.settings.flow_cover_cuts
+            && !solver.settings.mixed_integer_cover_cuts
             && !solver.settings.path_cuts
             && solver.settings.block_symmetry_bits == 0
             && solver.settings.lot_sizing_cut_rounds == 0
             && !solver.settings.root_heuristics
+            && !solver.settings.root_reduced_cost_submip
             && !solver.settings.grouped_heuristics
             && !solver.settings.ordered_group_cuts
             && !solver.settings.group_conflict_cuts
@@ -752,8 +754,10 @@ pub(crate) fn solve_observed(
         || solver.settings.gmi_cuts
         || solver.settings.mir_cuts
         || solver.settings.flow_cover_cuts
+        || solver.settings.mixed_integer_cover_cuts
         || solver.settings.path_cuts
         || solver.settings.root_heuristics
+        || solver.settings.root_reduced_cost_submip
         || solver.settings.grouped_heuristics
         || solver.settings.choice_mass_rounds > 0
         || solver.settings.choice_order_presolve
@@ -837,6 +841,7 @@ pub(crate) fn solve_observed(
                 &mut reduced.model,
                 &x,
                 solver.settings.cover_lifting,
+                options.tolerances.feasibility,
                 cancel,
             )?;
             directed_cuts += separated.added;
@@ -956,16 +961,34 @@ pub(crate) fn solve_observed(
             first.gmi += second.gmi;
             first.affine_gmi_rows += second.affine_gmi_rows;
             first.affine_gmi_slacks += second.affine_gmi_slacks;
+            first.probe_affine_calls += second.probe_affine_calls;
+            first.probe_affine_trials += second.probe_affine_trials;
+            first.probe_affine_patience_stops += second.probe_affine_patience_stops;
+            first.probe_affine_seconds += second.probe_affine_seconds;
             first.probe_affine_links += second.probe_affine_links;
             first.probe_affine_selected += second.probe_affine_selected;
             first.cut_seconds += second.cut_seconds;
             first.selection_seconds += second.selection_seconds;
             first.tableau_solves += second.tableau_solves;
             first.heuristic_pivots += second.heuristic_pivots;
+            first.reduced_cost_search.add(second.reduced_cost_search);
             first.mir += second.mir;
             first.flow_covers += second.flow_covers;
+            first.mixed_covers += second.mixed_covers;
+            first.mixed_cover_work += second.mixed_cover_work;
             first.path += second.path;
             first.path_work.add(&second.path_work);
+            first.adaptive_cut_rounds += second.adaptive_cut_rounds;
+            first.adaptive_cut_stopped += second.adaptive_cut_stopped;
+            first.staged_cut_sweeps += second.staged_cut_sweeps;
+            first.staged_cut_resolves += second.staged_cut_resolves;
+            first.staged_propagation_calls += second.staged_propagation_calls;
+            first.staged_propagated_bounds += second.staged_propagated_bounds;
+            first.staged_propagated_fixings += second.staged_propagated_fixings;
+            for i in 0..cut_effort::FAMILIES.len() {
+                first.adaptive_cut_allocated[i] += second.adaptive_cut_allocated[i];
+                first.adaptive_cut_work[i] += second.adaptive_cut_work[i];
+            }
             first.covers += second.covers;
             first.lifted += second.lifted;
             first.pruned += second.pruned;
@@ -1094,9 +1117,11 @@ pub(crate) fn solve_observed(
     settings.gmi_cuts = false;
     settings.mir_cuts = false;
     settings.flow_cover_cuts = false;
+    settings.mixed_integer_cover_cuts = false;
     settings.path_cuts = false;
     settings.lot_sizing_cut_rounds = 0;
     settings.root_heuristics = false;
+    settings.root_reduced_cost_submip = false;
     settings.grouped_heuristics = false;
     settings.ordered_group_cuts = false;
     settings.group_conflict_cuts = false;
@@ -1143,13 +1168,28 @@ pub(crate) fn solve_observed(
         known_bound,
         std::mem::take(&mut advanced_stats.cut_pool),
     )?;
-    if let Some((_, rounds)) = result
-        .backend
-        .effective_options
-        .iter_mut()
-        .find(|(key, _)| key == "lot_sizing_cut_rounds")
-    {
-        *rounds = solver.settings.lot_sizing_cut_rounds.to_string();
+    for (key, value) in [
+        (
+            "lot_sizing_cut_rounds",
+            solver.settings.lot_sizing_cut_rounds.to_string(),
+        ),
+        (
+            "root_reduced_cost_submip",
+            solver.settings.root_reduced_cost_submip.to_string(),
+        ),
+        (
+            "mixed_integer_cover_cuts",
+            solver.settings.mixed_integer_cover_cuts.to_string(),
+        ),
+    ] {
+        if let Some((_, recorded)) = result
+            .backend
+            .effective_options
+            .iter_mut()
+            .find(|(k, _)| k == key)
+        {
+            *recorded = value;
+        }
     }
     if solver.settings.block_symmetry_bits > 0 {
         result.backend.effective_options.push((
@@ -1205,6 +1245,8 @@ pub(crate) fn solve_observed(
         ("root_small_gap_skips", advanced_stats.small_gap_skips),
         ("mir_cuts", advanced_stats.mir),
         ("flow_cover_cuts", advanced_stats.flow_covers),
+        ("mixed_cover_cuts", advanced_stats.mixed_covers),
+        ("mixed_cover_exact_work", advanced_stats.mixed_cover_work),
         ("lot_sizing_cuts", advanced_stats.lot_sizing_cuts),
         ("lot_sizing_pivots", advanced_stats.lot_sizing_pivots),
         ("choice_mass_cuts", advanced_stats.choice_mass),
@@ -1229,7 +1271,24 @@ pub(crate) fn solve_observed(
         ("mixed_root_implied", advanced_stats.mixed_root.implied),
         ("mixed_root_rounds", advanced_stats.mixed_root.applied),
         ("root_basis_reuses", advanced_stats.basis_reuses),
+        ("root_staged_cut_sweeps", advanced_stats.staged_cut_sweeps),
+        (
+            "root_staged_cut_resolves",
+            advanced_stats.staged_cut_resolves,
+        ),
         ("root_cuts_pruned", advanced_stats.pruned),
+        (
+            "root_staged_propagation_calls",
+            advanced_stats.staged_propagation_calls,
+        ),
+        (
+            "root_staged_propagated_bounds",
+            advanced_stats.staged_propagated_bounds,
+        ),
+        (
+            "root_staged_propagated_fixings",
+            advanced_stats.staged_propagated_fixings,
+        ),
         ("cut_exact_work", advanced_stats.exact_work),
         ("cut_candidates", advanced_stats.candidates),
         ("cut_rejected", advanced_stats.rejected),
@@ -1243,6 +1302,26 @@ pub(crate) fn solve_observed(
         ("root_heuristic_failures", advanced_stats.primal.failures),
         ("root_rens_nodes", advanced_stats.rens_nodes),
         ("root_rens_candidates", advanced_stats.rens_found),
+        (
+            "root_reduced_cost_submip_calls",
+            advanced_stats.reduced_cost_search.calls,
+        ),
+        (
+            "root_reduced_cost_submip_nodes",
+            advanced_stats.reduced_cost_search.nodes,
+        ),
+        (
+            "root_reduced_cost_submip_pivots",
+            advanced_stats.reduced_cost_search.pivots,
+        ),
+        (
+            "root_reduced_cost_submip_fixed",
+            advanced_stats.reduced_cost_search.fixed,
+        ),
+        (
+            "root_reduced_cost_submip_found",
+            advanced_stats.reduced_cost_search.found,
+        ),
         (
             "grouped_heuristic_attempts",
             advanced_stats.grouped.attempts,
@@ -1512,6 +1591,40 @@ pub(crate) fn solve_observed(
             }
         }
     }
+    if solver.settings.adaptive_cut_effort && model.is_mip() {
+        for (key, value) in [
+            ("adaptive_cut_rounds", advanced_stats.adaptive_cut_rounds),
+            ("adaptive_cut_stopped", advanced_stats.adaptive_cut_stopped),
+            (
+                "adaptive_gmi_allocated",
+                advanced_stats.adaptive_cut_allocated[0],
+            ),
+            (
+                "adaptive_mir_allocated",
+                advanced_stats.adaptive_cut_allocated[1],
+            ),
+            (
+                "adaptive_path_allocated",
+                advanced_stats.adaptive_cut_allocated[2],
+            ),
+            (
+                "adaptive_flow_cover_allocated",
+                advanced_stats.adaptive_cut_allocated[3],
+            ),
+            ("adaptive_gmi_work", advanced_stats.adaptive_cut_work[0]),
+            ("adaptive_mir_work", advanced_stats.adaptive_cut_work[1]),
+            ("adaptive_path_work", advanced_stats.adaptive_cut_work[2]),
+            (
+                "adaptive_flow_cover_work",
+                advanced_stats.adaptive_cut_work[3],
+            ),
+        ] {
+            result
+                .backend
+                .effective_options
+                .push((format!("diagnostics.{key}"), value.to_string()));
+        }
+    }
     if solver.settings.gmi_affine_bounds && model.is_mip() {
         for (key, value) in [
             ("gmi_affine_rows", advanced_stats.affine_gmi_rows),
@@ -1525,6 +1638,19 @@ pub(crate) fn solve_observed(
     }
     if solver.settings.probing_affine_bounds && model.is_mip() {
         for (key, value) in [
+            ("probe_affine_trials", advanced_stats.probe_affine_trials),
+            (
+                "probe_affine_patience_stops",
+                advanced_stats.probe_affine_patience_stops,
+            ),
+        ] {
+            result
+                .backend
+                .effective_options
+                .push((format!("diagnostics.{key}"), value.to_string()));
+        }
+        for (key, value) in [
+            ("probe_affine_calls", advanced_stats.probe_affine_calls),
             ("probe_affine_links", advanced_stats.probe_affine_links),
             (
                 "probe_affine_selected",
@@ -1535,6 +1661,12 @@ pub(crate) fn solve_observed(
                 .backend
                 .effective_options
                 .push((format!("diagnostics.{key}"), value.to_string()));
+        }
+        if solver.settings.mip_diagnostics {
+            result.backend.effective_options.push((
+                "diagnostics.root_probe_affine_seconds".into(),
+                advanced_stats.probe_affine_seconds.to_string(),
+            ));
         }
     }
     if solver.settings.clique_cuts && model.is_mip() {

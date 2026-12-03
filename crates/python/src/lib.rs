@@ -381,6 +381,7 @@ fn native_settings(
             "node_limit" => settings.node_limit = field(&value, &key)?,
             "mip_relative_gap" => settings.mip_relative_gap = field(&value, &key)?,
             "mip_absolute_gap" => settings.mip_absolute_gap = field(&value, &key)?,
+            "mip_plateau_tolerance" => settings.mip_plateau_tolerance = field(&value, &key)?,
             "iteration_limit" => settings.iteration_limit = field(&value, &key)?,
             "dual_tolerance" => settings.dual_tolerance = field(&value, &key)?,
             "pivot_tolerance" => settings.pivot_tolerance = field(&value, &key)?,
@@ -471,6 +472,9 @@ fn native_settings(
             "mip_trace_limit" => settings.mip_trace_limit = field(&value, &key)?,
             "adaptive_pricing" => settings.adaptive_pricing = field(&value, &key)?,
             "seeded_ftran_limit" => settings.seeded_ftran_limit = field(&value, &key)?,
+            "seeded_update_solve_limit" => {
+                settings.seeded_update_solve_limit = field(&value, &key)?
+            }
             "devex" => settings.devex = field(&value, &key)?,
             "avoid_dominant_components" => {
                 settings.avoid_dominant_components = field(&value, &key)?
@@ -489,6 +493,9 @@ fn native_settings(
             "parallel_row_presolve" => settings.parallel_row_presolve = field(&value, &key)?,
             "doubleton_presolve" => settings.doubleton_presolve = field(&value, &key)?,
             "equality_aggregation" => settings.equality_aggregation = field(&value, &key)?,
+            "postsolve_reduction_limit" => {
+                settings.postsolve_reduction_limit = field(&value, &key)?
+            }
             "parallel_column_presolve" => settings.parallel_column_presolve = field(&value, &key)?,
             "scaled_parallel_columns" => settings.scaled_parallel_columns = field(&value, &key)?,
             "implied_integer_presolve" => settings.implied_integer_presolve = field(&value, &key)?,
@@ -498,6 +505,7 @@ fn native_settings(
             "gmi_cuts" => settings.gmi_cuts = field(&value, &key)?,
             "gmi_affine_bounds" => settings.gmi_affine_bounds = field(&value, &key)?,
             "probing_affine_bounds" => settings.probing_affine_bounds = field(&value, &key)?,
+            "probing_affine_patience" => settings.probing_affine_patience = field(&value, &key)?,
             "adaptive_root" => settings.adaptive_root = field(&value, &key)?,
             "objective_cutoff_bounds" => settings.objective_cutoff_bounds = field(&value, &key)?,
             "one_sided_mip" => settings.one_sided_mip = field(&value, &key)?,
@@ -522,8 +530,13 @@ fn native_settings(
             }
             "integral_slack_reduction" => settings.integral_slack_reduction = field(&value, &key)?,
             "mir_cuts" => settings.mir_cuts = field(&value, &key)?,
+            "mir_integer_divisors" => settings.mir_integer_divisors = field(&value, &key)?,
             "flow_cover_cuts" => settings.flow_cover_cuts = field(&value, &key)?,
+            "mixed_integer_cover_cuts" => settings.mixed_integer_cover_cuts = field(&value, &key)?,
             "root_cut_family_quota" => settings.root_cut_family_quota = field(&value, &key)?,
+            "adaptive_cut_effort" => settings.adaptive_cut_effort = field(&value, &key)?,
+            "root_cut_reoptimize" => settings.root_cut_reoptimize = field(&value, &key)?,
+            "root_cut_propagation" => settings.root_cut_propagation = field(&value, &key)?,
             "block_symmetry_bits" => settings.block_symmetry_bits = field(&value, &key)?,
             "lot_sizing_cut_rounds" => settings.lot_sizing_cut_rounds = field(&value, &key)?,
             "lot_sizing_cut_limit" => settings.lot_sizing_cut_limit = field(&value, &key)?,
@@ -534,6 +547,7 @@ fn native_settings(
             "mip_cut_limit" => settings.mip_cut_limit = field(&value, &key)?,
             "cut_exact_work" => settings.cut_exact_work = field(&value, &key)?,
             "root_heuristics" => settings.root_heuristics = field(&value, &key)?,
+            "root_reduced_cost_submip" => settings.root_reduced_cost_submip = field(&value, &key)?,
             "grouped_heuristics" => settings.grouped_heuristics = field(&value, &key)?,
             "ordered_group_cuts" => settings.ordered_group_cuts = field(&value, &key)?,
             "group_conflict_cuts" => settings.group_conflict_cuts = field(&value, &key)?,

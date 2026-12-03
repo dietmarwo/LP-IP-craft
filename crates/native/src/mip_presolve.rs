@@ -17,6 +17,7 @@ pub(crate) struct Stats {
     pub probed: u64,
     pub probe_fixed: u64,
     pub probe_tightened: u64,
+    pub affine_patience_stops: u64,
 }
 fn dy(v: f64) -> Option<Dy> {
     Dy::from_f64(v)
@@ -156,6 +157,7 @@ fn probe(
     stats: &mut Stats,
     mut implications: Option<&mut crate::implications::Store>,
     mixed_rows: bool,
+    root_point: Option<&[f64]>,
 ) -> Option<Bounds> {
     let mut base = model.variables().clone();
     let mut domain = propagate::Domain::new(model, true, feasibility);
@@ -191,6 +193,22 @@ fn probe(
     // `base` between probes, over the columns they changed only; a probe
     // costs its propagation, not a copy of every bound.
     let mut kept = base.clone();
+    let patience = if mixed_rows {
+        budget.settings.probing_affine_patience
+    } else {
+        0
+    };
+    let mut closest = root_point.filter(|_| patience > 0).map(|point| {
+        let mut choice = transform::ClosestBounds::new(model.variables(), point);
+        for (column, bound) in transform::row_bounds(model) {
+            if budget.stop().is_some() {
+                break;
+            }
+            choice.offer(model.variables(), point, column, bound);
+        }
+        choice
+    });
+    let mut inactive = 0;
     // Reuse the direct index when two probe trails are large enough to make
     // repeated scans expensive. Each probed binary is visited once.
     let mut last = Vec::<[(usize, f64, f64); 2]>::new();
@@ -223,6 +241,7 @@ fn probe(
             domain.reset(&base, &columns);
         }
         let mut tightened = Vec::new();
+        let mut new_affine = false;
         match outcome {
             [None, None] => return None,
             [Some(_), None] | [None, Some(_)] => {
@@ -235,6 +254,16 @@ fn probe(
             [Some(zero), Some(one)] => {
                 if let Some(store) = implications.as_deref_mut() {
                     store.record(j, [&zero, &one], &kept);
+                    if patience > 0 {
+                        let mut links = store.affine_bounds_for(model, j);
+                        if let Some((choice, point)) = closest.as_mut().zip(root_point) {
+                            for (column, bound) in links {
+                                new_affine |= choice.offer(model.variables(), point, column, bound);
+                            }
+                        } else {
+                            new_affine = links.next().is_some();
+                        }
+                    }
                 }
                 // A column one trial did not change keeps its bounds there.
                 let indexed = zero.len() + one.len() >= 32;
@@ -283,6 +312,13 @@ fn probe(
             kept.lower[k] = base.lower[k];
             kept.upper[k] = base.upper[k];
         }
+        if patience > 0 {
+            inactive = if new_affine { 0 } else { inactive + 1 };
+            if inactive >= patience {
+                stats.affine_patience_stops += 1;
+                break;
+            }
+        }
     }
     Some(base)
 }
@@ -300,6 +336,7 @@ pub(crate) fn implications(
         &mut stats,
         Some(&mut store),
         false,
+        None,
     ) else {
         return crate::implications::Store::new(model.n());
     };
@@ -311,25 +348,116 @@ pub(crate) fn implications(
     store
 }
 
+pub(crate) struct AffineProbe {
+    pub links: Vec<(usize, crate::transform::VariableBound)>,
+    pub probes: u64,
+    pub patience_stops: u64,
+}
+
 pub(crate) fn probing_affine_bounds(
     model: &Model,
     feasibility: f64,
     budget: &Budget<'_>,
-) -> Vec<(usize, crate::transform::VariableBound)> {
+    point: Option<&[f64]>,
+) -> AffineProbe {
     let mut store = crate::implications::Store::new(model.n());
-    if probe(
+    let mut stats = Stats::default();
+    let tightened = probe(
         model,
         feasibility,
         budget,
-        &mut Stats::default(),
+        &mut stats,
         Some(&mut store),
         true,
-    )
-    .is_none()
-    {
-        return Vec::new();
+        point,
+    );
+    AffineProbe {
+        links: tightened.map_or_else(Vec::new, |_| store.affine_bounds(model, budget)),
+        probes: stats.probed,
+        patience_stops: stats.affine_patience_stops,
     }
-    store.affine_bounds(model, budget)
+}
+
+#[test]
+fn affine_patience_is_local_and_stops_an_unproductive_prefix() {
+    use lp_ip_craft::{CsrMatrix, ModelData, VariableKind};
+    let model = Model::new(ModelData {
+        sense: Sense::Minimize,
+        objective: vec![0.; 6],
+        objective_offset: 0.,
+        variables: Bounds::new(vec![0.; 6], vec![1., 1., 1., 1., 1., 10.]),
+        kinds: [
+            vec![VariableKind::Binary; 5],
+            vec![VariableKind::Continuous],
+        ]
+        .concat(),
+        matrix: CsrMatrix::from_dense(1, 6, &[0., 0., 0., 0., -4., 1.]).unwrap(),
+        rows: Bounds::new(vec![f64::NEG_INFINITY], vec![4.]),
+    })
+    .unwrap();
+    let cancel = CancellationToken::default();
+    let started = Instant::now();
+    let settings = NativeOptions {
+        probing_affine_patience: 2,
+        ..Default::default()
+    };
+    let budget = Budget {
+        start: started,
+        settings: &settings,
+        cancel: &cancel,
+        pivots: 0,
+    };
+    let short = probing_affine_bounds(&model, 1e-7, &budget, None);
+    assert_eq!((short.probes, short.patience_stops), (2, 1));
+    assert!(short.links.is_empty());
+    let full = NativeOptions::default();
+    let full_budget = Budget {
+        settings: &full,
+        ..budget
+    };
+    let complete = probing_affine_bounds(&model, 1e-7, &full_budget, None);
+    assert_eq!((complete.probes, complete.patience_stops), (5, 0));
+    assert!(
+        complete
+            .links
+            .iter()
+            .any(|(j, link)| *j == 5 && link.binary == 4)
+    );
+
+    // The separate exact-implication pass keeps its established probe order.
+    let implications = implications(&model, 1e-7, &budget);
+    assert_eq!(implications.probes, 5);
+}
+
+#[test]
+fn affine_patience_ignores_a_link_dominated_at_the_current_root() {
+    use lp_ip_craft::{CsrMatrix, ModelData, VariableKind};
+    let model = Model::new(ModelData {
+        sense: Sense::Minimize,
+        objective: vec![0.; 2],
+        objective_offset: 0.,
+        variables: Bounds::new(vec![0.; 2], vec![1., 10.]),
+        kinds: vec![VariableKind::Binary, VariableKind::Continuous],
+        matrix: CsrMatrix::from_dense(1, 2, &[-4., 1.]).unwrap(),
+        rows: Bounds::new(vec![f64::NEG_INFINITY], vec![4.]),
+    })
+    .unwrap();
+    let settings = NativeOptions {
+        probing_affine_patience: 1,
+        ..Default::default()
+    };
+    let cancel = CancellationToken::default();
+    let budget = Budget {
+        start: Instant::now(),
+        settings: &settings,
+        cancel: &cancel,
+        pivots: 0,
+    };
+    let nominal = probing_affine_bounds(&model, 1e-7, &budget, None);
+    let relevant = probing_affine_bounds(&model, 1e-7, &budget, Some(&[0.5, 6.]));
+    assert_eq!(nominal.patience_stops, 0);
+    assert_eq!(relevant.patience_stops, 1);
+    assert!(!relevant.links.is_empty());
 }
 
 #[test]
@@ -360,7 +488,7 @@ fn affine_bounds_probe_through_integer_and_mixed_rows() {
         pivots: 0,
     };
     assert!(transform::row_bounds(&model).next().is_none());
-    let links = probing_affine_bounds(&model, 1e-7, &budget);
+    let links = probing_affine_bounds(&model, 1e-7, &budget, None).links;
     let (_, bound) = links
         .iter()
         .find(|(column, link)| *column == 3 && link.binary == 0 && link.coefficient > 0.)
@@ -444,6 +572,7 @@ pub(crate) fn run(
                     &mut stats,
                     None,
                     false,
+                    None,
                 ) {
                     b = p;
                 }
@@ -868,7 +997,7 @@ mod tests {
                 pivots: 0,
             };
             let mut stats = Stats::default();
-            let b = probe(&m, 1e-7, &budget, &mut stats, None, false).unwrap();
+            let b = probe(&m, 1e-7, &budget, &mut stats, None, false, None).unwrap();
             assert_eq!((stats.probed, stats.probe_tightened), (2, k as u64));
             // x <= 5 + 3 b and x <= 7 - b: 5 at b = 0 and 6 at b = 1. The
             // second binary allows 6 at 0 and 5 at 1, which removes nothing.
@@ -917,7 +1046,7 @@ mod tests {
                 pivots: 0,
             };
             let mut stats = Stats::default();
-            let Some(b) = probe(&m, 1e-7, &budget, &mut stats, None, false) else {
+            let Some(b) = probe(&m, 1e-7, &budget, &mut stats, None, false, None) else {
                 continue;
             };
             fixed += stats.probe_fixed;

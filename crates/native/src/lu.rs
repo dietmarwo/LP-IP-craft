@@ -914,6 +914,9 @@ impl Lu {
     pub fn ftran(&mut self, v: &mut [f64]) {
         self.ftran_impl(v, false, None);
     }
+    pub fn ftran_seeded(&mut self, v: &mut [f64], rows: &[usize]) {
+        self.ftran_impl(v, false, Some((rows, None)));
+    }
     pub fn ftran_entering(&mut self, v: &mut [f64]) {
         self.ftran_impl(v, true, None);
     }
@@ -923,8 +926,8 @@ impl Lu {
         indices: &mut Vec<usize>,
         seeds: Option<(&[usize], usize)>,
     ) {
-        if seeds.is_some() {
-            self.ftran_impl(v, true, seeds);
+        if let Some((rows, percent)) = seeds {
+            self.ftran_impl(v, true, Some((rows, Some(percent))));
         } else {
             self.ftran_entering(v);
         }
@@ -948,7 +951,12 @@ impl Lu {
             );
         }
     }
-    fn ftran_impl(&mut self, v: &mut [f64], capture: bool, seeds: Option<(&[usize], usize)>) {
+    fn ftran_impl(
+        &mut self,
+        v: &mut [f64],
+        capture: bool,
+        seeds: Option<(&[usize], Option<usize>)>,
+    ) {
         let _triangular = crate::profile::enter("ftran_triangular");
         let _support = crate::profile::enter("ftran_support");
         for &i in &self.result_index {
@@ -963,7 +971,10 @@ impl Lu {
         } else {
             let _lower = crate::profile::enter("ftran_lower");
             let (mut support, limit) = seeds.map_or((None, None), |(indices, percent)| {
-                (Some(indices), Some(self.m.saturating_mul(percent) / 100))
+                (
+                    Some(indices),
+                    percent.map(|limit| self.m.saturating_mul(limit) / 100),
+                )
             });
             if !self.l.value.is_empty() {
                 if self.reach.find_seeded(
@@ -1133,22 +1144,28 @@ impl Lu {
     /// Solves `Bᵀ y = v` in place: `v` is indexed by basis position on entry
     /// and by row on return.
     pub fn btran(&mut self, v: &mut [f64]) {
-        self.btran_masked(v, u64::MAX, false);
+        self.btran_masked(v, u64::MAX, false, 0);
     }
 
     /// The caller supplies a unit vector at `position`.
-    pub fn btran_unit(&mut self, position: usize, v: &mut [f64]) {
+    fn btran_unit(&mut self, position: usize, v: &mut [f64], seed_limit: usize) {
         for &i in &self.eta_support {
             self.eta_marked[i] = false;
         }
         self.eta_support.clear();
         self.eta_support.push(position);
         self.eta_marked[position] = true;
-        self.btran_masked(v, 1u64 << (position & 63), true);
+        self.btran_masked(v, 1u64 << (position & 63), true, seed_limit);
     }
 
-    pub fn btran_unit_indexed(&mut self, position: usize, v: &mut [f64], indices: &mut Vec<usize>) {
-        self.btran_unit(position, v);
+    pub fn btran_unit_indexed(
+        &mut self,
+        position: usize,
+        v: &mut [f64],
+        indices: &mut Vec<usize>,
+        seed_limit: usize,
+    ) {
+        self.btran_unit(position, v, seed_limit);
         indices.clear();
         if self.sparse_btran {
             indices.extend(self.reach.nodes.iter().copied().filter(|&i| v[i] != 0.));
@@ -1162,7 +1179,7 @@ impl Lu {
         }
     }
 
-    fn btran_masked(&mut self, v: &mut [f64], mut support: u64, unit: bool) {
+    fn btran_masked(&mut self, v: &mut [f64], mut support: u64, unit: bool, seed_limit: usize) {
         // BTRAN uses row identities and may expand support through L.
         self.work_sparse = false;
         let _eta = crate::profile::enter("btran_eta");
@@ -1197,6 +1214,7 @@ impl Lu {
             return;
         }
         let w = &mut self.work;
+        let mut mapped_upper_support = false;
         if let Some(ft) = &mut self.ft {
             ft.btran(
                 v,
@@ -1213,11 +1231,18 @@ impl Lu {
             None,
         ) {
             w.fill(0.);
+            mapped_upper_support = seed_limit > 0;
+            if mapped_upper_support {
+                self.forward_seeds.clear();
+            }
             for &p in &self.reach.nodes {
                 let k = self.col_step[p];
                 let t = v[p] * self.diag_inv[k];
                 w[self.prow[k]] = t;
                 if t != 0. {
+                    if mapped_upper_support {
+                        self.forward_seeds.push(self.prow[k]);
+                    }
                     let (index, value) = self.u.get(k);
                     for (&q, &u) in index.iter().zip(value) {
                         v[q] -= u * t;
@@ -1236,15 +1261,17 @@ impl Lu {
                 }
             }
         }
-        self.sparse_btran = self.reach.find_seeded(
-            w,
-            &self.l_rows,
-            None,
-            &self.row_step,
-            3,
-            self.ft.as_ref().and_then(|f| f.row_support()),
-            None,
-        );
+        let seeds = if mapped_upper_support
+            && self.forward_seeds.len() <= self.m.saturating_mul(seed_limit) / 100
+        {
+            crate::profile::count("calls.seeded_lower_btran", 1);
+            Some(self.forward_seeds.as_slice())
+        } else {
+            self.ft.as_ref().and_then(|f| f.row_support())
+        };
+        self.sparse_btran =
+            self.reach
+                .find_seeded(w, &self.l_rows, None, &self.row_step, 3, seeds, None);
         if self.sparse_btran {
             for &i in self.reach.nodes.iter().rev() {
                 let t = w[i];
@@ -1612,6 +1639,50 @@ mod tests {
     }
 
     #[test]
+    fn seeded_update_solves_keep_values_and_support_after_both_update_modes() {
+        let m = 256;
+        let columns: Vec<Vec<(usize, f64)>> = (0..m)
+            .map(|p| {
+                let first = p / 8 * 8;
+                let next = |n| first + (p % 8 + n) % 8;
+                vec![(p, 4.), (next(1), 0.125), (next(2), -0.25)]
+            })
+            .collect();
+        for ft in [false, true] {
+            let change = 10;
+            let mut stock = factor(&columns, 100_000).unwrap();
+            let mut seeded = factor(&columns, 100_000).unwrap();
+            for lu in [&mut stock, &mut seeded] {
+                if ft {
+                    lu.enable_ft();
+                }
+                let mut alpha = vec![0.; m];
+                for &(i, c) in &columns[change] {
+                    alpha[i] = if i == change { c + 1. } else { c };
+                }
+                let mut support = Vec::new();
+                lu.ftran_entering_indexed(&mut alpha, &mut support, None);
+                assert!(lu.update_sparse(change, &alpha, support.iter().copied()));
+            }
+            for p in [9, 10, 11, 215] {
+                let mut expected = vec![0.; m];
+                expected[p] = 1.;
+                let mut result = expected.clone();
+                let mut before = Vec::new();
+                let mut after = Vec::new();
+                stock.btran_unit_indexed(p, &mut expected, &mut before, 0);
+                seeded.btran_unit_indexed(p, &mut result, &mut after, 12);
+                assert!(seeded.sparse_btran);
+                assert_eq!(result, expected);
+                assert_eq!(before, after);
+                stock.ftran(&mut expected);
+                seeded.ftran_seeded(&mut result, &after);
+                assert_eq!(result, expected);
+            }
+        }
+    }
+
+    #[test]
     fn ft_accepts_general_sparse_lower_factor_without_materializing_dense_tails() {
         let m = 256;
         let columns: Vec<Vec<(usize, f64)>> = (0..m)
@@ -1820,7 +1891,7 @@ mod tests {
                     let mut x = vec![0.; m];
                     x[r] = 1.;
                     if transpose {
-                        lu.btran_unit(r, &mut x);
+                        lu.btran_unit(r, &mut x, 0);
                     } else {
                         lu.ftran(&mut x);
                     }
@@ -1961,7 +2032,7 @@ mod tests {
                 if step % 2 == 0 {
                     let mut unit = vec![0.; m];
                     unit[p] = 1.;
-                    lu.btran_unit(p, &mut unit);
+                    lu.btran_unit(p, &mut unit, 0);
                 }
                 let mut alpha = vec![0.; m];
                 for &(i, v) in &new {
@@ -2006,7 +2077,7 @@ mod tests {
                     // Verify sparse transpose traversal, including canceled entries.
                     let mut unit = vec![0.; m];
                     unit[p] = 1.;
-                    lu.btran_unit_indexed(p, &mut unit, &mut indices);
+                    lu.btran_unit_indexed(p, &mut unit, &mut indices, 0);
                     assert_eq!(indices.len(), unit.iter().filter(|&&v| v != 0.).count());
                     for (q, col) in columns.iter().enumerate() {
                         let back: f64 = col.iter().map(|&(i, v)| v * unit[i]).sum();

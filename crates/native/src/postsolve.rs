@@ -8,7 +8,6 @@ use lp_ip_craft::{
 };
 use std::{collections::BTreeMap, time::Instant};
 
-const MAX_REDUCTIONS: usize = 8;
 const MAX_ATTEMPTS: usize = 24;
 const MAX_FILL: usize = 10;
 
@@ -325,7 +324,10 @@ pub(crate) fn solve(
     let mut scaled_count = 0;
     let preserve_layout = requires_original_layout(requested);
     if !preserve_layout && !root::needs_finite_bounds(original) {
-        for _ in 0..MAX_REDUCTIONS {
+        for _ in 0..requested.postsolve_reduction_limit {
+            if budget.stop().is_some() {
+                break;
+            }
             if requested.parallel_column_presolve || requested.scaled_parallel_columns {
                 if let Some((model, rule)) = parallel_columns::reduce_one(&reduced, &budget) {
                     reduced = std::borrow::Cow::Owned(model);
@@ -581,6 +583,60 @@ mod tests {
                     .backend
                     .effective_options
                     .contains(&(metric.into(), "1".into()))
+            );
+        }
+    }
+    #[test]
+    fn longer_postsolve_stack_restores_the_original_optimum_and_start() {
+        const ROWS: usize = 16;
+        const COLS: usize = ROWS + 1;
+        let mut matrix = vec![0.; ROWS * COLS];
+        for i in 0..ROWS {
+            matrix[i * COLS + i] = 1.;
+            matrix[i * COLS + ROWS] = 1.;
+        }
+        let mut kinds = vec![VariableKind::Continuous; COLS];
+        kinds[ROWS] = VariableKind::Binary;
+        let mut objective = vec![1.; COLS];
+        objective[ROWS] = 0.;
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective,
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; COLS], vec![1.; COLS]),
+            kinds,
+            matrix: CsrMatrix::from_dense(ROWS, COLS, &matrix).unwrap(),
+            rows: Bounds::new(vec![1.; ROWS], vec![1.; ROWS]),
+        })
+        .unwrap();
+        let mut start = vec![1.; COLS];
+        start[ROWS] = 0.;
+        let start = WarmStart::from_primal(start);
+        let options = Options::default();
+        let cancel = CancellationToken::default();
+        for (limit, reductions) in [(0, 0), (8, 8), (32, ROWS)] {
+            let mut solver = NativeSolver::new(crate::NativeOptions {
+                decompose: false,
+                doubleton_presolve: true,
+                postsolve_reduction_limit: limit,
+                ..Default::default()
+            });
+            let result = solver
+                .solve(&model, &options, Some(&start), &cancel)
+                .unwrap();
+            assert_eq!(result.status, Status::Optimal);
+            let candidate = result.candidate.unwrap();
+            assert_eq!(candidate.len(), COLS);
+            let checked = check::evaluate(&model, &candidate, &options.tolerances).unwrap();
+            assert!(checked.feasible_candidate);
+            assert_eq!(checked.objective, 0.);
+            assert!(
+                result
+                    .backend
+                    .effective_options
+                    .iter()
+                    .any(|(key, value)| key == "diagnostics.doubletons"
+                        && value == &reductions.to_string())
             );
         }
     }

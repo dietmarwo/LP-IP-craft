@@ -18,6 +18,8 @@ impl Policy {
             || settings.root_cuts
             || settings.root_separation
             || settings.root_heuristics
+            || settings.root_reduced_cost_submip
+            || settings.mixed_integer_cover_cuts
             || settings.packing_root
             || settings.packing_neighborhoods > 0
             || settings.packing_cuts

@@ -15,9 +15,31 @@ such as (#5) are pull requests.
 
 ### Added
 
+- An opt-in reduced-cost sub-MIP searches a bounded root neighborhood for
+  independently checked incumbents.
+- Opt-in staged root separation re-optimizes between nonempty cut families
+  within a shared sweep budget and can propagate bounds between batches.
+- Opt-in mixed-integer covers use exact threshold inequalities and bounded
+  binary lifting.
+- Opt-in MIR divisor selection considers coefficients of wide integer columns
+  before spending the standard row-divisor trials.
+- Opt-in affine probing can stop early after an unproductive run of binary
+  probes.
+- An opt-in sparse reach limit reuses transpose and steepest-edge update
+  supports in the revised simplex.
+- Opt-in propagation conflict replay can recover short checked binary and
+  general-integer clauses from branch assumptions.
+- Reversible equality and column presolve accepts a configurable reduction
+  limit. The default remains eight.
+- Opt-in `mip_plateau_tolerance` can close nodes within an absolute
+  objective gap of a certified incumbent. A bounded retry can certify
+  the incumbent on its original integer face.
+- Opt-in `adaptive_cut_effort` shares the root exact-work budget by
+  selected cut efficacy and stops a family after two unproductive rounds.
 - Opt-in entering-column FTRAN reach seeded by the matrix column support.
 - Opt-in dominated-column dual presolve for certified binary exchanges.
-- Opt-in retained root dual bounds for incumbent-preserving binary fixings.
+- Retained root dual bounds for incumbent-preserving binary fixings
+  (`retained_root_fixing`, on by default since the change below).
 - Opt-in binary-probe affine bounds for root affine GMI and path c-MIR,
   derived with conservative mixed-row propagation.
 - Opt-in one-sided Farkas repair with bounded rounding trials and
@@ -257,13 +279,24 @@ such as (#5) are pull requests.
 
 ### Fixed
 
+- GMI, MIR, path c-MIR and cover cuts read the sides of rows with only
+  integer terms within the feasibility tolerance, as presolve has since
+  0.33.0. Before, a side stored as `14.999999999` was rounded down to 14,
+  so these opt-in cuts could remove a point that the result check accepts
+  and miss the optimum.
+- A node LP optimum that fails the residual checks gets a fresh basis
+  factorization and one more solve with tighter primal and dual
+  tolerances inside the solve budget; the new point must pass the same
+  checks. With integral-leaf repair enabled, a finite MIP node that still
+  fails can split its integer domain and keep the inherited verified
+  bound.
+- On the one-sided path, a checked finite LP bound that contradicts an
+  unbounded report triggers a new simplex solve. The Farkas repair trial
+  allowance is 128 checked candidates per tree.
 - A time limit or cancellation during root bound inference with
   `one_sided_mip` could leave open domains and surface as `unsupported`.
   The solve now reports the limit status and keeps a supplied start that
   passes the original-model check.
-- A node LP optimum that fails the residual checks gets one more solve
-  with tighter reduced-cost tolerances. The new point must pass the same
-  checks; otherwise the node fails as before.
 - Dual simplex on degenerate LPs. Recomputed prices forced a basic logical's
   price to zero even when its cost was perturbed or shifted, so the updated
   reduced costs drifted from the recomputed ones at every refactorization;
@@ -293,6 +326,9 @@ such as (#5) are pull requests.
 
 ### Changed
 
+- Eligible finite MIP searches retain checked opposite-face bounds from the
+  first tree root by default. Set `retained_root_fixing=False` for the
+  earlier behaviour.
 - Lattice cutoffs start one step earlier. On pure integer models with an
   integral objective, and on mixed ones with `mixed_lattice_pruning`, the
   in-simplex cutoff of `dual_cutoff_interval` and the `safe_node_pruning`

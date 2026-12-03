@@ -104,6 +104,7 @@ class NativeOptions:
     node_limit: Optional[int] = 100_000
     mip_relative_gap: Optional[float] = None
     mip_absolute_gap: Optional[float] = None
+    mip_plateau_tolerance: Optional[float] = None
     iteration_limit: Optional[int] = 1_000_000
     pivot_tolerance: float = 1e-9
     dual_tolerance: float = 1e-7
@@ -118,6 +119,7 @@ class NativeOptions:
     mip_trace_limit: int = 256
     adaptive_pricing: bool = True
     seeded_ftran_limit: int = 0
+    seeded_update_solve_limit: int = 0
     devex: bool = False
     avoid_dominant_components: bool = True
     singleton_presolve: bool = True
@@ -132,6 +134,7 @@ class NativeOptions:
     parallel_row_presolve: bool = False
     doubleton_presolve: bool = False
     equality_aggregation: bool = False
+    postsolve_reduction_limit: int = 8
     parallel_column_presolve: bool = False
     scaled_parallel_columns: bool = False
     implied_integer_presolve: bool = False
@@ -141,9 +144,15 @@ class NativeOptions:
     gmi_cuts: bool = False
     gmi_affine_bounds: bool = False
     probing_affine_bounds: bool = False
+    probing_affine_patience: int = 0
     mir_cuts: bool = False
+    mir_integer_divisors: bool = False
     flow_cover_cuts: bool = False
+    mixed_integer_cover_cuts: bool = False
     root_cut_family_quota: bool = False
+    adaptive_cut_effort: bool = False
+    root_cut_reoptimize: bool = False
+    root_cut_propagation: bool = False
     lot_sizing_cut_rounds: int = 0
     lot_sizing_cut_limit: int = 96
     lot_sizing_zero_dual_limit: Optional[int] = None
@@ -162,6 +171,7 @@ class NativeOptions:
     mip_cut_limit: int = 16
     cut_exact_work: int = 4_000_000
     root_heuristics: bool = False
+    root_reduced_cost_submip: bool = False
     grouped_heuristics: bool = False
     ordered_group_cuts: bool = False
     group_conflict_cuts: bool = False
@@ -225,7 +235,7 @@ class NativeOptions:
     mixed_fix_depth: int = 8
     mixed_root_rounds: int = 0
     root_refit_sweeps: int = 0
-    retained_root_fixing: bool = False
+    retained_root_fixing: bool = True
     tree_restart_fixing_rate: float = 0.0
     tree_restart_min_nodes: int = 32
     tree_restart_progress: bool = False
