@@ -2,8 +2,77 @@
 use crate::*;
 use lp_ip_craft::PreparedDualBound;
 
+/// One closed integer half-space assumed by a conflict proof.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Literal {
+    Lower(usize, i64),
+    Upper(usize, i64),
+}
+
+impl Literal {
+    pub fn binary(column: usize, one: bool) -> Self {
+        if one {
+            Self::Lower(column, 1)
+        } else {
+            Self::Upper(column, 0)
+        }
+    }
+
+    pub fn column(self) -> usize {
+        match self {
+            Self::Lower(j, _) | Self::Upper(j, _) => j,
+        }
+    }
+
+    /// Returns whether the entire box satisfies or excludes the assumption.
+    fn state(self, bounds: &Bounds) -> Option<bool> {
+        match self {
+            Self::Lower(j, value) => {
+                let threshold = value as f64;
+                if bounds.lower[j] >= threshold {
+                    Some(true)
+                } else if bounds.upper[j] < threshold {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            Self::Upper(j, value) => {
+                let threshold = value as f64;
+                if bounds.upper[j] <= threshold {
+                    Some(true)
+                } else if bounds.lower[j] > threshold {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn forbid(self, bounds: &mut Bounds) -> bool {
+        match self {
+            Self::Lower(j, value) => {
+                let upper = (value - 1) as f64;
+                if upper < bounds.lower[j] {
+                    return false;
+                }
+                bounds.upper[j] = bounds.upper[j].min(upper);
+            }
+            Self::Upper(j, value) => {
+                let lower = (value + 1) as f64;
+                if lower > bounds.upper[j] {
+                    return false;
+                }
+                bounds.lower[j] = bounds.lower[j].max(lower);
+            }
+        }
+        true
+    }
+}
+
 struct Clause {
-    literals: Vec<(usize, bool)>,
+    literals: Vec<Literal>,
     lower_bound: f64,
 }
 
@@ -54,7 +123,7 @@ impl Pool {
         let mut used = Vec::new();
         for &(j, value, _) in candidates.iter().take(8) {
             prepared.set_bound(j, value, value)?;
-            used.push((j, value == 1.));
+            used.push(Literal::binary(j, value == 1.));
             if let Some(lower_bound) = prepared
                 .bound()
                 .bound
@@ -75,7 +144,7 @@ impl Pool {
         Ok(())
     }
 
-    pub fn add_primal(&mut self, literals: Vec<(usize, bool)>) -> bool {
+    pub fn add_primal(&mut self, literals: Vec<Literal>) -> bool {
         if self
             .clauses
             .iter()
@@ -101,23 +170,17 @@ impl Pool {
     ) -> bool {
         'clauses: for clause in &self.clauses {
             let mut open = None;
-            for &(j, one) in &clause.literals {
-                let value = f64::from(one);
-                if value < bounds.lower[j] || value > bounds.upper[j] {
-                    continue 'clauses;
-                }
-                if bounds.lower[j] != bounds.upper[j] && open.replace((j, value)).is_some() {
-                    continue 'clauses;
+            for &literal in &clause.literals {
+                match literal.state(bounds) {
+                    Some(false) => continue 'clauses,
+                    Some(true) => (),
+                    None if open.replace(literal).is_some() => continue 'clauses,
+                    None => (),
                 }
             }
             *closed = closed.min(clause.lower_bound);
-            if let Some((j, value)) = open.filter(|&(j, value)| {
-                let opposite = 1. - value;
-                bounds.lower[j] <= opposite && opposite <= bounds.upper[j]
-            }) {
-                bounds.lower[j] = 1. - value;
-                bounds.upper[j] = 1. - value;
-                changes.push(j);
+            if let Some(literal) = open.filter(|literal| literal.forbid(bounds)) {
+                changes.push(literal.column());
                 self.implications += 1;
             } else {
                 self.prunes += 1;

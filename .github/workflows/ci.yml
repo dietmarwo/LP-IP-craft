@@ -135,6 +135,8 @@ jobs:
       - run: python benchmarks/milpbench/validate_structural.py slack --cases 300 --seed 1 > integral-slack-oracle.json
       # The HiGHS-derived search options against HiGHS on random MIPs.
       - run: python benchmarks/generic/validate_search.py --cases 1000 --seed 1 > search-options-oracle.json
+      # Proportional columns and near-integer rows exercise tolerance-aware cuts.
+      - run: python benchmarks/generic/validate_search.py --cases 1000 --seed 1 --scaled-columns --arms stock all path_cmir scaled_columns > cut-row-tolerance-oracle.json
       # Transformed path c-MIR, affine GMI and probing-derived affine bounds
       # on small fixed-charge networks, with links only implied through rows.
       - run: python benchmarks/generic/validate_path_cmir.py --cases 500 --seed 1 --indirect-bounds > path-cmir-oracle.json

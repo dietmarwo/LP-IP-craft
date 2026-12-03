@@ -218,6 +218,7 @@ impl Pool {
         x: &[f64],
         implied: Vec<Cut>,
         budget: &Budget<'_>,
+        feasibility: f64,
     ) -> Vec<Cut> {
         self.rounds += 1;
         self.insert(implied, false);
@@ -226,7 +227,7 @@ impl Pool {
             && budget.settings.node_separation
             && budget.settings.node_cut_source != "root_pool"
         {
-            let (cuts, work) = certified_cuts::node_mir(global, x, budget, cap);
+            let (cuts, work) = certified_cuts::node_mir(global, x, budget, cap, feasibility);
             self.exact_work += work;
             self.insert(cuts, false);
         }

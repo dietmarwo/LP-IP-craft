@@ -1,5 +1,5 @@
-//! Work-limited RINS and RENS neighborhoods. These solves supply candidate
-//! points only, following the HiGHS primal heuristic effort policy.
+//! Work-limited primal neighborhoods. The restricted solves supply candidate
+//! points only.
 use crate::{Budget, NativeSolver, packing};
 use lp_ip_craft::{Bounds, LpIpSolver, Model, ModelData, Options, SolveResult};
 
@@ -68,6 +68,78 @@ pub(crate) fn neighborhood(
     Neighborhood { data, fixed, free }
 }
 
+/// Rank active integer endpoints by the loss estimated for moving one step
+/// away. Keep fractional columns and weakly priced endpoints free in the
+/// child. These bounds restrict the heuristic neighborhood only.
+pub(crate) fn reduced_cost_neighborhood(
+    model: &Model,
+    point: &[f64],
+    reduced_costs: &[f64],
+    tolerances: &lp_ip_craft::Tolerances,
+    dual_tolerance: f64,
+) -> Option<Neighborhood> {
+    let bounds = model.variables();
+    let mut ranked = Vec::new();
+    let mut open: usize = 0;
+    let mut fractional = false;
+    for (j, (&value, &cost)) in point.iter().zip(reduced_costs).enumerate() {
+        if !model.kinds()[j].is_integral() || bounds.lower[j] == bounds.upper[j] {
+            continue;
+        }
+        open += 1;
+        let integer = value.round();
+        if (value - integer).abs() > tolerances.integrality {
+            fractional = true;
+            continue;
+        }
+        let cost = crate::oriented(model, cost);
+        let loss = if integer == bounds.lower[j] {
+            cost
+        } else if integer == bounds.upper[j] {
+            -cost
+        } else {
+            continue;
+        };
+        if loss.is_finite() && loss > dual_tolerance {
+            ranked.push((loss, j, integer));
+        }
+    }
+    let fixed = ranked.len().min(open.saturating_mul(2) / 3);
+    if !fractional || fixed == 0 || fixed.saturating_mul(3) < open {
+        return None;
+    }
+    ranked.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut data = model.data().clone();
+    for &(_, j, value) in ranked.iter().take(fixed) {
+        data.variables.lower[j] = value;
+        data.variables.upper[j] = value;
+    }
+    Some(Neighborhood {
+        data,
+        fixed,
+        free: open - fixed,
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct ReducedCostStats {
+    pub calls: u64,
+    pub nodes: u64,
+    pub pivots: u64,
+    pub fixed: u64,
+    pub found: u64,
+}
+
+impl ReducedCostStats {
+    pub fn add(&mut self, other: Self) {
+        self.calls += other.calls;
+        self.nodes += other.nodes;
+        self.pivots += other.pivots;
+        self.fixed += other.fixed;
+        self.found += other.found;
+    }
+}
+
 pub(crate) struct Effort {
     // Parts per thousand of the root integer columns still free.
     minimum: usize,
@@ -118,6 +190,51 @@ mod tests {
     use super::*;
     use crate::{CancellationToken, NativeOptions};
     use lp_ip_craft::{CsrMatrix, Sense, Status, VariableKind};
+
+    #[test]
+    fn reduced_cost_neighborhood_leaves_weak_endpoints_and_fractional_columns_free() {
+        for sense in [Sense::Minimize, Sense::Maximize] {
+            let model = Model::new(ModelData {
+                sense,
+                objective: vec![0.; 8],
+                objective_offset: 0.,
+                variables: Bounds::new(vec![0.; 8], vec![1., 3., 1., 1., 1., 1., 10., 1.]),
+                kinds: vec![
+                    VariableKind::Binary,
+                    VariableKind::Integer,
+                    VariableKind::Binary,
+                    VariableKind::Binary,
+                    VariableKind::Binary,
+                    VariableKind::Binary,
+                    VariableKind::Continuous,
+                    VariableKind::Binary,
+                ],
+                matrix: CsrMatrix::from_dense(1, 8, &[0.; 8]).unwrap(),
+                rows: Bounds::new(vec![f64::NEG_INFINITY], vec![0.]),
+            })
+            .unwrap();
+            let point = [0., 3., 0., 0.5, 1., 1., 0., 0.];
+            let costs = [5., -4., -10., 0., -3., -2., 100., 1.].map(|c| crate::oriented(&model, c));
+            let neighborhood = reduced_cost_neighborhood(
+                &model,
+                &point,
+                &costs,
+                &lp_ip_craft::Tolerances::default(),
+                1e-8,
+            )
+            .unwrap();
+            assert_eq!((neighborhood.fixed, neighborhood.free), (4, 3));
+            assert_eq!(
+                neighborhood.data.variables.lower,
+                [0., 3., 0., 0., 1., 1., 0., 0.]
+            );
+            assert_eq!(
+                neighborhood.data.variables.upper,
+                [0., 3., 1., 1., 1., 1., 10., 1.]
+            );
+            assert_eq!(model.variables().upper, [1., 3., 1., 1., 1., 1., 10., 1.]);
+        }
+    }
 
     #[test]
     fn neighborhood_budgets_cover_parent_node_and_pivot_limits() {

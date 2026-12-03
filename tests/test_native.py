@@ -13,6 +13,19 @@ def make(c=(3.,2.), a=((1.,1.),(2.,1.)), lo=None, up=None, rl=None, ru=(4.,5.), 
     return Model(objective=c,objective_offset=offset,lower=[0.]*n if lo is None else lo,upper=[math.inf]*n if up is None else up,
                  row_lower=[-math.inf]*len(a) if rl is None else rl,row_upper=ru,indptr=indptr,indices=indices,values=values,kinds=kinds,sense=sense)
 
+
+def test_retained_root_fixing_default_and_explicit_opt_out():
+    model = make(up=(4., 4.), kinds=("integer", "integer"))
+    for settings, expected in (
+        (None, "true"),
+        (NativeOptions(), "true"),
+        (NativeOptions(retained_root_fixing=False), "false"),
+    ):
+        result = solve(model, backend="native", backend_options=settings)
+        assert result.status == "optimal"
+        assert result.backend.effective_options["retained_root_fixing"] == expected
+
+
 def test_backend_inventory():
     assert BACKENDS == ("dummy","native")
     with pytest.raises(ValueError):solve(make(),backend="highs")

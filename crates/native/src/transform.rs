@@ -10,7 +10,43 @@ use crate::{
     dyadic::{Dy, Int},
     rational,
 };
-use lp_ip_craft::Model;
+use lp_ip_craft::{Bounds, Model};
+use std::borrow::Cow;
+
+/// Integer activities use the same widened row sides as domain propagation.
+pub(crate) fn integer_row_limits(lower: f64, upper: f64, feasibility: f64) -> (f64, f64) {
+    ((lower - feasibility).ceil(), (upper + feasibility).floor())
+}
+
+pub(crate) fn integer_activity(model: &Model, row: usize) -> bool {
+    let a = model.matrix();
+    (a.pattern.indptr[row]..a.pattern.indptr[row + 1]).all(|k| {
+        let value = a.values[k];
+        value == 0. || (value.fract() == 0. && model.kinds()[a.pattern.indices[k]].is_integral())
+    })
+}
+
+/// A row view for cut derivation. The LP, tableau mapping and original-model
+/// checks keep their stored bounds and column order.
+pub(crate) fn cut_row_view(model: &Model, feasibility: f64) -> Option<Cow<'_, Model>> {
+    let sides = model.rows();
+    let mut changes = Vec::new();
+    for (row, (&lower, &upper)) in sides.lower.iter().zip(&sides.upper).enumerate() {
+        let (lo, hi) = integer_row_limits(lower, upper, feasibility);
+        if lo <= hi && (lo != lower || hi != upper) && integer_activity(model, row) {
+            changes.push((row, lo, hi));
+        }
+    }
+    if changes.is_empty() {
+        return Some(Cow::Borrowed(model));
+    }
+    let mut data = model.data().clone();
+    for (row, lower, upper) in changes {
+        data.rows.lower[row] = lower;
+        data.rows.upper[row] = upper;
+    }
+    Model::new(data).ok().map(Cow::Owned)
+}
 
 /// Sparse exact accumulator over the model columns, reused across
 /// candidates so a derivation never allocates a dense vector.
@@ -63,7 +99,7 @@ impl Accumulator {
 
 /// Nearest finite legal bound, represented as `z = sign * (value - bound)`.
 /// Integer quantities use integral anchors, including integer row activities.
-pub(crate) fn anchor(lo: f64, hi: f64, value: f64, integer: bool) -> Option<(f64, f64, bool)> {
+fn anchor(lo: f64, hi: f64, value: f64, integer: bool) -> Option<(f64, f64, bool)> {
     let (lo, hi) = if integer {
         (lo.ceil(), hi.floor())
     } else {
@@ -81,8 +117,82 @@ pub(crate) fn anchor(lo: f64, hi: f64, value: f64, integer: bool) -> Option<(f64
     }
 }
 
-pub(crate) fn signed(value: Dy, sign: f64) -> Dy {
+fn signed(value: Dy, sign: f64) -> Dy {
     if sign > 0. { value } else { value.neg() }
+}
+
+/// A nonnegative coordinate `z = sign * (x - bound)`.
+pub(crate) struct SimpleBound {
+    sign: f64,
+    bound: Dy,
+}
+
+impl SimpleBound {
+    pub fn closest(lo: f64, hi: f64, value: f64, integer: bool) -> Option<(Self, bool)> {
+        let (bound, sign, fixed) = anchor(lo, hi, value, integer)?;
+        Some((
+            Self {
+                sign,
+                bound: Dy::from_f64(bound)?,
+            },
+            fixed,
+        ))
+    }
+
+    pub fn lower(bound: f64) -> Option<Self> {
+        Some(Self {
+            sign: 1.,
+            bound: Dy::from_f64(bound)?,
+        })
+    }
+
+    pub fn upper(bound: f64) -> Option<Self> {
+        Some(Self {
+            sign: -1.,
+            bound: Dy::from_f64(bound)?,
+        })
+    }
+
+    /// Substitute an original coefficient. The second component is the
+    /// constant moved to the other side of the transformed row.
+    pub fn substitute(&self, coefficient: Dy) -> Option<(Dy, Dy)> {
+        let offset = coefficient.mul(&self.bound)?;
+        Some((signed(coefficient, self.sign), offset))
+    }
+
+    /// Return the original coefficient and constant in the expanded term.
+    pub fn expand(&self, coefficient: Dy) -> Option<(Dy, Dy)> {
+        let original = signed(coefficient, self.sign);
+        let offset = original.mul(&self.bound)?.neg();
+        Some((original, offset))
+    }
+
+    /// Integer coefficients stay in the packed accumulator used by GMI.
+    pub fn expand_integer(&self, coefficient: Int) -> Option<(Int, Dy)> {
+        let original = if self.sign > 0. {
+            coefficient
+        } else {
+            coefficient.neg()
+        };
+        let offset = Dy::from_int(original.clone()).mul(&self.bound)?.neg();
+        Some((original, offset))
+    }
+
+    pub fn complement(&self, lo: f64, hi: f64) -> Option<(Self, Dy)> {
+        let opposite = Dy::from_f64(if self.sign > 0. {
+            hi.floor()
+        } else {
+            lo.ceil()
+        })?;
+        let width = signed(opposite.sub(&self.bound)?, self.sign);
+        width.is_positive().then_some((
+            Self {
+                sign: -self.sign,
+                bound: opposite,
+            },
+            width,
+        ))
+    }
 }
 
 /// A model row side `coefficient * x <= slope * binary + offset`. A
@@ -245,6 +355,58 @@ pub(crate) fn flow_bounds(model: &Model) -> Vec<Option<VariableBound>> {
 /// Use the affine side nearest the relaxation point, provided that it is
 /// at least as close as the best finite simple side. The distances only
 /// rank valid input rows; every returned link is still an exact row side.
+pub(crate) struct ClosestBounds {
+    distances: Vec<f64>,
+    choices: Vec<Option<VariableBound>>,
+}
+
+impl ClosestBounds {
+    pub fn new(vars: &Bounds, x: &[f64]) -> Self {
+        Self {
+            distances: x
+                .iter()
+                .enumerate()
+                .map(|(j, &value)| (value - vars.lower[j]).min(vars.upper[j] - value).max(0.))
+                .collect(),
+            choices: vec![None; x.len()],
+        }
+    }
+
+    pub fn offer(
+        &mut self,
+        vars: &Bounds,
+        x: &[f64],
+        column: usize,
+        candidate: VariableBound,
+    ) -> bool {
+        if vars.lower[column] == vars.upper[column] {
+            return false;
+        }
+        let b = (candidate.slope * x[candidate.binary] + candidate.offset) / candidate.coefficient;
+        let distance = if candidate.coefficient > 0. {
+            b - x[column]
+        } else {
+            x[column] - b
+        };
+        if !distance.is_finite() || distance < -1e-6 {
+            return false;
+        }
+        let distance = distance.max(0.);
+        let fractional = |j: usize| (x[j] - x[j].round()).abs() > 1e-6;
+        let better_tie =
+            |old: VariableBound| fractional(candidate.binary) && !fractional(old.binary);
+        if distance < self.distances[column]
+            || (distance == self.distances[column] && self.choices[column].is_none_or(better_tie))
+        {
+            self.distances[column] = distance;
+            self.choices[column] = Some(candidate);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 pub(crate) fn closest_bounds(
     model: &Model,
     x: &[f64],
@@ -258,40 +420,15 @@ pub(crate) fn closest_bounds(
     }
     rational::charge(work);
     let vars = model.variables();
-    let mut best: Vec<_> = (0..model.n())
-        .map(|j| (x[j] - vars.lower[j]).min(vars.upper[j] - x[j]).max(0.))
-        .collect();
-    let mut bounds: Vec<Option<VariableBound>> = vec![None; model.n()];
+    let mut closest = ClosestBounds::new(vars, x);
     for (column, candidate) in row_bounds(model).chain(probe_bounds.iter().copied()) {
         if budget.stop().is_some() || rational::work() >= cap {
             return None;
         }
         rational::charge(1);
-        if vars.lower[column] == vars.upper[column] {
-            continue;
-        }
-        let b = (candidate.slope * x[candidate.binary] + candidate.offset) / candidate.coefficient;
-        let distance = if candidate.coefficient > 0. {
-            b - x[column]
-        } else {
-            x[column] - b
-        };
-        if !distance.is_finite() || distance < -1e-6 {
-            continue;
-        }
-        let distance = distance.max(0.);
-        let candidate_fractional = (x[candidate.binary] - x[candidate.binary].round()).abs() > 1e-6;
-        let better_tie = |old: VariableBound| {
-            candidate_fractional && (x[old.binary] - x[old.binary].round()).abs() <= 1e-6
-        };
-        if distance < best[column]
-            || (distance == best[column] && bounds[column].is_none_or(better_tie))
-        {
-            best[column] = distance;
-            bounds[column] = Some(candidate);
-        }
+        closest.offer(vars, x, column, candidate);
     }
-    Some(bounds)
+    Some(closest.choices)
 }
 
 /// Candidate binary-controlled bounds come directly from finite two-term
@@ -342,7 +479,74 @@ pub(crate) fn row_bounds(model: &Model) -> impl Iterator<Item = (usize, Variable
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lp_ip_craft::{Bounds, CsrMatrix, ModelData, Sense, Tolerances, VariableKind, check};
     use std::cmp::Ordering;
+
+    #[test]
+    fn simple_bound_substitution_and_complement_round_trip_exactly() {
+        for lower in -4..4 {
+            for width in 1..5 {
+                let (lo, hi) = (f64::from(lower), f64::from(lower + width));
+                for value in [lo, hi] {
+                    let (coordinate, fixed) = SimpleBound::closest(lo, hi, value, true).unwrap();
+                    assert!(!fixed);
+                    let (opposite, span) = coordinate.complement(lo, hi).unwrap();
+                    let (again, _) = opposite.complement(lo, hi).unwrap();
+                    assert_eq!(span.bracket(), Some((f64::from(width), f64::from(width))));
+                    assert_eq!(again.sign, coordinate.sign);
+                    assert_eq!(again.bound.cmp(&coordinate.bound), Some(Ordering::Equal));
+
+                    for numerator in -12..=12 {
+                        let coefficient = Dy::from_f64(f64::from(numerator) / 4.).unwrap();
+                        let (transformed, offset) =
+                            coordinate.substitute(coefficient.clone()).unwrap();
+                        let (complemented, complement_offset) =
+                            opposite.substitute(coefficient.clone()).unwrap();
+                        assert_eq!(complemented.cmp(&transformed.neg()), Some(Ordering::Equal));
+                        assert_eq!(
+                            complement_offset
+                                .cmp(&offset.add(&transformed.mul(&span).unwrap()).unwrap()),
+                            Some(Ordering::Equal)
+                        );
+                        let (expanded, constant) = coordinate.expand(transformed).unwrap();
+                        assert_eq!(expanded.cmp(&coefficient), Some(Ordering::Equal));
+                        assert!(offset.add(&constant).unwrap().is_zero());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cut_row_sides_use_feasibility_before_integer_rounding() {
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![0.; 2],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; 2], vec![10.; 2]),
+            kinds: vec![VariableKind::Integer, VariableKind::Continuous],
+            matrix: CsrMatrix::from_dense(2, 2, &[1., 0., 1., 1.]).unwrap(),
+            rows: Bounds::new(vec![3. + 1e-9; 2], vec![4. - 1e-9; 2]),
+        })
+        .unwrap();
+        let tols = Tolerances::default();
+        let view = cut_row_view(&model, tols.feasibility).unwrap();
+        assert_eq!(view.rows().lower, [3., 3. + 1e-9]);
+        assert_eq!(view.rows().upper, [4., 4. - 1e-9]);
+        for point in [[3., 0.5], [4., 0.]] {
+            assert!(
+                check::evaluate(&model, &point, &tols)
+                    .unwrap()
+                    .feasible_candidate
+            );
+            assert!(
+                check::evaluate(&view, &point, &tols)
+                    .unwrap()
+                    .feasible_candidate
+            );
+        }
+        assert_eq!(model.rows().lower[0], 3. + 1e-9);
+    }
 
     #[test]
     fn affine_bound_substitution_round_trips_exactly() {

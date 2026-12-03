@@ -34,6 +34,7 @@ import statistics
 import sys
 import time
 import urllib.request
+from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -157,7 +158,8 @@ def native(content, profile, cap):
     settings.setdefault("component_threads", 1)
     settings.setdefault("node_limit", None)
     settings.setdefault("iteration_limit", None)
-    options = lp.NativeOptions(time_limit_seconds=max(0.01, cap - (time.perf_counter() - began)), **settings)
+    input_seconds = time.perf_counter() - began
+    options = lp.NativeOptions(time_limit_seconds=max(0.01, cap - input_seconds), **settings)
     result = lp.solve(model, backend="native", options=lp.Options(threads=1), backend_options=options)
     wall = time.perf_counter() - began
     audit = None if result.candidate is None else lp.evaluate(model, result.candidate)
@@ -168,9 +170,12 @@ def native(content, profile, cap):
             "node_separation_active", "node_cut_rounds", "node_cuts_added",
             "node_cuts_from_root", "node_cuts_expired", "node_cut_exact_work",
             "node_cut_extend_failures")
+    if settings.get("mip_diagnostics"):
+        keep += ("mip_search", "mip_search.preprocessing_seconds", "root_stages")
     return dict(status=result.status, objective=None if audit is None else audit.objective,
                 feasible=None if audit is None else audit.feasible_candidate,
                 bound=result.best_bound, nodes=result.nodes, pivots=result.iterations, wall=wall,
+                input_seconds=input_seconds,
                 conversion_seconds=result.backend.conversion_seconds,
                 solve_seconds=result.backend.solve_seconds, check_seconds=result.backend.check_seconds,
                 diagnostics=diagnostics if ALL_DIAGNOSTICS else {k: diagnostics[k] for k in keep if k in diagnostics})
@@ -227,10 +232,13 @@ def solve(args):
         banner_to_stderr()
     profile = json.loads(args.profile.read_text()) if args.profile else {}
     profile.update(json.loads(args.set or "{}"))
+    if args.metrics and args.arm == "native":
+        profile.update(mip_diagnostics=True)
+        profile.setdefault("mip_trace_limit", 4)
     overrides = json.loads(args.highs or "{}")
     for name, digest, part in selected(args.split, args.models):
         content = mps_text(args.folder, name, digest)
-        record = dict(model=name, split=part, arm=args.label or args.arm, cap=args.cap)
+        record = dict(model=name, split=part, arm=args.label or args.arm, backend=args.arm, cap=args.cap)
         try:
             record.update(native(content, profile, args.cap) if args.arm == "native"
                           else highs(content, overrides, args.cap))
@@ -243,37 +251,86 @@ def solve(args):
         print(json.dumps(record), flush=True)
 
 
+def quality_metrics(row, reference):
+    """Root gap closed and the primal integral against an independent optimum."""
+    diagnostics = row.get("diagnostics", {})
+    trace = json.loads(diagnostics.get("mip_search", "{}"))
+    sense = trace.get("sense")
+    if sense not in ("minimize", "maximize") or reference is None:
+        return None, None
+    direction = 1 if sense == "minimize" else -1
+    optimum = direction * reference
+    stages = json.loads(diagnostics.get("root_stages", "[]"))
+    bounds = [direction * row["bound"] for row in stages
+              if row.get("bound") is not None and math.isfinite(row["bound"])]
+    root_gap_closed = None
+    if bounds and optimum - bounds[0] > 1e-7 * (1 + abs(optimum)):
+        root_gap_closed = max(0., min(1., (max(bounds) - bounds[0]) / (optimum - bounds[0])))
+    cap = row["cap"]
+    if cap <= 0. or trace.get("incumbent_progress_dropped", 0):
+        return root_gap_closed, None
+    points = [entry["point"] for entry in trace.get("incumbent_progress", ()) if "point" in entry]
+    if trace.get("first_accepted_candidate") is not None:
+        points.append(trace["first_accepted_candidate"])
+    prefix = row.get("input_seconds", 0.) + float(diagnostics.get("mip_search.preprocessing_seconds", 0.))
+    area, previous, best = 0., 0., None
+
+    def gap():
+        if best is None:
+            return 1.
+        return max(0., min(1., (best - optimum) / max(1., abs(optimum), abs(best))))
+
+    for point in sorted(points, key=lambda event: event["elapsed_seconds"]):
+        current = min(cap, max(previous, prefix + point["elapsed_seconds"]))
+        area += (current - previous) * gap()
+        previous = current
+        value = direction * point["objective"]
+        best = value if best is None else min(best, value)
+    return root_gap_closed, (area + (cap - previous) * gap()) / cap
+
+
 def summary(args):
     rows = [json.loads(line) for path in args.files for line in path.read_text().splitlines() if line.strip()]
-    arms = list(dict.fromkeys(r["arm"] for r in rows))
-    by = {(r["arm"], r["model"]): r for r in rows}
-    models = sorted({r["model"] for r in rows})
-    optimum = {}
-    for m in models:
-        values = [by[a, m]["objective"] for a in arms if (a, m) in by and by[a, m]["proof"]
-                  and by[a, m]["status"] == "optimal" and by[a, m]["objective"] is not None]
-        if values:
-            optimum[m] = statistics.median(values)
-    base = arms[0]
-    for arm in arms:
-        items = [by[arm, m] for m in models if (arm, m) in by]
-        cap = max(r["cap"] for r in items)
+    groups, values, reference = defaultdict(dict), defaultdict(list), defaultdict(list)
+    baselines = {}
+    for r in rows:
+        cap, arm, model = r["cap"], r["arm"], r["model"]
+        groups[cap, arm][model] = r
+        baselines.setdefault(cap, arm)
+        if r["proof"] and r["status"] == "optimal" and r["objective"] is not None:
+            values[model].append(r["objective"])
+            if (arm == args.reference_arm if args.reference_arm else r.get("backend", arm) == "highs"):
+                reference[model].append(r["objective"])
+    optimum = {m: statistics.median(candidates) for m, candidates in values.items()}
+    reference = {m: statistics.median(candidates) for m, candidates in reference.items()
+                 if max(candidates) - min(candidates) <= 1e-6 * (1 + abs(candidates[0]))}
+    for (cap, arm), by_model in groups.items():
+        items = list(by_model.values())
         times = [r["wall"] if r["proof"] else cap for r in items]
         sgm = math.exp(sum(math.log(t + 1.) for t in times) / len(times)) - 1.
         wrong = [r["model"] for r in items if r["proof"] and r["status"] == "optimal" and r["model"] in optimum
                  and abs(r["objective"] - optimum[r["model"]]) > 1e-6 * (1 + abs(optimum[r["model"]]))]
         faster = slower = 0
+        base = baselines[cap]
         for r in items:
-            other = by.get((base, r["model"]))
+            other = groups[cap, base].get(r["model"])
             if arm == base or other is None:
                 continue
             a = r["wall"] if r["proof"] else 2 * cap
             b = other["wall"] if other["proof"] else 2 * cap
             faster += a < 0.9 * b
             slower += a > 1.1 * b
-        print(json.dumps(dict(arm=arm, models=len(items), proofs=sum(r["proof"] for r in items),
-                              shifted_geomean=round(sgm, 3), faster_than_first=faster,
-                              slower_than_first=slower, disagreements=wrong)))
+        metrics = [quality_metrics(r, reference.get(r["model"])) for r in items]
+        root = [v for v, _ in metrics if v is not None]
+        primal = [v for _, v in metrics if v is not None]
+        nodes = [r["nodes"] for r in items if r["proof"] and r.get("nodes") is not None]
+        print(json.dumps(dict(
+            arm=arm, cap=cap, models=len(items), proofs=sum(r["proof"] for r in items),
+            shifted_geomean=round(sgm, 3), faster_than_first=faster, slower_than_first=slower,
+            disagreements=wrong, median_proof_nodes=statistics.median(nodes) if nodes else None,
+            root_gap_closed=statistics.median(root) if root else None, root_gap_cases=len(root),
+            primal_integral=statistics.median(primal) if primal else None, primal_integral_cases=len(primal),
+        )))
 
 
 def main():
@@ -293,8 +350,10 @@ def main():
     s.add_argument("--highs", help="HiGHS option overrides as JSON")
     s.add_argument("--cap", type=float, default=20.)
     s.add_argument("--all-diagnostics", action="store_true", help="keep every native diagnostic")
+    s.add_argument("--metrics", action="store_true", help="record root bounds and incumbent progress")
     m = sub.add_parser("summary")
     m.add_argument("files", nargs="+", type=Path)
+    m.add_argument("--reference-arm", help="label of the independent reference solver; defaults to HiGHS")
     args = parser.parse_args()
     {"fetch": fetch, "solve": solve, "summary": summary}[args.command](args)
 

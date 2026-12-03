@@ -364,10 +364,8 @@ mod tests {
 }
 #[test]
 fn retained_root_bounds_follow_the_certified_cutoff_in_both_senses() {
-    let settings = NativeOptions {
-        retained_root_fixing: true,
-        ..Default::default()
-    };
+    let settings = NativeOptions::default();
+    assert!(settings.retained_root_fixing);
     let cancel = CancellationToken::default();
     let budget = Budget {
         start: Instant::now(),

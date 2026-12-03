@@ -8,6 +8,8 @@ pub(crate) struct Stats {
     pub small_gap_skips: u64,
     pub mir: u64,
     pub flow_covers: u64,
+    pub mixed_covers: u64,
+    pub mixed_cover_work: u64,
     pub path: u64,
     pub lot_sizing_cuts: u64,
     pub lot_sizing_pivots: u64,
@@ -24,10 +26,23 @@ pub(crate) struct Stats {
     pub gmi_work: u64,
     pub affine_gmi_rows: u64,
     pub affine_gmi_slacks: u64,
+    pub probe_affine_calls: u64,
+    pub probe_affine_trials: u64,
+    pub probe_affine_patience_stops: u64,
+    pub probe_affine_seconds: f64,
     pub probe_affine_links: u64,
     pub probe_affine_selected: u64,
     pub flow_work: u64,
     pub path_work: certified_cuts::PathStats,
+    pub adaptive_cut_rounds: u64,
+    pub adaptive_cut_stopped: u64,
+    pub adaptive_cut_allocated: cut_effort::Work,
+    pub adaptive_cut_work: cut_effort::Work,
+    pub staged_cut_sweeps: u64,
+    pub staged_cut_resolves: u64,
+    pub staged_propagation_calls: u64,
+    pub staged_propagated_bounds: u64,
+    pub staged_propagated_fixings: u64,
     pub candidates: u64,
     pub rejected: u64,
     pub vubs: u64,
@@ -42,6 +57,7 @@ pub(crate) struct Stats {
     /// RENS sub-MIP nodes, and whether it improved the root seed.
     pub rens_nodes: u64,
     pub rens_found: u64,
+    pub reduced_cost_search: submip::ReducedCostStats,
     pub grouped: grouped::Stats,
     pub bound: Option<f64>,
     pub initial_objective: Option<f64>,
@@ -54,6 +70,56 @@ fn number(v: Option<f64>) -> String {
     v.filter(|v| v.is_finite())
         .map_or_else(|| "null".into(), |v| v.to_string())
 }
+
+struct CutSweep {
+    order: Vec<usize>,
+    allocated: Option<cut_effort::Work>,
+    work_limit: u64,
+    work: u64,
+    cuts: usize,
+}
+
+impl CutSweep {
+    fn new(enabled: [bool; cut_effort::FAMILIES.len()]) -> Option<Self> {
+        // Tableau cuts see the initial basis. Row cuts see the results of
+        // the earlier families in the sweep.
+        let order: Vec<_> = [0, 2, 1, 3, 4]
+            .into_iter()
+            .filter(|&i| enabled[i])
+            .collect();
+        (order.len() > 1).then_some(Self {
+            order,
+            allocated: None,
+            work_limit: 0,
+            work: 0,
+            cuts: 0,
+        })
+    }
+
+    fn begin(&mut self, work_limit: u64, allocated: Option<cut_effort::Work>) {
+        self.allocated = allocated;
+        self.work_limit = work_limit;
+        self.work = 0;
+        self.cuts = 0;
+    }
+
+    fn share(&self, slot: usize, cuts: usize) -> (cut_effort::Work, usize) {
+        let family = self.order[slot];
+        let remaining = self.order.len() - slot;
+        let work = self.work_limit.saturating_sub(self.work);
+        let allowance = self.allocated.map_or_else(
+            || work.div_ceil(remaining as u64),
+            |allocated| allocated[family],
+        );
+        let mut allocation = [0; cut_effort::FAMILIES.len()];
+        allocation[family] = allowance.min(work);
+        (
+            allocation,
+            cuts.saturating_sub(self.cuts).div_ceil(remaining),
+        )
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     model: &mut Model,
@@ -171,6 +237,7 @@ pub(crate) fn run(
             if settings.gmi_cuts
                 || settings.mir_cuts
                 || settings.flow_cover_cuts
+                || settings.mixed_integer_cover_cuts
                 || settings.path_cuts
             {
                 settings.mip_cut_rounds
@@ -193,14 +260,31 @@ pub(crate) fn run(
                 .and_then(|seed| certified_start(original, seed, &budget))
         })
         .flatten();
-    let rounds = (generic_rounds + delay).max(if choice_mass.is_some() {
+    let mut families = policy.map_or([settings.gmi_cuts, settings.mir_cuts], |p| p.families);
+    let mut sweep = if settings.root_cut_reoptimize && choice_mass.is_none() {
+        CutSweep::new([
+            families[0],
+            families[1],
+            settings.path_cuts,
+            settings.flow_cover_cuts,
+            settings.mixed_integer_cover_cuts,
+        ])
+    } else {
+        None
+    };
+    let groups = sweep.as_ref().map_or(1, |sweep| sweep.order.len());
+    let generic_stages = generic_rounds * groups;
+    let rounds = (generic_stages + delay).max(if choice_mass.is_some() {
         settings.choice_mass_rounds
     } else {
         0
     });
     let mut stagnant = 0;
     let mut previous: Option<f64> = None;
-    let mut families = policy.map_or([settings.gmi_cuts, settings.mir_cuts], |p| p.families);
+    let mut previous_sweep: Option<f64> = None;
+    let mut schedule = settings
+        .adaptive_cut_effort
+        .then(cut_effort::Schedule::default);
     let probe_affine = settings.probing_affine_bounds
         && !root::needs_finite_bounds(model)
         && presolve::supported_arithmetic();
@@ -211,24 +295,32 @@ pub(crate) fn run(
     // Rows from here on are root cuts; `last` is the latest accepted optimum
     // and the row count it belongs to.
     let mut last: Option<(usize, Vec<f64>)> = None;
+    let mut last_reduced_costs = None;
+    let mut last_bound = None;
     for round in 0..=rounds {
         if budget.stop().is_some() || budget.settings.node_limit.is_some_and(|n| stats.nodes >= n) {
             stats.stop = "root_budget";
             break;
         }
-        let before = (stats.nodes, budget.pivots);
-        stats.nodes += 1;
+        let generic = round >= delay && round - delay < generic_stages;
+        let slot = round.saturating_sub(delay) % groups;
+        let solve_lp = sweep.is_none() || last.as_ref().is_none_or(|(rows, _)| *rows != model.m());
         let t = Instant::now();
-        let status = lp
-            .solve(&mut budget, round == 0 && stats.lot_sizing_cuts == 0)
-            .unwrap_or(Status::NumericalFailure);
-        if let Some(trace) = &mut pilot {
-            trace.stage("presolve_root_lp", (stats.nodes, budget.pivots), before, t);
-        }
-        if status != Status::Optimal {
-            stats.stop = "lp_status";
-            stats.stages.push(format!("{{\"round\":{round},\"status\":\"{}\",\"bound\":null,\"objective\":null,\"seconds\":{}}}",status.as_str(),t.elapsed().as_secs_f64()));
-            break;
+        if solve_lp {
+            let before = (stats.nodes, budget.pivots);
+            stats.nodes += 1;
+            stats.staged_cut_resolves += u64::from(slot > 0);
+            let status = lp
+                .solve(&mut budget, round == 0 && stats.lot_sizing_cuts == 0)
+                .unwrap_or(Status::NumericalFailure);
+            if let Some(trace) = &mut pilot {
+                trace.stage("presolve_root_lp", (stats.nodes, budget.pivots), before, t);
+            }
+            if status != Status::Optimal {
+                stats.stop = "lp_status";
+                stats.stages.push(format!("{{\"round\":{round},\"status\":\"{}\",\"bound\":null,\"objective\":null,\"seconds\":{}}}",status.as_str(),t.elapsed().as_secs_f64()));
+                break;
+            }
         }
         let x = lp.point();
         let duals = lp.duals(model);
@@ -238,7 +330,12 @@ pub(crate) fn run(
         }
         let objective = check::evaluate(model, &x, &options.tolerances)?.objective;
         last = Some((model.m(), x.clone()));
-        let bound = if settings.one_sided_mip && one_sided::open_sides(model) > 0 {
+        if settings.root_reduced_cost_submip {
+            last_reduced_costs = Some(duals.reduced_costs.clone());
+        }
+        let bound = if !solve_lp {
+            last_bound
+        } else if settings.one_sided_mip && one_sided::open_sides(model) > 0 {
             // Each round can append rows, so its certificate uses the exact
             // matrix of this solve. Only the scalar bound survives a rewrite.
             one_sided::Certificates::default()
@@ -260,6 +357,7 @@ pub(crate) fn run(
         } else {
             safe_dual_bound_with_bounds(model, model.variables(), &duals.row_duals)?.bound
         };
+        last_bound = bound;
         if let Some(b) = bound {
             stats.bound = Some(stats.bound.map_or(b, |old| {
                 if model.sense() == Sense::Minimize {
@@ -272,14 +370,29 @@ pub(crate) fn run(
         if round == 0 {
             stats.initial_objective = Some(objective);
         }
-        stats.stages.push(format!("{{\"round\":{round},\"status\":\"optimal\",\"bound\":{},\"objective\":{objective},\"seconds\":{},\"elapsed_seconds\":{},\"rows\":{},\"pivots\":{}}}",number(bound),t.elapsed().as_secs_f64(),began.elapsed().as_secs_f64(),model.m(),budget.pivots));
-        if let Some(old) = previous {
-            let improvement = (objective - old).abs();
-            if improvement < settings.root_cut_progress * (1.0f64 + f64::abs(old)) {
-                stagnant += 1;
-            } else {
-                stagnant = 0;
+        if solve_lp {
+            let next_family =
+                sweep
+                    .as_ref()
+                    .filter(|_| generic)
+                    .map_or_else(String::new, |sweep| {
+                        format!(
+                            ",\"next_family\":\"{}\"",
+                            cut_effort::FAMILIES[sweep.order[slot]]
+                        )
+                    });
+            stats.stages.push(format!("{{\"round\":{round}{next_family},\"status\":\"optimal\",\"bound\":{},\"objective\":{objective},\"seconds\":{},\"elapsed_seconds\":{},\"rows\":{},\"pivots\":{}}}",number(bound),t.elapsed().as_secs_f64(),began.elapsed().as_secs_f64(),model.m(),budget.pivots));
+        }
+        if slot == 0 {
+            if let Some(old) = previous_sweep {
+                let improvement = (objective - old).abs();
+                if improvement < settings.root_cut_progress * (1.0f64 + f64::abs(old)) {
+                    stagnant += 1;
+                } else {
+                    stagnant = 0;
+                }
             }
+            previous_sweep = Some(objective);
         }
         previous = Some(objective);
         if round == 0 && settings.root_heuristics && budget.stop().is_none() {
@@ -360,7 +473,7 @@ pub(crate) fn run(
         // dense rank-2 cuts whose exact derivations dominate root time on
         // assignment models. Single-family policies, and combined once a
         // family has stopped, keep every cut.
-        let max_terms = if round >= 1 && families == [true, true] {
+        let max_terms = if round / groups >= 1 && families == [true, true] {
             50.max(model.n() / 4)
         } else {
             usize::MAX
@@ -372,7 +485,6 @@ pub(crate) fn run(
         } else {
             settings.cut_exact_work
         };
-        let generic = round >= delay && round - delay < generic_rounds;
         if generic
             && cut_upper.zip(bound).is_some_and(|(upper, bound)| {
                 (upper - oriented(model, bound)).max(0.) <= settings.root_cut_gap
@@ -382,21 +494,63 @@ pub(crate) fn run(
             families.fill(false);
             stats.small_gap_skips += 1;
         }
-        let separation = (generic && settings.mip_diagnostics).then(Instant::now);
-        let (mut selected, cuts) = if generic {
+        let allocation = || {
+            schedule.as_ref().filter(|_| generic).map(|state| {
+                let path_eligible = settings.path_cuts
+                    && (settings.path_cut_strategy != "transformed"
+                        || path_cmir::eligible(model, &x));
+                state.allocate(
+                    work,
+                    [
+                        families[0],
+                        families[1],
+                        path_eligible,
+                        settings.flow_cover_cuts,
+                        settings.mixed_integer_cover_cuts,
+                    ],
+                )
+            })
+        };
+        let (allocations, cut_limit) = if let Some(sweep) = &mut sweep {
+            if slot == 0 {
+                sweep.begin(work, allocation());
+                stats.staged_cut_sweeps += u64::from(generic);
+                stats.adaptive_cut_rounds += u64::from(generic && schedule.is_some());
+            }
+            let (share, cut_limit) = sweep.share(slot, settings.mip_cut_limit);
+            (Some(share), cut_limit)
+        } else {
+            (allocation(), settings.mip_cut_limit)
+        };
+        let separate = generic
+            && (sweep.is_none()
+                || (cut_limit > 0 && allocations.is_some_and(|a| a.iter().any(|&v| v > 0))));
+        let separation = (separate && settings.mip_diagnostics).then(Instant::now);
+        let (mut selected, cuts) = if separate {
             let probe_bounds: &[(usize, transform::VariableBound)] = if probe_affine
-                && ((settings.gmi_affine_bounds && families[0])
-                    || (settings.path_cuts && settings.path_cut_strategy == "transformed"))
+                && ((settings.gmi_affine_bounds
+                    && families[0]
+                    && allocations.is_none_or(|a| a[0] > 0))
+                    || (settings.path_cuts
+                        && settings.path_cut_strategy == "transformed"
+                        && allocations.is_none_or(|a| a[2] > 0)))
                 && path_cmir::eligible(model, &x)
             {
                 probe_bounds.get_or_insert_with(|| {
-                    let links = mip_presolve::probing_affine_bounds(
+                    let started = settings.mip_diagnostics.then(Instant::now);
+                    let probe = mip_presolve::probing_affine_bounds(
                         model,
                         options.tolerances.feasibility,
                         &budget,
+                        Some(&x),
                     );
-                    stats.probe_affine_links = links.len() as u64;
-                    links
+                    stats.probe_affine_calls += 1;
+                    stats.probe_affine_seconds +=
+                        started.map_or(0., |time| time.elapsed().as_secs_f64());
+                    stats.probe_affine_trials += probe.probes;
+                    stats.probe_affine_patience_stops += probe.patience_stops;
+                    stats.probe_affine_links = probe.links.len() as u64;
+                    probe.links
                 })
             } else {
                 &[]
@@ -410,7 +564,10 @@ pub(crate) fn run(
                     families,
                     max_terms,
                     cap: work,
+                    cut_limit,
                     probe_bounds,
+                    feasibility: options.tolerances.feasibility,
+                    allocations,
                 },
             )
         } else {
@@ -424,12 +581,26 @@ pub(crate) fn run(
             stats.choice_mass += additional.len() as u64;
             selected.extend(additional);
         }
-        // A family whose cuts were not selected this round is not separated
-        // again; the other family then gets the whole work budget.
-        if generic {
-            for (active, family) in families.iter_mut().zip(["gmi", "mir"]) {
-                *active &= selected.iter().any(|c| c.family == family);
+        if separate {
+            if let Some((state, limits)) = schedule.as_mut().zip(allocations) {
+                state.observe(limits, cuts.family_work, &selected, &x);
+                stats.adaptive_cut_rounds += u64::from(sweep.is_none());
+                stats.adaptive_cut_stopped = state.stopped();
+                for (i, &limit) in limits.iter().enumerate() {
+                    stats.adaptive_cut_allocated[i] += limit;
+                    stats.adaptive_cut_work[i] += cuts.family_work[i];
+                }
+            } else if sweep.is_none() {
+                // In the legacy schedule, the other generic family gets
+                // the share as soon as one round selects no cuts.
+                for (active, family) in families.iter_mut().zip(["gmi", "mir"]) {
+                    *active &= selected.iter().any(|c| c.family == family);
+                }
             }
+        }
+        if let Some(sweep) = &mut sweep {
+            sweep.work += cuts.work;
+            sweep.cuts += selected.len();
         }
         stats.cut_seconds += separation.map_or(0., |t| t.elapsed().as_secs_f64());
         stats.selection_seconds += cuts.selection_seconds;
@@ -440,6 +611,7 @@ pub(crate) fn run(
         stats.affine_gmi_rows += cuts.affine_gmi_rows;
         stats.affine_gmi_slacks += cuts.affine_gmi_slacks;
         stats.flow_work += cuts.flow_work;
+        stats.mixed_cover_work += cuts.family_work[4];
         stats.path_work.add(&cuts.path);
         stats.candidates += cuts.candidates;
         stats.rejected += cuts.rejected;
@@ -448,15 +620,32 @@ pub(crate) fn run(
         stats.gmi += selected.iter().filter(|c| c.family == "gmi").count() as u64;
         stats.mir += selected.iter().filter(|c| c.family == "mir").count() as u64;
         stats.flow_covers += selected.iter().filter(|c| c.family == "flow_cover").count() as u64;
+        stats.mixed_covers += selected
+            .iter()
+            .filter(|c| c.family == "mixed_cover")
+            .count() as u64;
         stats.path += selected.iter().filter(|c| c.family == "path").count() as u64;
         certified_cuts::append(model, &selected)?;
-        if settings.root_separation && (round < generic_rounds || choice_mass.is_none()) {
-            let c = cuts::separate(model, &x, settings.cover_lifting, cancel)?;
+        if settings.root_separation
+            && slot + 1 == groups
+            && (round < generic_rounds || choice_mass.is_none())
+        {
+            let c = cuts::separate(
+                model,
+                &x,
+                settings.cover_lifting,
+                options.tolerances.feasibility,
+                cancel,
+            )?;
             stats.covers += c.added as u64;
             stats.lifted += c.lifted as u64;
         }
         if model.m() == old_rows {
-            if round < delay {
+            if round < delay
+                || sweep
+                    .as_ref()
+                    .is_some_and(|sweep| slot + 1 < groups || sweep.cuts > 0)
+            {
                 continue;
             }
             stats.stop = "no_selected_cut";
@@ -464,7 +653,7 @@ pub(crate) fn run(
         }
         match lp.extend_rows(model, old_rows) {
             Ok(extended) => lp = extended,
-            Err(_) if policy.is_some() => {
+            Err(_) if policy.is_some() || sweep.is_some() => {
                 // Any appended inequalities passed the same validity checks
                 // as manual separation. The tree can rebuild on that model.
                 stats.stop = "basis_extension";
@@ -473,11 +662,36 @@ pub(crate) fn run(
             Err(e) => return Err(e),
         }
         stats.basis_reuses += 1;
+        if sweep.is_some() && settings.root_cut_propagation && !root::needs_finite_bounds(model) {
+            stats.staged_propagation_calls += 1;
+            if let Some((bounds, tightened, fixed)) =
+                propagate_after_cuts(model, options, &budget, stats.seed.as_deref())
+            {
+                let mut data = model.data().clone();
+                data.variables = bounds;
+                let next = Model::new(data)?;
+                lp.set_bounds(&next.variables().lower, &next.variables().upper)?;
+                *model = next;
+                stats.staged_propagated_bounds += tightened;
+                stats.staged_propagated_fixings += fixed;
+            }
+        }
     }
     if let Some((first, final_value)) = stats.initial_objective.zip(previous) {
         stats.cut_pool.root_progress = oriented(model, final_value - first).max(0.);
     }
     if let Some((rows, x)) = last {
+        if let Some(costs) = last_reduced_costs.filter(|_| rows == model.m()) {
+            reduced_cost_search(
+                model,
+                original,
+                &x,
+                &costs,
+                options,
+                &mut budget,
+                &mut stats,
+            )?;
+        }
         if rows == model.m() && settings.mixed_root_rounds > 0 && budget.stop().is_none() {
             if let Some(seed) = stats.seed.as_ref() {
                 if let Some(upper) = certified_start(original, seed, &budget) {
@@ -592,6 +806,116 @@ pub(crate) fn run(
     stats.pivots = budget.pivots;
     Ok(stats)
 }
+
+fn propagate_after_cuts(
+    model: &Model,
+    options: &Options,
+    budget: &Budget<'_>,
+    seed: Option<&[f64]>,
+) -> Option<(Bounds, u64, u64)> {
+    let feasibility = options.tolerances.feasibility;
+    let mut bounds = model.variables().clone();
+    let mut changes = Vec::new();
+    let mut integer = propagate::Domain::new(model, true, feasibility);
+    let mut mixed = mixed::Domain::new(model, true, feasibility);
+    // The checked LP and tree handle an inconsistent box. This pass
+    // supplies only bounds for a consistent root.
+    if !integer.apply(&mut bounds, &mut changes, budget)
+        || !mixed.apply(model, &mut bounds, &mut changes, budget)
+        || budget.stop().is_some()
+    {
+        return None;
+    }
+    changes.sort_unstable();
+    changes.dedup();
+    if changes.is_empty()
+        || seed.is_some_and(|point| {
+            changes.iter().any(|&j| {
+                point[j] < bounds.lower[j] - feasibility || point[j] > bounds.upper[j] + feasibility
+            })
+        })
+    {
+        return None;
+    }
+    let fixed = changes
+        .iter()
+        .filter(|&&j| {
+            model.kinds()[j].is_integral()
+                && bounds.lower[j] == bounds.upper[j]
+                && model.variables().lower[j] < model.variables().upper[j]
+        })
+        .count() as u64;
+    Some((bounds, changes.len() as u64, fixed))
+}
+
+fn reduced_cost_search(
+    model: &Model,
+    original: &Model,
+    point: &[f64],
+    reduced_costs: &[f64],
+    options: &Options,
+    budget: &mut Budget<'_>,
+    stats: &mut Stats,
+) -> Result<()> {
+    const NODE_CAP: u64 = 64;
+    const PIVOT_CAP: u64 = 4096;
+    let settings = budget.settings;
+    let nodes = settings.node_limit.map_or(NODE_CAP, |cap| {
+        cap.saturating_sub(stats.nodes).min(NODE_CAP)
+    });
+    let pivots = settings
+        .root_heuristic_pivot_limit
+        .map_or(PIVOT_CAP, |cap| {
+            cap.saturating_sub(stats.heuristic_pivots).min(PIVOT_CAP)
+        });
+    if settings.heuristic_lp_calls == 0 || nodes == 0 || pivots == 0 || budget.stop().is_some() {
+        return Ok(());
+    }
+    let Some(neighborhood) = submip::reduced_cost_neighborhood(
+        model,
+        point,
+        reduced_costs,
+        &options.tolerances,
+        settings.dual_tolerance,
+    ) else {
+        return Ok(());
+    };
+    let mut child = settings.clone();
+    let elapsed = budget.start.elapsed().as_secs_f64();
+    let deadline = elapsed
+        + settings
+            .time_limit_seconds
+            .map_or(1., |t| (0.1 * t).min(1.));
+    child.time_limit_seconds = Some(
+        settings
+            .time_limit_seconds
+            .map_or(deadline, |t| t.min(deadline)),
+    );
+    let mut search = Budget {
+        settings: &child,
+        ..*budget
+    };
+    let Some(result) = submip::solve(neighborhood.data, options, &mut search, nodes, Some(pivots))
+    else {
+        return Ok(());
+    };
+    budget.pivots = search.pivots;
+    stats.nodes += result.nodes;
+    stats.heuristic_pivots += result.iterations;
+    let mut found = false;
+    if let Some(candidate) = result.candidate {
+        found = primal::candidate(original, candidate, options, &mut stats.seed, None)?;
+    }
+    stats.reduced_cost_search.add(submip::ReducedCostStats {
+        calls: 1,
+        nodes: result.nodes,
+        pivots: result.iterations,
+        fixed: neighborhood.fixed as u64,
+        found: u64::from(found),
+    });
+    Ok(())
+}
+
 fn certified_start(model: &Model, seed: &[f64], budget: &Budget<'_>) -> Option<f64> {
     incumbent::upper(model, seed).or_else(|| {
         budget
@@ -760,4 +1084,61 @@ pub(crate) fn retain_rows(model: &Model, keep: &[bool]) -> Result<Model> {
     data.rows.lower = lower;
     data.rows.upper = upper;
     Model::new(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cut_sweep_reserves_work_and_cut_slots_for_later_families() {
+        let mut sweep = CutSweep::new([true, true, true, true, false]).unwrap();
+        assert_eq!(sweep.order, [0, 2, 1, 3]);
+        sweep.begin(100, None);
+        assert_eq!(sweep.share(0, 16), ([25, 0, 0, 0, 0], 4));
+        sweep.work = 10;
+        sweep.cuts = 1;
+        assert_eq!(sweep.share(1, 16), ([0, 0, 30, 0, 0], 5));
+        sweep.work = 110;
+        assert_eq!(sweep.share(2, 16).0, [0; 5]);
+
+        sweep.begin(100, Some([30, 20, 10, 40, 0]));
+        assert_eq!(sweep.share(0, 16), ([30, 0, 0, 0, 0], 4));
+        sweep.work = 95;
+        assert_eq!(sweep.share(3, 16), ([0, 0, 0, 5, 0], 16));
+        assert!(CutSweep::new([true, false, false, false, false]).is_none());
+    }
+
+    #[test]
+    fn staged_propagation_tightens_a_mixed_root_box_and_preserves_the_seed() {
+        let model = Model::new(lp_ip_craft::ModelData {
+            sense: Sense::Minimize,
+            objective: vec![0.; 3],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; 3], vec![1., 1., 10.]),
+            kinds: vec![
+                lp_ip_craft::VariableKind::Binary,
+                lp_ip_craft::VariableKind::Binary,
+                lp_ip_craft::VariableKind::Continuous,
+            ],
+            matrix: lp_ip_craft::CsrMatrix::from_dense(2, 3, &[1., 1., 0., -1., 0., 1.]).unwrap(),
+            rows: Bounds::new(vec![f64::NEG_INFINITY; 2], vec![0.; 2]),
+        })
+        .unwrap();
+        let settings = NativeOptions::default();
+        let options = Options::default();
+        let cancel = CancellationToken::default();
+        let budget = Budget {
+            start: Instant::now(),
+            settings: &settings,
+            cancel: &cancel,
+            pivots: 0,
+        };
+        let (box_bounds, changes, fixed) =
+            propagate_after_cuts(&model, &options, &budget, Some(&[0.; 3])).unwrap();
+        assert_eq!((changes, fixed), (3, 2));
+        assert_eq!(&box_bounds.upper[..2], [0.; 2]);
+        assert!(box_bounds.upper[2] <= 1e-12);
+        assert!(propagate_after_cuts(&model, &options, &budget, Some(&[1., 0., 0.])).is_none());
+    }
 }

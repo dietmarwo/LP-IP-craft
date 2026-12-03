@@ -132,35 +132,24 @@ impl Store {
 
     /// Legality of the controller follows from its original integral [0,1]
     /// domain. Each finite endpoint holds in its corresponding probe box.
-    pub fn affine_bounds(&self, model: &Model, budget: &Budget<'_>) -> Vec<(usize, VariableBound)> {
-        let bounds = model.variables();
-        let mut links = Vec::new();
-        for binary in 0..model.n() {
-            if budget.stop().is_some() || links.len() >= MAX_BOUND_CUTS {
-                break;
-            }
-            if !model.kinds()[binary].is_integral()
-                || bounds.lower[binary] != 0.
-                || bounds.upper[binary] != 1.
-            {
-                continue;
-            }
-            for (column, [(l0, u0), (l1, u1)]) in self.endpoints(binary, bounds) {
-                if model.kinds()[column].is_integral() {
-                    continue;
-                }
-                for (sign, endpoint0, endpoint1) in [(1., u0, u1), (-1., l0, l1)] {
-                    if links.len() >= MAX_BOUND_CUTS {
-                        return links;
-                    }
-                    let offset = sign * endpoint0;
-                    let slope = Dy::from_f64(sign * endpoint1)
-                        .zip(Dy::from_f64(offset))
-                        .and_then(|(b, a)| b.sub(&a)?.upper());
-                    if let Some(slope) = slope.filter(|v| v.is_finite() && *v != 0.) {
+    pub fn affine_bounds_for<'a>(
+        &'a self,
+        model: &'a Model,
+        binary: usize,
+    ) -> impl Iterator<Item = (usize, VariableBound)> + 'a {
+        self.endpoints(binary, model.variables())
+            .into_iter()
+            .filter(move |(j, _)| !model.kinds()[*j].is_integral())
+            .flat_map(move |(column, [(l0, u0), (l1, u1)])| {
+                [(1., u0, u1), (-1., l0, l1)].into_iter().filter_map(
+                    move |(sign, endpoint0, endpoint1)| {
+                        let offset = sign * endpoint0;
+                        let slope = Dy::from_f64(sign * endpoint1)?
+                            .sub(&Dy::from_f64(offset)?)?
+                            .upper()?;
                         // Rounding the slope upward protects the second
                         // endpoint, and leaves the first endpoint exact.
-                        links.push((
+                        (slope.is_finite() && slope != 0.).then_some((
                             column,
                             VariableBound {
                                 binary,
@@ -169,10 +158,27 @@ impl Store {
                                 offset,
                                 from_probe: true,
                             },
-                        ));
-                    }
-                }
+                        ))
+                    },
+                )
+            })
+    }
+
+    pub fn affine_bounds(&self, model: &Model, budget: &Budget<'_>) -> Vec<(usize, VariableBound)> {
+        let bounds = model.variables();
+        let mut links = Vec::new();
+        for binary in 0..model.n() {
+            let remaining = MAX_BOUND_CUTS - links.len();
+            if budget.stop().is_some() || remaining == 0 {
+                break;
             }
+            if !model.kinds()[binary].is_integral()
+                || bounds.lower[binary] != 0.
+                || bounds.upper[binary] != 1.
+            {
+                continue;
+            }
+            links.extend(self.affine_bounds_for(model, binary).take(remaining));
         }
         links
     }

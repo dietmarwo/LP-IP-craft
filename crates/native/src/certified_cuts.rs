@@ -9,13 +9,14 @@
 //! so it, too, has integer coefficients. No gcd is ever needed.
 use crate::{
     Budget,
+    cut_effort::Work,
     dyadic::{Dy, Int, Multiplier, Wide, exponent_of},
     lp::Lp,
     path_cmir::{self, MAX_PATH_ROWS},
     rational,
     transform::{
-        Accumulator, BoundSlack, Substitution, VariableBound as Vub, anchor,
-        flow_bounds as variable_bounds, signed, substitute_columns,
+        Accumulator, BoundSlack, SimpleBound, Substitution, VariableBound as Vub, cut_row_view,
+        flow_bounds as variable_bounds, integer_activity, substitute_columns,
     },
 };
 use lp_ip_craft::{Model, Result};
@@ -40,6 +41,7 @@ pub(crate) struct Stats {
     pub selection_seconds: f64,
     pub vubs: u64,
     pub path: PathStats,
+    pub family_work: Work,
 }
 
 #[derive(Default)]
@@ -288,9 +290,6 @@ fn select_with_quota(
     }
     out
 }
-fn signed_int(v: Int, sign: f64) -> Int {
-    if sign > 0. { v } else { v.neg() }
-}
 /// Converts all values to integers at their smallest common exponent.
 fn integers(values: &[&Dy]) -> Option<Vec<Int>> {
     let e = values
@@ -336,8 +335,8 @@ fn integer_weights(weights: &[f64]) -> Option<Vec<i64>> {
     )
 }
 enum Anchored {
-    Column(usize, f64, Dy),
-    Row(usize, f64, Dy),
+    Column(usize, SimpleBound),
+    Row(usize, SimpleBound),
     Slack(BoundSlack),
 }
 #[allow(clippy::too_many_arguments)]
@@ -440,39 +439,32 @@ fn gmi(
             continue;
         }
         let integer = model.kinds()[j].is_integral();
-        let (bound, sign, fixed) = anchor(
+        let (coordinate, fixed) = SimpleBound::closest(
             model.variables().lower[j],
             model.variables().upper[j],
             x[j],
             integer,
         )?;
-        let bound = exact(bound)?;
-        beta = beta.sub(&c.mul(&bound)?)?;
+        let (coefficient, offset) = coordinate.substitute(c)?;
+        beta = beta.sub(&offset)?;
         if !fixed {
-            terms.push((signed(c, sign), integer, Anchored::Column(j, sign, bound)));
+            terms.push((coefficient, integer, Anchored::Column(j, coordinate)));
         }
     }
     for (i, w) in used {
         let range = a.pattern.indptr[i]..a.pattern.indptr[i + 1];
-        let integer = range.clone().all(|t| {
-            a.values[t].fract() == 0. && model.kinds()[a.pattern.indices[t]].is_integral()
-        });
+        let integer = integer_activity(model, i);
         let activity = range.map(|t| a.values[t] * x[a.pattern.indices[t]]).sum();
-        let (bound, sign, fixed) = anchor(
+        let (coordinate, fixed) = SimpleBound::closest(
             model.rows().lower[i],
             model.rows().upper[i],
             activity,
             integer,
         )?;
-        let bound = exact(bound)?;
-        // -w s = -w bound - w sign z.
-        beta = beta.add(&w.mul(&bound)?)?;
+        let (coefficient, offset) = coordinate.substitute(w.neg())?;
+        beta = beta.sub(&offset)?;
         if !fixed {
-            terms.push((
-                signed(w.neg(), sign),
-                integer,
-                Anchored::Row(i, sign, bound),
-            ));
+            terms.push((coefficient, integer, Anchored::Row(i, coordinate)));
         }
     }
     let mut values: Vec<&Dy> = vec![&p, &beta];
@@ -515,19 +507,19 @@ fn gmi(
         }
         // -g z <= ..., z = sign (v - bound).
         match term {
-            Anchored::Column(j, sign, bound) => {
-                let gs = signed_int(g, sign);
-                rhs = rhs.sub(&Dy::from_int(gs.clone()).mul(&bound)?)?;
+            Anchored::Column(j, coordinate) => {
+                let (coefficient, offset) = coordinate.expand_integer(g.neg())?;
+                rhs = rhs.sub(&offset)?;
                 products.push((j, multipliers.len(), 1.));
-                multipliers.push(Multiplier::new(gs.neg()));
+                multipliers.push(Multiplier::new(coefficient));
             }
-            Anchored::Row(i, sign, bound) => {
-                let gs = signed_int(g, sign);
-                rhs = rhs.sub(&Dy::from_int(gs.clone()).mul(&bound)?)?;
+            Anchored::Row(i, coordinate) => {
+                let (coefficient, offset) = coordinate.expand_integer(g.neg())?;
+                rhs = rhs.sub(&offset)?;
                 for t in a.pattern.indptr[i]..a.pattern.indptr[i + 1] {
                     products.push((a.pattern.indices[t], multipliers.len(), a.values[t]));
                 }
-                multipliers.push(Multiplier::new(gs.neg()));
+                multipliers.push(Multiplier::new(coefficient));
             }
             Anchored::Slack(slack) => {
                 let (column, binary, offset) = slack.expand(&Dy::from_int(g.neg()))?;
@@ -618,8 +610,8 @@ fn flow_covers(
                     }
                 }
                 let Some(base) = exact(c)
-                    .and_then(|c| c.mul(&exact(lower[j])?))
-                    .and_then(|term| available.sub(&term))
+                    .and_then(|c| SimpleBound::lower(lower[j])?.substitute(c))
+                    .and_then(|(_, offset)| available.sub(&offset))
                 else {
                     valid = false;
                     break;
@@ -696,9 +688,10 @@ fn flow_cover_row(
     acc.clear();
     let mut rhs = available.clone();
     for &(j, c) in slack {
-        let coefficient = exact(c)?;
+        let (coefficient, offset) =
+            SimpleBound::lower(model.variables().lower[j])?.expand(exact(c)?)?;
         acc.add(j, &coefficient)?;
-        rhs = rhs.add(&coefficient.mul(&exact(model.variables().lower[j])?)?)?;
+        rhs = rhs.sub(&offset)?;
     }
     let mut lifted = false;
     for &j in cover {
@@ -718,7 +711,7 @@ fn flow_cover_row(
     }
 }
 enum MirTerm {
-    Column(usize, f64, Dy),
+    Column(usize, SimpleBound),
     Slack(BoundSlack),
 }
 /// One row side `Σ a x <= beta`, scaled by `scale` > 0 and with VUB
@@ -772,16 +765,16 @@ fn mir_base_terms(
     let mut terms = Vec::new();
     for (j, c) in columns {
         let integer = model.kinds()[j].is_integral();
-        let (bound, s, fixed) = anchor(
+        let (coordinate, fixed) = SimpleBound::closest(
             model.variables().lower[j],
             model.variables().upper[j],
             x[j],
             integer,
         )?;
-        let bound = exact(bound)?;
-        beta = beta.sub(&c.mul(&bound)?)?;
+        let (coefficient, offset) = coordinate.substitute(c)?;
+        beta = beta.sub(&offset)?;
         if !fixed {
-            terms.push((signed(c, s), integer, MirTerm::Column(j, s, bound)));
+            terms.push((coefficient, integer, MirTerm::Column(j, coordinate)));
         }
     }
     if !terms.iter().any(|t| t.1) {
@@ -844,10 +837,10 @@ fn mir(
         }
         let h = Dy::from_int(h);
         match term {
-            MirTerm::Column(j, sign, bound) => {
-                let hs = signed(h, *sign);
-                acc.add(*j, &hs)?;
-                rhs = rhs.add(&hs.mul(bound)?)?;
+            MirTerm::Column(j, coordinate) => {
+                let (coefficient, offset) = coordinate.expand(h)?;
+                acc.add(*j, &coefficient)?;
+                rhs = rhs.sub(&offset)?;
             }
             MirTerm::Slack(slack) => {
                 let (column, binary, offset) = slack.expand(&h)?;
@@ -863,23 +856,14 @@ impl MirBase {
     /// Replace z by width - z in an integer coordinate with two finite
     /// bounds. All arithmetic, including the width, is exact.
     fn complement(&mut self, model: &Model, index: usize) -> Option<()> {
-        let (coefficient, true, MirTerm::Column(j, sign, bound)) = &mut self.terms[index] else {
+        let (coefficient, true, MirTerm::Column(j, coordinate)) = &mut self.terms[index] else {
             return None;
         };
-        let other = if *sign > 0. {
-            model.variables().upper[*j].floor()
-        } else {
-            model.variables().lower[*j].ceil()
-        };
-        let other = exact(other)?;
-        let width = signed(other.sub(bound)?, *sign);
-        if !width.is_positive() {
-            return None;
-        }
+        let bounds = model.variables();
+        let (opposite, width) = coordinate.complement(bounds.lower[*j], bounds.upper[*j])?;
         self.beta = self.beta.sub(&coefficient.mul(&width)?)?;
         *coefficient = coefficient.neg();
-        *sign = -*sign;
-        *bound = other;
+        *coordinate = opposite;
         Some(())
     }
 }
@@ -930,7 +914,7 @@ fn transformed_path_cuts(
                 .iter()
                 .enumerate()
                 .filter_map(|(index, (c, integer, term))| {
-                    let MirTerm::Column(j, _, _) = term else {
+                    let MirTerm::Column(j, _) = term else {
                         return None;
                     };
                     let fraction = (x[*j] - x[*j].round()).abs();
@@ -1171,6 +1155,43 @@ fn path_cuts(
         }
     }
 }
+fn mir_divisors(model: &Model, row: usize, integer_first: bool) -> Vec<f64> {
+    let matrix = model.matrix();
+    let entries = matrix.pattern.indptr[row]..matrix.pattern.indptr[row + 1];
+    let mut divisors = vec![1.];
+    if integer_first {
+        let bounds = model.variables();
+        let mut best = [0.; 2];
+        for k in entries.clone() {
+            let j = matrix.pattern.indices[k];
+            let value = matrix.values[k].abs();
+            if model.kinds()[j].is_integral()
+                && bounds.upper[j].floor() - bounds.lower[j].ceil() >= 2.
+                && value > 1e-6
+                && value != 1.
+                && !best.contains(&value)
+            {
+                if value > best[0] {
+                    best = [value, best[0]];
+                } else if value > best[1] {
+                    best[1] = value;
+                }
+            }
+        }
+        divisors.extend(best.into_iter().filter(|&value| value > 0.));
+    }
+    for &value in &matrix.values[entries] {
+        let coefficient = value.abs();
+        if coefficient > 1e-6 && !divisors.contains(&coefficient) {
+            divisors.push(coefficient);
+            if divisors.len() == 6 {
+                break;
+            }
+        }
+    }
+    divisors
+}
+
 #[allow(clippy::too_many_arguments)]
 fn mir_rows(
     model: &Model,
@@ -1192,17 +1213,7 @@ fn mir_rows(
             if !side.is_finite() {
                 continue;
             }
-            let a = model.matrix();
-            let mut divisors = vec![1.];
-            for &value in &a.values[a.pattern.indptr[i]..a.pattern.indptr[i + 1]] {
-                let c = value.abs();
-                if c > 1e-6 && !divisors.contains(&c) {
-                    divisors.push(c);
-                    if divisors.len() == 6 {
-                        break;
-                    }
-                }
-            }
+            let mut divisors = mir_divisors(model, i, budget.settings.mir_integer_divisors);
             if budget.stop().is_some() || rational::work() >= cap {
                 break 'rows;
             }
@@ -1235,7 +1246,17 @@ fn mir_rows(
     }
 }
 
-pub(crate) fn node_mir(model: &Model, x: &[f64], budget: &Budget<'_>, cap: u64) -> (Vec<Cut>, u64) {
+pub(crate) fn node_mir(
+    model: &Model,
+    x: &[f64],
+    budget: &Budget<'_>,
+    cap: u64,
+    feasibility: f64,
+) -> (Vec<Cut>, u64) {
+    let Some(rows) = cut_row_view(model, feasibility) else {
+        return (Vec::new(), 0);
+    };
+    let model = rows.as_ref();
     rational::reset_work();
     let mut output = Vec::new();
     mir_rows(
@@ -1257,7 +1278,10 @@ pub(crate) struct Separation<'a> {
     pub families: [bool; 2],
     pub max_terms: usize,
     pub cap: u64,
+    pub cut_limit: usize,
     pub probe_bounds: &'a [(usize, Vub)],
+    pub feasibility: f64,
+    pub allocations: Option<Work>,
 }
 
 /// Separates GMI cuts from the optimal tableau and MIR cuts from every row,
@@ -1275,20 +1299,47 @@ pub(crate) fn separate(
         families,
         max_terms,
         cap,
+        cut_limit,
         probe_bounds,
+        feasibility,
+        allocations,
     } = separation;
+    let Some(rows) = cut_row_view(model, feasibility) else {
+        return (Vec::new(), Stats::default());
+    };
+    let model = rows.as_ref();
     rational::reset_work();
     let mut stats = Stats::default();
     let mut output = Vec::new();
     let settings = budget.settings;
+    let active = |family: usize, enabled: bool| {
+        enabled && allocations.is_none_or(|allocations| allocations[family] > 0)
+    };
+    let limit = |family: usize, legacy: u64| {
+        allocations.map_or(legacy, |allocations| {
+            rational::work()
+                .saturating_add(allocations[family])
+                .min(cap)
+        })
+    };
+    let families = [active(0, families[0]), active(1, families[1])];
+    let path = active(2, settings.path_cuts);
+    let flow = active(3, settings.flow_cover_cuts);
+    let mixed = active(4, settings.mixed_integer_cover_cuts);
     let mut acc = Accumulator::new(model.n());
     let mut wide = Wide::new(model.n());
+    let ordinary_cap =
+        if mixed && allocations.is_none() && (path || flow || families.iter().any(|&v| v)) {
+            cap - cap / 5
+        } else {
+            cap
+        };
     let generic_cap = if settings.flow_cover_cuts {
-        cap - cap / 4
+        ordinary_cap - ordinary_cap / 4
     } else {
-        cap
+        ordinary_cap
     };
-    let transformed = settings.path_cuts && settings.path_cut_strategy == "transformed";
+    let transformed = path && settings.path_cut_strategy == "transformed";
     if transformed && generic_cap > 0 && path_cmir::eligible(model, x) {
         let path_cap = if families.iter().any(|&active| active) {
             generic_cap / 3
@@ -1299,20 +1350,22 @@ pub(crate) fn separate(
             model,
             x,
             budget,
-            path_cap,
+            limit(2, path_cap),
             &mut acc,
             &mut output,
             &mut stats,
             probe_bounds,
         );
+        stats.family_work[2] = rational::work();
     }
     let before_gmi = rational::work();
     if families[0] {
-        let gmi_cap = if families[1] {
+        let legacy = if families[1] {
             before_gmi + generic_cap.saturating_sub(before_gmi) / 2
         } else {
             generic_cap
         };
+        let gmi_cap = limit(0, legacy);
         let affine_bounds = if settings.gmi_affine_bounds && path_cmir::eligible(model, x) {
             crate::transform::closest_bounds(model, x, budget, gmi_cap, probe_bounds)
         } else {
@@ -1326,7 +1379,7 @@ pub(crate) fn separate(
                 .filter(|link| link.from_probe)
                 .count() as u64;
         }
-        let candidates = lp.tableau_order(model, settings.mip_cut_limit * 4);
+        let candidates = lp.tableau_order(model, cut_limit * 4);
         for (row, pivot) in candidates {
             if budget.stop().is_some() || rational::work() >= gmi_cap {
                 break;
@@ -1356,59 +1409,76 @@ pub(crate) fn separate(
         }
     }
     stats.gmi_work = rational::work() - before_gmi;
-    let vubs = (families[1] || settings.flow_cover_cuts || (settings.path_cuts && !transformed))
-        .then(|| variable_bounds(model));
+    stats.family_work[0] = stats.gmi_work;
+    let vubs = (families[1] || flow || (path && !transformed)).then(|| variable_bounds(model));
     if let Some(vubs) = &vubs {
         stats.vubs = stats
             .vubs
             .max(vubs.iter().filter(|v| v.is_some()).count() as u64);
     }
-    if families[1] && rational::work() < generic_cap {
+    let before_mir = rational::work();
+    let mir_cap = limit(1, generic_cap);
+    if families[1] && before_mir < mir_cap {
         let vubs = vubs.as_ref().unwrap();
         mir_rows(
             model,
             x,
             budget,
             vubs,
-            generic_cap,
+            mir_cap,
             &mut acc,
             &mut output,
             &mut stats,
         );
+        stats.family_work[1] = rational::work() - before_mir;
     }
-    if settings.path_cuts && !transformed && rational::work() < generic_cap {
+    let before_path = rational::work();
+    let path_cap = limit(2, generic_cap);
+    if path && !transformed && before_path < path_cap {
         path_cuts(
             model,
             x,
             vubs.as_ref()
                 .expect("path_cuts computes the variable bounds"),
             budget,
-            generic_cap,
+            path_cap,
             &mut acc,
             &mut output,
             &mut stats,
         );
+        stats.family_work[2] = rational::work() - before_path;
     }
-    if settings.flow_cover_cuts {
+    if flow {
         let before = rational::work();
+        let flow_cap = limit(3, ordinary_cap);
         flow_covers(
             model,
             x,
             vubs.as_ref().unwrap(),
             budget,
-            cap,
+            flow_cap,
             &mut acc,
             &mut output,
             &mut stats,
         );
         stats.flow_work = rational::work() - before;
+        stats.family_work[3] = stats.flow_work;
+    }
+    if mixed {
+        let before = rational::work();
+        let mixed_cap = limit(4, cap);
+        let cover =
+            crate::mixed_cover::separate(model, x, budget, feasibility, mixed_cap, &mut acc);
+        stats.candidates += cover.len() as u64;
+        stats.family_work[4] = rational::work() - before;
+        output.extend(cover);
     }
     stats.work = rational::work();
     let selection = settings.mip_diagnostics.then(std::time::Instant::now);
     let chosen = if settings.root_cut_family_quota && families == [true, true] {
-        select_with_quota(model, output, x, settings.mip_cut_limit, max_terms, true)
+        select_with_quota(model, output, x, cut_limit, max_terms, true)
     } else {
-        select(model, output, x, settings.mip_cut_limit, max_terms)
+        select(model, output, x, cut_limit, max_terms)
     };
     stats.selection_seconds = selection.map_or(0., |t| t.elapsed().as_secs_f64());
     (chosen, stats)
@@ -1419,6 +1489,24 @@ pub(crate) mod tests {
     use super::*;
     use crate::*;
     use lp_ip_craft::{Bounds, CsrMatrix, ModelData, VariableKind};
+
+    #[test]
+    fn mir_divisor_selection_reaches_late_integer_slack_within_the_same_cap() {
+        let mut kinds = vec![VariableKind::Binary; 7];
+        kinds[6] = VariableKind::Integer;
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![0.; 7],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; 7], vec![1., 1., 1., 1., 1., 1., 50.]),
+            kinds,
+            matrix: CsrMatrix::from_dense(1, 7, &[2., 3., 4., 5., 6., 7., -100.]).unwrap(),
+            rows: Bounds::new(vec![f64::NEG_INFINITY], vec![4.]),
+        })
+        .unwrap();
+        assert_eq!(mir_divisors(&model, 0, false), [1., 2., 3., 4., 5., 6.]);
+        assert_eq!(mir_divisors(&model, 0, true), [1., 100., 2., 3., 4., 5.]);
+    }
 
     #[test]
     fn hashed_cut_selection_keeps_stable_ties_and_checks_the_row_side() {
@@ -1920,7 +2008,10 @@ pub(crate) mod tests {
                 families: [s.gmi_cuts, s.mir_cuts],
                 max_terms: usize::MAX,
                 cap: s.cut_exact_work,
+                cut_limit: s.mip_cut_limit,
                 probe_bounds: &[],
+                feasibility: Options::default().tolerances.feasibility,
+                allocations: None,
             },
         )
         .0
@@ -2201,7 +2292,10 @@ pub(crate) mod tests {
                 families: [false; 2],
                 max_terms: 64,
                 cap: s.cut_exact_work,
+                cut_limit: s.mip_cut_limit,
                 probe_bounds: &[],
+                feasibility: Options::default().tolerances.feasibility,
+                allocations: None,
             },
         );
         assert!(stats.path.aggregates > 0 && stats.path.affine_slacks > 0);

@@ -1073,7 +1073,9 @@ pub(crate) fn child_settings(settings: &NativeOptions, began: Instant) -> Native
     s.monotone_dual_fixing = false;
     s.gmi_cuts = false;
     s.mir_cuts = false;
+    s.mixed_integer_cover_cuts = false;
     s.root_heuristics = false;
+    s.root_reduced_cost_submip = false;
     s.grouped_heuristics = false;
     s.ordered_group_cuts = false;
     s.group_conflict_cuts = false;

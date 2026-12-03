@@ -14,6 +14,7 @@ mod choice_mass;
 mod choice_route;
 mod cliques;
 mod components;
+mod cut_effort;
 mod cutpool;
 mod cuts;
 #[cfg(feature = "decision-capture")]
@@ -44,6 +45,7 @@ mod lp;
 mod lu;
 mod mip_presolve;
 mod mixed;
+mod mixed_cover;
 mod multiple_subset_sum;
 mod one_sided;
 mod ordered;
@@ -138,6 +140,8 @@ pub struct NativeOptions {
     pub mip_relative_gap: Option<f64>,
     /// Absolute MIP gap limit in original objective units; off by default.
     pub mip_absolute_gap: Option<f64>,
+    /// Absolute gap for pruning a node against a certified incumbent. Off by default.
+    pub mip_plateau_tolerance: Option<f64>,
     /// Total simplex iterations across the solve, including all MIP nodes.
     pub iteration_limit: Option<u64>,
     /// Smallest pivot-row entry accepted by the scaled dual ratio test.
@@ -319,6 +323,8 @@ pub struct NativeOptions {
     pub doubleton_presolve: bool,
     /// Aggregate short equality rows on a provably implied-free pivot.
     pub equality_aggregation: bool,
+    /// Maximum reversible equality and column reductions recorded per solve.
+    pub postsolve_reduction_limit: usize,
     /// Merge exact equal or opposite columns with compatible integrality.
     pub parallel_column_presolve: bool,
     /// Extend parallel-column presolve to exactly representable nonunit scales.
@@ -338,14 +344,26 @@ pub struct NativeOptions {
     pub gmi_affine_bounds: bool,
     /// Include binary-probe affine bounds in exact affine GMI and path c-MIR.
     pub probing_affine_bounds: bool,
+    /// Stop affine probing after this many consecutive probes without a link. Zero disables the stop.
+    pub probing_affine_patience: usize,
     /// Mixed-integer rounding root cuts on model rows, with exact
     /// variable-upper-bound substitution.
     pub mir_cuts: bool,
+    /// Include coefficients of wide integer columns among the first MIR divisors.
+    pub mir_integer_divisors: bool,
     /// Separate exact single-node flow covers from capacity rows and VUBs.
     pub flow_cover_cuts: bool,
+    /// Separate exact threshold covers from mixed rows and bounded integers.
+    pub mixed_integer_cover_cuts: bool,
     /// Reserve one third of the root cut slots for each of GMI and MIR
     /// when both are active. Unused slots go to the highest efficacy cuts.
     pub root_cut_family_quota: bool,
+    /// Redistribute exact root-cut work across families using selected efficacy.
+    pub adaptive_cut_effort: bool,
+    /// Re-optimize between groups of root cuts when several families are active.
+    pub root_cut_reoptimize: bool,
+    /// Propagate the root box after each nonempty staged cut batch.
+    pub root_cut_propagation: bool,
     /// Root separation rounds for recognized lot-sizing balances, at most 32.
     pub lot_sizing_cut_rounds: usize,
     /// Interval cuts selected per lot-sizing root round, 1 through 512.
@@ -365,6 +383,8 @@ pub struct NativeOptions {
     /// Checked root rounding, guided diving and L1 feasibility-pump
     /// projections. Their LPs never supply bounds.
     pub root_heuristics: bool,
+    /// Try a work-limited root neighborhood using adverse reduced costs.
+    pub root_reduced_cost_submip: bool,
     /// Bounded LP-guided sub-MIPs for disjoint exactly-one binary groups.
     pub grouped_heuristics: bool,
     /// Add incompatibility cliques from comparisons of exactly-one group values.
@@ -386,7 +406,7 @@ pub struct NativeOptions {
     pub choice_route_restarts: usize,
     /// LP solves the root heuristics may use, 0 through 128.
     pub heuristic_lp_calls: usize,
-    /// Optional total pivot cap for root diving, pump and RENS.
+    /// Optional total pivot cap for root diving, pump, RENS and reduced-cost search.
     pub root_heuristic_pivot_limit: Option<u64>,
     /// Pseudocost score: `weighted_sum` (0.8 min + 0.2 max, the default),
     /// `product`, or `highs`: the normalized product of the down and up
@@ -465,6 +485,8 @@ pub struct NativeOptions {
     /// Seed entering-column FTRAN from the matrix support, with this reach
     /// cap as a percentage of basis rows. Zero uses the original path.
     pub seeded_ftran_limit: usize,
+    /// Reuse sparse BTRAN and edge-weight input support up to this row percentage.
+    pub seeded_update_solve_limit: usize,
     /// Replay validated numerical pivots for identical basis signatures.
     pub factor_replay: bool,
     /// Collect bounded observational MIP search diagnostics in backend metadata.
@@ -535,6 +557,7 @@ impl Default for NativeOptions {
             node_limit: Some(100_000),
             mip_relative_gap: None,
             mip_absolute_gap: None,
+            mip_plateau_tolerance: None,
             iteration_limit: Some(1_000_000),
             pivot_tolerance: 1e-9,
             dual_tolerance: 1e-7,
@@ -577,7 +600,7 @@ impl Default for NativeOptions {
             mixed_fix_depth: 8,
             mixed_root_rounds: 0,
             root_refit_sweeps: 0,
-            retained_root_fixing: false,
+            retained_root_fixing: true,
             tree_restart_fixing_rate: 0.,
             tree_restart_min_nodes: 32,
             tree_restart_progress: false,
@@ -621,6 +644,7 @@ impl Default for NativeOptions {
             parallel_row_presolve: false,
             doubleton_presolve: false,
             equality_aggregation: false,
+            postsolve_reduction_limit: 8,
             parallel_column_presolve: false,
             scaled_parallel_columns: false,
             implied_integer_presolve: false,
@@ -630,9 +654,15 @@ impl Default for NativeOptions {
             gmi_cuts: false,
             gmi_affine_bounds: false,
             probing_affine_bounds: false,
+            probing_affine_patience: 0,
             mir_cuts: false,
+            mir_integer_divisors: false,
             flow_cover_cuts: false,
+            mixed_integer_cover_cuts: false,
             root_cut_family_quota: false,
+            adaptive_cut_effort: false,
+            root_cut_reoptimize: false,
+            root_cut_propagation: false,
             lot_sizing_cut_rounds: 0,
             lot_sizing_cut_limit: 96,
             lot_sizing_zero_dual_limit: None,
@@ -641,6 +671,7 @@ impl Default for NativeOptions {
             mip_cut_limit: 16,
             cut_exact_work: 4_000_000,
             root_heuristics: false,
+            root_reduced_cost_submip: false,
             grouped_heuristics: false,
             ordered_group_cuts: false,
             group_conflict_cuts: false,
@@ -678,6 +709,7 @@ impl Default for NativeOptions {
             devex: false,
             adaptive_pricing: true,
             seeded_ftran_limit: 0,
+            seeded_update_solve_limit: 0,
             factor_replay: false,
             mip_diagnostics: false,
             mip_trace_limit: 256,
@@ -715,12 +747,14 @@ impl NativeOptions {
     pub fn has_gap_limit(&self) -> bool {
         self.mip_relative_gap.is_some_and(|v| v > 0.0)
             || self.mip_absolute_gap.is_some_and(|v| v > 0.0)
+            || self.mip_plateau_tolerance.is_some_and(|v| v > 0.0)
     }
 
     pub fn validate(&self) -> Result<()> {
         for (name, value) in [
             ("mip_relative_gap", self.mip_relative_gap),
             ("mip_absolute_gap", self.mip_absolute_gap),
+            ("mip_plateau_tolerance", self.mip_plateau_tolerance),
         ] {
             if value.is_some_and(|v| !v.is_finite() || v < 0.0) {
                 return Err(Error::InvalidInput(format!(
@@ -734,8 +768,20 @@ impl NativeOptions {
                 "seeded_ftran_limit must be at most 25 percent",
             ),
             (
+                self.seeded_update_solve_limit <= 25,
+                "seeded_update_solve_limit must be at most 25 percent",
+            ),
+            (
+                self.probing_affine_patience <= crate::implications::PROBES,
+                "probing_affine_patience must be at most 128",
+            ),
+            (
                 self.mip_presolve_rounds <= 32,
                 "mip_presolve_rounds must be at most 32",
+            ),
+            (
+                self.postsolve_reduction_limit <= 128,
+                "postsolve_reduction_limit must be at most 128",
             ),
             (
                 self.choice_route_depth <= 256 && self.choice_pair_depth <= 256,
@@ -1283,6 +1329,8 @@ struct Certifier {
     lp_attempts: u64,
     witness_attempts: u64,
     witness_successes: u64,
+    face_retries: u64,
+    face_successes: u64,
     witness_work: u64,
     witness_outcome: witness::Outcome,
     witness_assignment: Option<u64>,
@@ -1407,6 +1455,33 @@ fn certify(
         }
     }
     let x = result.candidate.as_ref().unwrap();
+    if settings.mip_plateau_tolerance.is_some_and(|t| t > 0.) {
+        if let Some(witness) =
+            retry_original_face(pool.original_model, x, options, certifier, budget)?
+        {
+            if accept_witness(
+                model,
+                options,
+                result,
+                pool,
+                witness,
+                budget.pivots,
+                "original_face_witness",
+            )? {
+                certifier.face_successes += 1;
+                if let Some((trace, started)) = pool.pilot.as_deref_mut().zip(started) {
+                    trace.stage(
+                        "certification",
+                        (result.nodes, budget.pivots),
+                        work_before,
+                        started,
+                    );
+                }
+                return Ok(());
+            }
+        }
+    }
+    let x = result.candidate.as_ref().unwrap();
     let integral: Vec<bool> = model.kinds().iter().map(|k| k.is_integral()).collect();
     let rounded: Vec<f64> = x
         .iter()
@@ -1447,6 +1522,49 @@ fn certify(
         certifier.certified += 1;
     }
     Ok(())
+}
+
+fn retry_original_face(
+    original: &Model,
+    candidate: &[f64],
+    options: &Options,
+    certifier: &mut Certifier,
+    budget: &mut Budget<'_>,
+) -> Result<Option<witness::Witness>> {
+    let remaining = WITNESS_WORK.saturating_sub(certifier.witness_work);
+    if !matches!(
+        certifier.witness_outcome,
+        witness::Outcome::Bound | witness::Outcome::Row | witness::Outcome::InconsistentRows
+    ) || candidate.len() != original.n()
+        || certifier.face_retries >= 4
+        || remaining == 0
+        || budget.stop().is_some()
+    {
+        return Ok(None);
+    }
+    let mut assignment = candidate.to_vec();
+    for (value, kind) in assignment.iter_mut().zip(original.kinds()) {
+        if kind.is_integral() {
+            *value = value.round();
+        }
+    }
+    certifier.face_retries += 1;
+    let Some(point) = solve_fixed_assignment(
+        original,
+        original.variables(),
+        &assignment,
+        &vec![true; original.m()],
+        options,
+        budget,
+    )?
+    else {
+        return Ok(None);
+    };
+    let limit = remaining.min(witness::ATTEMPT_WORK);
+    let (witness, work, outcome) = witness::upper(original, &point, budget, limit);
+    certifier.witness_work += work;
+    certifier.witness_outcome = outcome;
+    Ok(witness)
 }
 
 fn heuristic(
@@ -1887,6 +2005,11 @@ fn gap_reached(
         ))
 }
 
+fn plateau_gap(bound: f64, upper: f64, tolerance: f64) -> bool {
+    let gap = upper - bound;
+    gap > 0. && gap.is_finite() && gap <= tolerance
+}
+
 /// Queues an open node under its bound `key`.
 fn queue(open: &mut frontier::Frontier<Node>, key: f64, serial: u64, node: Node) {
     open.push(key, node.depth, node.estimate, serial, node);
@@ -1980,6 +2103,10 @@ struct Counters {
     choice_local_prunes: u64,
     safe_node_prunes: u64,
     dual_cutoff_prunes: u64,
+    residual_polish_attempts: u64,
+    residual_resplits: u64,
+    contradictory_recession_retries: u64,
+    plateau_prunes: u64,
     probe_proof_prunes: u64,
     probe_proof_fixings: u64,
     choice_tree_cuts: usize,
@@ -2292,12 +2419,16 @@ impl NativeSolver {
             lp_attempts: 0,
             witness_attempts: 0,
             witness_successes: 0,
+            face_retries: 0,
+            face_successes: 0,
             witness_work: 0,
             witness_outcome: witness::Outcome::NotAttempted,
             witness_assignment: None,
         };
         let mut keep = presolve::kept_rows(model, &root, settings);
         let mut closed_bound = f64::INFINITY;
+        let plateau_tolerance = settings.mip_plateau_tolerance.unwrap_or(0.);
+        let mut plateau_bound = f64::INFINITY;
         let mut all_bounds = true;
         let mut unresolved_leaf = f64::INFINITY;
         let mut consecutive_dive = 0usize;
@@ -2396,10 +2527,16 @@ impl NativeSolver {
                 (Some(b), Some(k)) => Some(b.max(k)),
                 (b, k) => b.or(k),
             };
-            if let Some(b) = pop_bound.filter(|&b| b >= pool.upper) {
+            let plateau = plateau_tolerance > 0.
+                && pop_bound.is_some_and(|b| plateau_gap(b, pool.upper, plateau_tolerance));
+            if let Some(b) = pop_bound.filter(|&b| b >= pool.upper || plateau) {
                 if let Some(trace) = &mut pool.trace {
                     trace.enter_node(node.depth, open.len() + 1);
                     trace.bound_prune(true, result.nodes, budget.pivots);
+                }
+                if plateau {
+                    plateau_bound = plateau_bound.min(b);
+                    counters.plateau_prunes += 1;
                 }
                 closed_bound = closed_bound.min(b);
                 counters.pruned_nodes += 1;
@@ -2808,13 +2945,26 @@ impl NativeSolver {
                     }
                 }
             }
-            if s == Status::NumericalFailure
-                && model.is_mip()
-                && settings.steepest_edge
-                && budget.stop().is_none()
+            let recession_bound = if one_sided && s == Status::Unbounded {
+                one_sided::checked_recession_bound(
+                    &proof_node,
+                    &lp.duals(model).row_duals,
+                    &budget,
+                )?
+            } else {
+                None
+            };
+            let pop_bound = pop_bound
+                .into_iter()
+                .chain(recession_bound)
+                .reduce(f64::max);
+            if budget.stop().is_none()
+                && (recession_bound.is_some()
+                    || (s == Status::NumericalFailure && model.is_mip() && settings.steepest_edge))
             {
                 counters.cold_solves += 1;
                 counters.unweighted_retries += 1;
+                counters.contradictory_recession_retries += u64::from(recession_bound.is_some());
                 if let Some(trace) = &mut pool.trace {
                     trace.node_lp_solves += 1;
                 }
@@ -2844,7 +2994,8 @@ impl NativeSolver {
                             &duals,
                         );
                     }
-                    let polished = lp.polish_duals(&mut budget)?;
+                    counters.residual_polish_attempts += 1;
+                    let polished = lp.polish_residuals(&mut budget)?;
                     #[cfg(feature = "decision-capture")]
                     if polished == Status::Optimal
                         && std::env::var_os("LPIP_POLISHED_NODE_FILE").is_some()
@@ -2995,7 +3146,10 @@ impl NativeSolver {
                         options,
                         &mut budget,
                     )?;
-                    if s == Status::Unbounded && budget.stop().is_none() {
+                    if s == Status::Unbounded
+                        && recession_bound.is_none()
+                        && budget.stop().is_none()
+                    {
                         let mut base = lp.point();
                         for (j, v) in base.iter_mut().enumerate() {
                             if model.kinds()[j].is_integral() {
@@ -3045,7 +3199,11 @@ impl NativeSolver {
                         }
                     }
                 }
-                if one_sided && s == Status::NumericalFailure && budget.stop().is_none() {
+                if one_sided
+                    && (s == Status::NumericalFailure
+                        || (s == Status::Unbounded && recession_bound.is_some()))
+                    && budget.stop().is_none()
+                {
                     certificates.unresolved_nodes += 1;
                     unresolved_leaf = unresolved_leaf.min(node.bound.unwrap_or(f64::NEG_INFINITY));
                     if let Some(b) = node.bound {
@@ -3112,6 +3270,26 @@ impl NativeSolver {
                         break;
                     }
                     continue;
+                }
+                if model.is_mip() && settings.repair_integral_leaves && budget.stop().is_none() {
+                    let assignment: Vec<_> = x.iter().map(|value| value.round()).collect();
+                    if let Some((j, split)) = integral_resplit(model, node_bounds, &assignment) {
+                        // The failed LP supplies only a branching suggestion.
+                        // Both children cover the parent box and inherit its
+                        // previously verified bound.
+                        let (down, up) =
+                            split_integral_box(&node, node_bounds, j, split, pop_bound);
+                        serial += 1;
+                        queue(
+                            &mut open,
+                            pop_bound.unwrap_or(f64::NEG_INFINITY),
+                            serial,
+                            down,
+                        );
+                        dive = Some(up);
+                        counters.residual_resplits += 1;
+                        continue;
+                    }
                 }
                 status = Status::NumericalFailure;
                 failure_site = Some("node_lp_rejected_by_checks");
@@ -3245,7 +3423,14 @@ impl NativeSolver {
                     .filter(|_| settings.implied_bound_cuts)
                     .map_or_else(Vec::new, |store| store.separate(model, &x));
                 let cuts = if cut_pool.available(&settings.node_cut_source, !implied.is_empty()) {
-                    cut_pool.separate(global_cut_model, model, &x, implied, &budget)
+                    cut_pool.separate(
+                        global_cut_model,
+                        model,
+                        &x,
+                        implied,
+                        &budget,
+                        options.tolerances.feasibility,
+                    )
                 } else {
                     Vec::new()
                 };
@@ -3529,9 +3714,11 @@ impl NativeSolver {
             } else {
                 bound
             };
-            if let Some(b) = prune_bound.filter(|&b| b >= pool.upper) {
+            let plateau = plateau_tolerance > 0.
+                && prune_bound.is_some_and(|b| plateau_gap(b, pool.upper, plateau_tolerance));
+            if let Some(b) = prune_bound.filter(|&b| b >= pool.upper || plateau) {
                 #[cfg(feature = "decision-capture")]
-                if !one_sided && decision_capture::enabled() {
+                if !plateau && !one_sided && decision_capture::enabled() {
                     decision_capture::write(
                         "cutoff",
                         format!(
@@ -3552,11 +3739,15 @@ impl NativeSolver {
                         ),
                     );
                 }
-                if settings.proof_conflict_limit > 0 && result.nodes % 16 == 0 {
+                if !plateau && settings.proof_conflict_limit > 0 && result.nodes % 16 == 0 {
                     conflicts.learn(model, &root, node_bounds, &duals, pool.upper, &budget)?;
                 }
                 if let Some(trace) = &mut pool.trace {
                     trace.bound_prune(false, result.nodes, budget.pivots);
+                }
+                if plateau {
+                    plateau_bound = plateau_bound.min(b);
+                    counters.plateau_prunes += 1;
                 }
                 closed_bound = closed_bound.min(b);
                 counters.pruned_nodes += 1;
@@ -4065,21 +4256,7 @@ impl NativeSolver {
                     } else if let Some((j, split)) =
                         integral_resplit(model, node_bounds, &assignment)
                     {
-                        let child = |lower: f64, upper: f64| Node {
-                            bound,
-                            branch: Some(Arc::new(Branch {
-                                parent: node.branch.clone(),
-                                j,
-                                lower,
-                                upper,
-                            })),
-                            depth: node.depth + 1,
-                            basis: None,
-                            origin: None,
-                            estimate: node.estimate,
-                        };
-                        let down = child(node_bounds.lower[j], split);
-                        let up = child(split + 1., node_bounds.upper[j]);
+                        let (down, up) = split_integral_box(&node, node_bounds, j, split, bound);
                         serial += 1;
                         queue(&mut open, bound.unwrap_or(f64::NEG_INFINITY), serial, down);
                         dive = Some(up);
@@ -4166,6 +4343,19 @@ impl NativeSolver {
             }
             if status == Status::Optimal && result.candidate.is_none() {
                 status = Status::Infeasible;
+            }
+            if status == Status::Optimal && plateau_bound < pool.upper {
+                let display = result.best_bound.map(|b| oriented(model, b));
+                if display.is_none_or(|b| b < pool.upper) {
+                    status = Status::Unknown;
+                    if display.is_some_and(|b| plateau_gap(b, pool.upper, plateau_tolerance)) {
+                        if let Some((point, evaluation)) = &pool.certified {
+                            result.candidate = Some(point.clone());
+                            result.evaluation = Some(evaluation.clone());
+                            status = Status::GapLimit;
+                        }
+                    }
+                }
             }
         }
         if one_sided {
@@ -4264,6 +4454,16 @@ impl NativeSolver {
                 ("choice_local_prunes", counters.choice_local_prunes),
                 ("safe_node_prunes", counters.safe_node_prunes),
                 ("dual_cutoff_prunes", counters.dual_cutoff_prunes),
+                (
+                    "residual_polish_attempts",
+                    counters.residual_polish_attempts,
+                ),
+                ("residual_resplits", counters.residual_resplits),
+                (
+                    "contradictory_recession_retries",
+                    counters.contradictory_recession_retries,
+                ),
+                ("plateau_prunes", counters.plateau_prunes),
                 ("probe_proof_prunes", counters.probe_proof_prunes),
                 ("probe_proof_fixings", counters.probe_proof_fixings),
                 ("choice_tree_cuts", counters.choice_tree_cuts as u64),
@@ -4276,6 +4476,8 @@ impl NativeSolver {
                 ("leaf_open", counters.leaf_open),
                 ("certification_solves", certifier.lp_attempts),
                 ("rational_witness_attempts", certifier.witness_attempts),
+                ("original_face_witness_retries", certifier.face_retries),
+                ("original_face_witness_successes", certifier.face_successes),
                 ("rational_witness_successes", certifier.witness_successes),
                 ("rational_witness_work", certifier.witness_work),
                 ("certified_incumbents", certifier.certified),
@@ -4291,6 +4493,12 @@ impl NativeSolver {
         }
         result.status = status;
         result.iterations = budget.pivots;
+        if counters.plateau_prunes > 0 {
+            result.backend.effective_options.push((
+                "diagnostics.plateau_tolerance_used".into(),
+                plateau_tolerance.to_string(),
+            ));
+        }
         if pool.trace.is_some() {
             result.backend.effective_options.push((
                 "diagnostics.rational_witness_outcome".into(),
@@ -4309,6 +4517,9 @@ impl NativeSolver {
         if let Some(replay) = &conflict_replay {
             for (key, value) in [
                 ("propagation_conflict_replays", replay.attempts),
+                ("propagation_conflict_explained_replays", replay.explained),
+                ("propagation_conflict_reason_cores", replay.reason_cores),
+                ("propagation_conflict_general_cores", replay.general_cores),
                 ("propagation_conflicts_learned", conflicts.primal_learned),
             ] {
                 result
@@ -4543,6 +4754,24 @@ fn repair_leaf(
             }
         }
     }
+    if let Some(point) =
+        solve_fixed_assignment(model, bounds, assignment, kept_rows, options, budget)?
+    {
+        if valid(&point)? {
+            return Ok(Some(point));
+        }
+    }
+    Ok(None)
+}
+
+fn solve_fixed_assignment(
+    model: &Model,
+    bounds: &Bounds,
+    assignment: &[f64],
+    kept_rows: &[bool],
+    options: &Options,
+    budget: &mut Budget<'_>,
+) -> Result<Option<Vec<f64>>> {
     if budget.stop().is_some() {
         return Ok(None);
     }
@@ -4582,13 +4811,7 @@ fn repair_leaf(
     lp.set_bounds(&fixed.lower, &fixed.upper)?;
     let solved = lp.solve(&mut attempt, true)?;
     budget.pivots = attempt.pivots;
-    if solved == Status::Optimal {
-        let point = lp.point();
-        if valid(&point)? {
-            return Ok(Some(point));
-        }
-    }
-    Ok(None)
+    Ok((solved == Status::Optimal).then(|| lp.point()))
 }
 
 fn integral_resplit(model: &Model, bounds: &Bounds, point: &[f64]) -> Option<(usize, f64)> {
@@ -4600,6 +4823,32 @@ fn integral_resplit(model: &Model, bounds: &Bounds, point: &[f64]) -> Option<(us
             (bounds.lower[j] <= split && split + 1. <= bounds.upper[j]).then_some((j, split))
         }
     })
+}
+
+fn split_integral_box(
+    node: &Node,
+    bounds: &Bounds,
+    j: usize,
+    split: f64,
+    bound: Option<f64>,
+) -> (Node, Node) {
+    let child = |lower, upper| Node {
+        bound,
+        branch: Some(Arc::new(Branch {
+            parent: node.branch.clone(),
+            j,
+            lower,
+            upper,
+        })),
+        depth: node.depth + 1,
+        basis: None,
+        origin: None,
+        estimate: node.estimate,
+    };
+    (
+        child(bounds.lower[j], split),
+        child(split + 1., bounds.upper[j]),
+    )
 }
 
 fn node_dual_bound(
@@ -5103,6 +5352,7 @@ fn controls(model: &Model, options: &Options, settings: &NativeOptions) -> lp::C
         factor_replay: settings.factor_replay,
         adaptive_pricing: settings.adaptive_pricing,
         seeded_ftran_limit: settings.seeded_ftran_limit,
+        seeded_update_solve_limit: settings.seeded_update_solve_limit,
         devex: settings.devex,
         steepest_edge: settings.steepest_edge,
         feasibility: options.tolerances.feasibility,
@@ -5200,10 +5450,26 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
             s.dominated_column_presolve.to_string(),
         ),
         ("mip_presolve_rounds", s.mip_presolve_rounds.to_string()),
+        (
+            "postsolve_reduction_limit",
+            s.postsolve_reduction_limit.to_string(),
+        ),
         ("gmi_cuts", s.gmi_cuts.to_string()),
         ("mir_cuts", s.mir_cuts.to_string()),
+        ("mir_integer_divisors", s.mir_integer_divisors.to_string()),
         ("flow_cover_cuts", s.flow_cover_cuts.to_string()),
+        (
+            "mixed_integer_cover_cuts",
+            s.mixed_integer_cover_cuts.to_string(),
+        ),
         ("root_cut_family_quota", s.root_cut_family_quota.to_string()),
+        ("adaptive_cut_effort", s.adaptive_cut_effort.to_string()),
+        ("root_cut_reoptimize", s.root_cut_reoptimize.to_string()),
+        ("root_cut_propagation", s.root_cut_propagation.to_string()),
+        (
+            "root_reduced_cost_submip",
+            s.root_reduced_cost_submip.to_string(),
+        ),
         ("lot_sizing_cut_rounds", s.lot_sizing_cut_rounds.to_string()),
         ("lot_sizing_cut_limit", s.lot_sizing_cut_limit.to_string()),
         (
@@ -5255,6 +5521,10 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
         ("devex", s.devex.to_string()),
         ("adaptive_pricing", s.adaptive_pricing.to_string()),
         ("seeded_ftran_limit", s.seeded_ftran_limit.to_string()),
+        (
+            "seeded_update_solve_limit",
+            s.seeded_update_solve_limit.to_string(),
+        ),
         ("factor_replay", s.factor_replay.to_string()),
         ("mip_diagnostics", s.mip_diagnostics.to_string()),
         ("mip_trace_limit", s.mip_trace_limit.to_string()),
@@ -5378,6 +5648,9 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
     if let Some(value) = s.mip_absolute_gap {
         options.push(("mip_absolute_gap".into(), value.to_string()));
     }
+    if let Some(value) = s.mip_plateau_tolerance {
+        options.push(("mip_plateau_tolerance".into(), value.to_string()));
+    }
     if s.node_separation || s.node_cut_rounds != 1 {
         options.push(("node_separation".into(), s.node_separation.to_string()));
         options.push(("node_cut_source".into(), s.node_cut_source.clone()));
@@ -5396,6 +5669,10 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
     }
     if s.probing_affine_bounds {
         options.push(("probing_affine_bounds".into(), "true".into()));
+        options.push((
+            "probing_affine_patience".into(),
+            s.probing_affine_patience.to_string(),
+        ));
     }
     if s.tree_restart_progress {
         options.push(("tree_restart_progress".into(), "true".into()));
@@ -5759,6 +6036,18 @@ mod leaf_repair_tests {
     use super::*;
     use lp_ip_craft::{CsrMatrix, ModelData, VariableKind};
 
+    #[test]
+    fn plateau_requires_a_finite_positive_gap_inside_the_absolute_tolerance() {
+        assert!(plateau_gap(100.25, 100.5, 0.25));
+        assert!(plateau_gap(-100.5, -100.25, 0.25));
+        assert!(!plateau_gap(100.25, 100.51, 0.25));
+        assert!(!plateau_gap(100.5, 100.25, 0.25));
+        assert!(!plateau_gap(100.5, 100.5, 0.25));
+        assert!(!plateau_gap(f64::NEG_INFINITY, 100.5, 0.25));
+        assert!(!plateau_gap(100.25, f64::INFINITY, 0.25));
+        assert!(!plateau_gap(100.25, 100.5, 0.));
+    }
+
     /// z integer in [0, 3], y continuous in [0, 1], z + y = 2.5.
     fn model() -> Model {
         Model::new(ModelData {
@@ -5830,6 +6119,25 @@ mod leaf_repair_tests {
         // Fixed integer columns and continuous columns are never split.
         let fixed = Bounds::new(vec![2., 0.], vec![2., 1.]);
         assert_eq!(integral_resplit(&m, &fixed, &[2., 0.5]), None);
+    }
+
+    #[test]
+    fn a_rejected_lp_split_keeps_the_parent_bound_in_both_children() {
+        let m = model();
+        let parent = Node {
+            bound: Some(-7.),
+            branch: None,
+            depth: 4,
+            basis: None,
+            origin: None,
+            estimate: Some(1.),
+        };
+        let (down, up) = split_integral_box(&parent, m.variables(), 0, 1., parent.bound);
+        assert_eq!((down.bound, up.bound), (Some(-7.), Some(-7.)));
+        assert_eq!((down.depth, up.depth), (5, 5));
+        let (down, up) = (down.branch.unwrap(), up.branch.unwrap());
+        assert_eq!((down.j, down.lower, down.upper), (0, 0., 1.));
+        assert_eq!((up.j, up.lower, up.upper), (0, 2., 3.));
     }
 }
 
@@ -5930,6 +6238,8 @@ mod tree_restart_tests {
                 decompose: false,
                 incumbent_heuristic: false,
                 reduced_cost_fixing: false,
+                // Exercise the restart before retained bounds can shrink the domain.
+                retained_root_fixing: false,
                 tree_restart_fixing_rate: 0.1,
                 tree_restart_min_nodes: 1,
                 node_limit: limit,

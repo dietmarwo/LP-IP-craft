@@ -20,6 +20,8 @@ call Python during optimization.
 | time_limit_seconds | None | Whole-call cooperative budget after validation |
 | node_limit | 100000 | MIP relaxations processed; None removes the limit |
 | mip_relative_gap, mip_absolute_gap | None | Opt-in positive MIP gap stops; zero requests full search; see below |
+| mip_plateau_tolerance | None | Opt-in absolute tolerance for pruning against a certified incumbent; zero disables |
+| adaptive_cut_effort | false | Allocate root cut work by selected efficacy per exact arithmetic operation |
 | adaptive_root | false | Select bounded GMI/MIR separation for eligible general MIPs |
 | integer_equality_presolve | false | Propagate integer residues certified on short equality rows |
 | integral_slack_reduction | false | Try an exact proof on an eligible common-slack mixed-integer model |
@@ -87,6 +89,10 @@ are in [simplex/README.md](simplex/README.md); in brief:
   nonzero rows. Values from 1 to 25 set the maximum reached fraction of the
   basis in percent. Zero uses the established scan. Numeric triangular
   updates retain their pivot order.
+  `seeded_update_solve_limit` sets the largest known input support, as a
+  percentage of basis rows, for seeding the lower BTRAN solve and the
+  steepest-edge update solve. The existing reach limits and numeric
+  traversal order also apply when seeded.
 - **Iteration.** Dual steepest-edge pricing, the tableau row from
   `ρ = B⁻ᵀ e_r` with a row-wise matrix copy, a bound-flipping ratio test with
   Harris tolerances, and a row/column consistency check that forces a
@@ -213,9 +219,18 @@ LP, the root LP of a pure LP included, failed after its retries),
 `component_incumbent_below_bound`. A caller start that the root
 reductions would accept but the user's model rejects is no longer passed
 to the reduced search; `start_status` is then `rejected`.
+When an LP optimum fails the residual checks, the native path can refactor
+and retry with tighter primal and dual tolerances. If checks still fail at
+a finite MIP node and `repair_integral_leaves` is enabled, the node can
+split into two integer boxes with the same inherited verified bound.
+The `residual_polish_attempts` and `residual_resplits` diagnostics count
+these recoveries.
 Since 0.33.0, presolve rounds integer bounds and integer row limits after widening them by the
 feasibility tolerance, so a point that the result check accepts is not removed
 because decimal data or a computed right-hand side is off in the last place.
+GMI, MIR, path c-MIR, and cover separation use the same integer-row sides
+when deriving a cut. The node LP and the original-model result check retain
+the supplied sides.
 Infeasibility and unboundedness are numerical findings, not exact
 certificates. An unbounded MIP relaxation returns `unknown`, not integer
 unboundedness. Limits retain the incumbent, when available.
@@ -327,9 +342,14 @@ continues. The option defaults to false.
 signs of an LP's infeasibility ray fail verification, it tries rounded
 row prices on a short sequence of dyadic grids. Each candidate must have
 a verified, strictly positive Farkas margin on the current box. The
-retry spends no simplex pivots and caps its work at 64 candidate checks
+retry spends no simplex pivots and caps its work at 128 candidate checks
 per tree. The report counts attempted checks and recovered rays in
 `one_sided_farkas_repair_checks` and `one_sided_farkas_repaired`.
+
+If a one-sided LP reports an unbounded direction while its prices certify
+a finite objective bound on the same box, the solver retries from a
+fresh unweighted basis. A still unresolved node retains the checked bound.
+`contradictory_recession_retries` counts these re-solves.
 
 With `rational_certification` enabled, the one-sided tree also tries to
 round a nearly integral completion to integer coordinates. It checks the
@@ -460,7 +480,7 @@ These controls come from the GTOC12 44-asteroid scheduling work
   bound when the certified incumbent improves. `root_refit_fraction` (default
   0.05) is the minimum gain as a fraction of the initial root gap. Queued
   nodes intersect their branches with each certified global reduction.
-- `retained_root_fixing` (default false) stores checked opposite-face bounds
+- `retained_root_fixing` (default true) stores checked opposite-face bounds
   for up to 2,048 binary candidates from the first checked tree root. When a
   certified incumbent reaches a stored bound, the corresponding global fixing
   can be applied while keeping that incumbent. It shares the improving-domain
@@ -638,6 +658,22 @@ in-process solver API. Unknown profile options are rejected.
 ## MIP gap stopping (since 0.30.0)
 
 `NativeOptions(mip_relative_gap=None, mip_absolute_gap=None)` leaves early gap stopping disabled. Supplied limits must be finite and nonnegative. A positive absolute **or** relative threshold is sufficient; zero performs a complete search. Continuous LPs ignore these settings, as they ignore a MIP node limit.
+
+A positive `mip_plateau_tolerance` can prune a node whose verified bound
+is within that absolute objective tolerance of a certified incumbent. If
+a rational incumbent witness fails on a bound or row, the solver can
+re-solve its fixed integer assignment on the original LP and try the
+exact check again. Up to four retries use at most 384 pivots apiece within
+the solve limit. If completion depends on tolerance-based pruning, the
+result gives `gap_limit` with the actual checked bound and incumbent.
+The diagnostics record the pruning count, tolerance and witness retries.
+
+`adaptive_cut_effort` starts with equal shares of the root separator's
+exact-work cap for GMI, MIR, path c-MIR, and flow covers. Later rounds share
+half the budget evenly and distribute the rest by the observed efficacy of
+selected cuts per work unit. A family stops after two attempted rounds
+without a selected cut. The existing efficacy and duplicate checks still
+select the rows. Diagnostics report allocated and consumed work by family.
 
 The relative gap is the same quotient as `SolveResult.gap`: absolute objective-to-bound distance divided by the absolute incumbent objective, including its offset and original sense. At objective zero it is infinite for a positive absolute gap. A missing, non-finite or contradictory frontier bound never triggers a stop. Limits are checked at node boundaries and after the root/node incumbent heuristics with the current relaxation still included in the global frontier.
 
@@ -821,13 +857,14 @@ every bound is outward-safe. `benchmarks/generic/validate_search.py` and
 | `node_cut_propagation` | false | `HighsDomain::CutpoolPropagation` | Propagate from the active cut rows in the current node box. |
 | `mip_implications` | false | `HighsImplications` | Reuse conditional integer bounds from root probing and propagate row-derived cliques. |
 | `implied_bound_cuts` | false | `HighsImplications::separateImpliedBounds` | Price exact interpolated bound cuts from binary probes at queued fractional nodes. |
-| `propagation_conflict_limit` | 0 | `HighsDomain::conflictAnalysis` | Learn up to this many short binary clauses by replaying exact integer propagation from the root box. |
+| `propagation_conflict_limit` | 0 | `HighsDomain::conflictAnalysis` | Learn up to this many short clauses by replaying exact integer propagation from the root box. First try the most recent binary decisions. The fallback reasons over up to 64 integer bound assumptions and independently replays the resulting short core. A unit clause can also tighten a general integer bound. |
 | `parallel_row_presolve` | false | `HPresolveParallelRowsAndCols` | Merge exact parallel rows when both translated sides are representable. |
 | `parallel_column_presolve` | false | `HPresolveParallelRowsAndCols` | Merge identical or opposite objective and matrix columns with compatible integrality and exactly representable summed bounds. MIP only. |
 | `scaled_parallel_columns` | false | `HPresolveParallelRowsAndCols` | Enable parallel-column presolve with exactly proportional matrix and objective coefficients, including nonunit scales. MIP only. |
 | `dominated_column_presolve` | false | `HPresolve::dominatedColumns` | With `dual_presolve`, remove a dominated binary choice when a certified clique makes the alternate choice available. |
 | `doubleton_presolve` | false | `HPresolve::doubletonEq` | Eliminate a column from short two-term equations and reconstruct its value after the solve. |
 | `equality_aggregation` | false | `HPresolveAggregator` | Eliminate an implied-free column from equations with three to six terms and limited fill. |
+| `postsolve_reduction_limit` | 8 | Reversible presolve | Bound the total number of equality substitutions and column merges recorded for postsolve, up to 128. Zero skips them. All entries still use checked reconstruction and the same solve budget. |
 | `implied_integer_presolve` | false | `HPresolveImpliedInts` | Treat a continuous column implied integral by an exact equality as integer in the reduced model. |
 | `monotone_dual_fixing` | false | `HPresolveDualFixing` | Fix a column when movement to one bound improves or preserves the objective and satisfies all row directions. |
 | `small_binary_enumeration` | false | `HPresolveEnumeration` | Enumerate short integral binary rows to recover fixings and literal conflicts. |
@@ -842,7 +879,13 @@ every bound is outward-safe. `benchmarks/generic/validate_search.py` and
 | `adaptive_branching` | false | `HighsSearch` | Uses accumulated node LP pivots to budget reliability probes and skips a probe on a highly degenerate basis. |
 | `root_solution_diving` | false | `HighsSearch` | Orders children using their distance to the original root LP value for the branching column. |
 | `heuristic_effort` | 0 | `HighsPrimalHeuristics` | Fraction of accrued node LP pivots available to adaptive RINS and RENS at queued nodes. |
-| `root_heuristic_pivot_limit` | none | Root primal work | Shared pivot cap for root diving, feasibility pump and root RENS. |
+| `root_reduced_cost_submip` | false | Root primal work | Run a bounded neighborhood from the checked root LP. Fix up to two thirds of the free integer columns at their most strongly priced endpoints and leave weak and fractional columns available. The child supplies only candidates rechecked on the original model. It uses at most 64 work nodes, 4,096 pivots and one second per root pass, within the whole-solve and root heuristic budgets. |
+| `root_cut_reoptimize` | false | Root separation | Sweep the enabled tableau, path, MIR, flow-cover and mixed-cover families in that order. Re-optimize after each nonempty batch with the extended basis. The configured cut and exact-work budgets cover the whole sweep. Empty batches reuse the checked LP. |
+| `root_cut_propagation` | false | Root separation | With staged separation, apply bounded exact integer propagation and outward-rounded mixed-row propagation after each nonempty batch on finite models. Retain the incumbent and update the extended basis's bounds before re-solving. |
+| `mixed_integer_cover_cuts` | false | Root separation | Derive exact threshold covers from mixed rows and bounded integers. Negative continuous terms remain as capacity slack. Covers at integer upper endpoints can lift a binary outside the cover. |
+| `mir_integer_divisors` | false | MIR separation | Prioritize up to two coefficients of wide integer columns in the six standard row-divisor trials. The existing exact derivation and work cap still apply. |
+| `probing_affine_patience` | 0 | Root cuts | With affine probing, stop after this many consecutive probed binaries yield no affine coordinate preferred at the current checked root point. The comparison includes simple bounds and affine links already present in rows. Zero uses the full probe pass. General presolve and tree probes keep their own limits. |
+| `root_heuristic_pivot_limit` | none | Root primal work | Shared pivot cap for root diving, feasibility pump, RENS and reduced-cost search. |
 
 The selection rules never change what is proved: the global bound is always
 the smallest bound over all open nodes. Diagnostics appear only when an
@@ -901,7 +944,9 @@ With `probing_affine_bounds`, binary propagation supplies additional
 affine bounds on continuous columns at the root. Each side follows from
 the bounds proved at the two binary values. The selector considers those
 bounds alongside input-row sides for affine GMI and transformed path c-MIR.
+`probe_affine_calls` counts root passes that run affine probing.
 `probe_affine_links` counts candidates produced by probing.
+With `mip_diagnostics`, `root_probe_affine_seconds` records time spent in those passes.
 `probe_affine_selected` counts candidates selected by the affine-bound
 ranking across root separation calls.
 

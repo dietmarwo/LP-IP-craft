@@ -48,6 +48,7 @@ ARCHIVES = {  # drive id, bytes, sha256 (MILPBench README at 9379501f)
                        "2500a15a30a4c644cf232cf382517e88ad13b68b43a475072ce9f76d46c77003"),
 }
 SETTINGS = {"HEM_knapsack": {}, "HEM_mik": {"integral_slack_reduction": True}}
+FIXED_CHARGE_ORDERS = (11, 23, 37)
 
 
 def fetch(args):
@@ -75,7 +76,7 @@ def manifest():
     for path in sorted((HERE / "results").glob("*-members.jsonl.gz")):
         for line in gzip.decompress(path.read_bytes()).decode().splitlines():
             row = json.loads(line)
-            members[row["sha256"]] = row
+            members[row["member"], row["sha256"]] = row
     return members
 
 
@@ -153,14 +154,59 @@ def parse(content):
                 row_upper=[big(v) for v in lp.row_upper_], indptr=indptr, indices=indices, values=values), h
 
 
-def solve_native(content, settings, seconds):
+def permute_columns(data, seed):
+    """Keep row order and values, and assign columns by a reproducible hash order."""
+    n = len(data["objective"])
+    order = sorted(range(n), key=lambda j: hashlib.sha256(f"{seed}:{j}".encode()).digest())
+    reverse = [0] * n
+    for new, old in enumerate(order):
+        reverse[old] = new
+    changed = {}
+    for key in ("objective", "lower", "upper", "kinds"):
+        changed[key] = [data[key][old] for old in order]
+    indices, values = [], []
+    for start, end in zip(data["indptr"], data["indptr"][1:]):
+        row = sorted((reverse[data["indices"][k]], data["values"][k]) for k in range(start, end))
+        indices.extend(j for j, _ in row)
+        values.extend(value for _, value in row)
+    digest = hashlib.sha256(json.dumps(order, separators=(",", ":")).encode()).hexdigest()
+    return data | changed | dict(indices=indices, values=values), digest
+
+
+def pass_permuted_lp(highs, data):
+    import highspy
+    import numpy as np
+
+    lp = highspy.HighsLp()
+    lp.num_col_, lp.num_row_ = len(data["objective"]), len(data["row_lower"])
+    lp.sense_ = highspy.ObjSense.kMaximize if data["sense"] == "maximize" else highspy.ObjSense.kMinimize
+    lp.offset_, lp.col_cost_ = data["objective_offset"], data["objective"]
+    lp.col_lower_, lp.col_upper_ = data["lower"], data["upper"]
+    lp.row_lower_, lp.row_upper_ = data["row_lower"], data["row_upper"]
+    lp.integrality_ = [highspy.HighsVarType.kContinuous if kind == "continuous"
+                       else highspy.HighsVarType.kInteger for kind in data["kinds"]]
+    a = lp.a_matrix_
+    a.format_ = highspy.MatrixFormat.kRowwise
+    a.num_col_, a.num_row_ = lp.num_col_, lp.num_row_
+    a.start_ = np.asarray(data["indptr"], dtype=np.int32)
+    a.index_ = np.asarray(data["indices"], dtype=np.int32)
+    a.value_ = np.asarray(data["values"], dtype=float)
+    lp.a_matrix_ = a
+    if highs.passModel(lp) == highspy.HighsStatus.kError:
+        raise ValueError("HiGHS rejected the permuted LP")
+
+
+def solve_native(content, settings, seconds, seed=None):
     import lp_ip_craft as lp
 
     began = time.perf_counter()
     data, _ = parse(content)
+    order = None
+    if seed is not None:
+        data, order = permute_columns(data, seed)
     model = lp.Model(**data)
-    options = lp.NativeOptions(time_limit_seconds=max(0., seconds - (time.perf_counter() - began)),
-                               component_threads=1, node_limit=None, iteration_limit=None, **settings)
+    limits = dict(time_limit_seconds=max(0., seconds - (time.perf_counter() - began)), component_threads=1)
+    options = lp.NativeOptions(**(dict(node_limit=None, iteration_limit=None) | settings | limits))
     solving = time.perf_counter()
     result = lp.solve(model, backend="native", options=lp.Options(threads=1), backend_options=options)
     wall = time.perf_counter() - began
@@ -169,16 +215,23 @@ def solve_native(content, settings, seconds):
     effective = dict(result.backend.effective_options)
     return dict(status=result.status, objective=None if audit is None else audit.objective,
                 feasible=None if audit is None else audit.feasible_candidate, bound=result.best_bound,
-                nodes=result.nodes, wall=wall, solve_seconds=solve_seconds,
+                nodes=result.nodes, pivots=result.iterations, wall=wall, solve_seconds=solve_seconds,
+                column_order_sha256=order,
                 algorithm=effective.get("algorithm"),
                 version=result.backend.version)
 
 
-def solve_highs(content, seconds):
+def solve_highs(content, seconds, seed=None):
     import highspy
+    import lp_ip_craft as lp
 
     began = time.perf_counter()
-    _, h = parse(content)
+    data, h = parse(content)
+    order = None
+    if seed is not None:
+        data, order = permute_columns(data, seed)
+        pass_permuted_lp(h, data)
+    model = lp.Model(**data)
     h.setOptionValue("time_limit", max(0., seconds - (time.perf_counter() - began)))
     h.setOptionValue("mip_rel_gap", 0.)
     h.setOptionValue("mip_abs_gap", 0.)
@@ -189,9 +242,13 @@ def solve_highs(content, seconds):
     status = h.getModelStatus()
     info = h.getInfo()
     optimal = status == highspy.HighsModelStatus.kOptimal
+    solution = h.getSolution()
+    audit = lp.evaluate(model, solution.col_value) if solution.value_valid else None
     return dict(status="optimal" if optimal else h.modelStatusToString(status).lower(),
-                objective=info.objective_function_value if optimal else None,
-                bound=info.mip_dual_bound if optimal else None, wall=wall, solve_seconds=solve_seconds)
+                objective=audit.objective if optimal and audit is not None else None,
+                feasible=None if audit is None else audit.feasible_candidate,
+                bound=info.mip_dual_bound if optimal else None, wall=wall, solve_seconds=solve_seconds,
+                nodes=info.mip_node_count, pivots=info.simplex_iteration_count, column_order_sha256=order)
 
 
 def banner_to_stderr():
@@ -213,47 +270,73 @@ def banner_to_stderr():
 def solve(args):
     banner_to_stderr()
     known = manifest()
+    by_basename = {(Path(name).name, sha): item for (name, sha), item in known.items()}
+    by_digest = {sha: item for (_, sha), item in known.items()}
     refs = references()
+    profile = json.loads(args.native_profile.read_bytes()) if args.native_profile else {}
     count = 0
     for name, content in members(args.source):
         digest = hashlib.sha256(content).hexdigest()
-        member = known.get(digest)
+        member = (known.get((name, digest)) or by_basename.get((Path(name).name, digest))
+                  or by_digest.get(digest))
         if member is None:
             raise SystemExit(f"{name}: not a pinned MILPBench member")
         family = member["family"]
         reference = refs.get(digest, {})
-        for arm in args.arms:
-            record = dict(family=family, member=member["member"], sha256=digest, arm=arm, cap=args.seconds)
-            if arm == "native":
-                record.update(solve_native(content, SETTINGS.get(family, {}), args.seconds))
-            else:
-                record.update(solve_highs(content, args.seconds))
-            expected = reference.get("objective")
-            record["reference_status"] = reference.get("status")
-            record["reference_objective"] = expected
-            record["agrees"] = (record["status"] == "infeasible" if reference.get("status") == "infeasible"
-                                else expected is not None and record["status"] == "optimal"
-                                and record.get("feasible", True) is not False
-                                and abs(record["objective"] - expected) <= 1e-6 * (1 + abs(expected)))
-            record["proof"] = record["status"] in ("optimal", "infeasible") and record["wall"] <= args.seconds
-            print(json.dumps(record), flush=True)
+        seeds = FIXED_CHARGE_ORDERS if args.fc_permutations and family == "fc.data" else (None,)
+        settings = ({} if args.generic else SETTINGS.get(family, {})) | profile
+        for seed in seeds:
+            for arm in args.arms:
+                record = dict(family=family, member=member["member"], sha256=digest, arm=arm,
+                              cap=args.seconds, column_order_seed=seed)
+                if arm == "native":
+                    record.update(solve_native(content, settings, args.seconds, seed))
+                else:
+                    record.update(solve_highs(content, args.seconds, seed))
+                expected = reference.get("objective")
+                record["reference_status"] = reference.get("status")
+                record["reference_objective"] = expected
+                record["agrees"] = (record["status"] == "infeasible" if reference.get("status") == "infeasible"
+                                    else expected is not None and record["status"] == "optimal"
+                                    and record["objective"] is not None
+                                    and record.get("feasible") is True
+                                    and abs(record["objective"] - expected) <= 1e-6 * (1 + abs(expected)))
+                record["proof"] = (record["wall"] <= args.seconds and
+                                   (record["status"] == "infeasible" or
+                                    (record["status"] == "optimal" and record.get("feasible") is True)))
+                print(json.dumps(record), flush=True)
         count += 1
         if args.limit and count >= args.limit:
             break
+
+
+def panel_measure(items, cap):
+    walls = [r["wall"] for r in items]
+    times = [r["wall"] if r["proof"] else cap for r in items]
+    return dict(models=len(items), proofs=sum(r["proof"] for r in items),
+                agree=sum(r["agrees"] for r in items), median_seconds=statistics.median(walls),
+                max_seconds=max(walls), median_solve_seconds=statistics.median(r["solve_seconds"] for r in items),
+                shifted_geomean=math.expm1(statistics.mean(math.log1p(value) for value in times)))
 
 
 def summary(args):
     rows = [json.loads(line) for path in args.files for line in path.read_text().splitlines() if line]
     groups = {}
     for row in rows:
-        groups.setdefault((row["family"], row["arm"]), []).append(row)
-    for (family, arm), items in sorted(groups.items()):
-        walls = [r["wall"] for r in items]
-        print(json.dumps(dict(family=family, arm=arm, models=len(items),
-                              proofs=sum(r["proof"] for r in items),
-                              agree=sum(r["agrees"] for r in items),
-                              median_seconds=statistics.median(walls), max_seconds=max(walls),
-                              median_solve_seconds=statistics.median(r["solve_seconds"] for r in items))))
+        key = (row["family"], row["arm"], row["cap"])
+        groups.setdefault(key, {}).setdefault(row.get("column_order_seed"), {})[row["member"]] = row
+    for (family, arm, cap), orders in sorted(groups.items()):
+        measurements = {}
+        for seed, items in orders.items():
+            measured = panel_measure(list(items.values()), cap)
+            measurements[seed] = measured
+            print(json.dumps(dict(family=family, arm=arm, cap=cap, column_order_seed=seed, **measured)))
+        panels = [orders[seed].keys() for seed in FIXED_CHARGE_ORDERS if seed in orders]
+        if len(panels) == len(FIXED_CHARGE_ORDERS) and all(panel == panels[0] for panel in panels):
+            median = {key: statistics.median(measurements[seed][key] for seed in FIXED_CHARGE_ORDERS)
+                      for key in measurements[FIXED_CHARGE_ORDERS[0]]}
+            print(json.dumps(dict(family=family, arm=arm, cap=cap, column_orders=FIXED_CHARGE_ORDERS,
+                                  aggregation="median", **median)))
 
 
 def main():
@@ -267,6 +350,9 @@ def main():
     s.add_argument("--arms", nargs="+", choices=("native", "highs"), default=["native"])
     s.add_argument("--seconds", type=float, default=15.)
     s.add_argument("--limit", type=int, default=0)
+    s.add_argument("--fc-permutations", action="store_true", help="run three fixed column orders on fc.data")
+    s.add_argument("--generic", action="store_true", help="disable family-specific native options")
+    s.add_argument("--native-profile", type=Path, help="override native settings with a profile JSON file")
     m = sub.add_parser("summary")
     m.add_argument("files", nargs="+", type=Path)
     args = parser.parse_args()

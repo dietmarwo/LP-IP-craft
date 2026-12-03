@@ -124,6 +124,24 @@ end-to-end times, which used a dedicated reader; `solve_seconds` is the
 solve call alone. The MILPBench Git repository itself holds 200 of the
 knapsack inputs byte for byte (`Baseline Library/GNN_MILP/Code/instances/knapsack`);
 `run.py solve` also accepts a folder of `.lp` files.
+For both solvers, an optimal result counts as a proof only if its candidate
+passes the original LP rows, bounds and integrality check.
+
+Use the fixed-charge permutation mode to compare generic profiles on the
+same set of three column orders. Both solvers receive the permuted sparse
+model. Each result records its order seed and hash. With all three orders
+present for the same members, `summary` reports the median proof count and
+shifted geometric mean over the three panels.
+
+```sh
+python benchmarks/milpbench/run.py solve /tmp/milpbench/fc.data.zip \
+    --arms native highs --seconds 60 --generic --fc-permutations \
+    --native-profile benchmarks/generic/profiles/retained_root.json > fc-orders.jsonl
+python benchmarks/milpbench/run.py summary fc-orders.jsonl
+```
+
+Use `--generic` on `HEM_mik` to measure a profile with the integral-slack
+reduction disabled. The usual driver enables that reduction on this family.
 
 ```sh
 MIPLIB3=/path/to/Data-Miplib3   # coin-or-tools/Data-Miplib3 at 36c786b3

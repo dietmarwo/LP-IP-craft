@@ -2,7 +2,7 @@
 use crate::{Budget, Lp, NativeOptions, controls, dyadic::Dy, oriented, presolve, rational, root};
 use lp_ip_craft::{
     BackendReport, Bounds, Error, Model, Options, PreparedDualBound, PreparedDualPrices, Result,
-    SafeBoundStatus, Status, safe_farkas_margin,
+    SafeBoundStatus, Status, safe_dual_bound_with_bounds, safe_farkas_margin,
 };
 
 pub(crate) const MAX_FINITE_BOUND: f64 = 9_007_199_254_740_991.;
@@ -101,7 +101,7 @@ impl Certificates {
         prices: &[f64],
         budget: &Budget<'_>,
     ) -> Result<bool> {
-        const CHECK_LIMIT: u64 = 64;
+        const CHECK_LIMIT: u64 = 128;
         let size = node
             .model
             .n()
@@ -520,6 +520,26 @@ fn exact_bound(node: &Node<'_>, prices: &[f64], farkas: bool, budget: &Budget<'_
     total.bracket().map(|v| v.0)
 }
 
+/// A checked finite bound rules out an unbounded LP below it. Prices remain
+/// advice, and an open endpoint must pass the same exact check as usual.
+pub(crate) fn checked_recession_bound(
+    node: &Node<'_>,
+    prices: &[f64],
+    budget: &Budget<'_>,
+) -> Result<Option<f64>> {
+    if prices.iter().any(|price| !price.is_finite()) || budget.stop().is_some() {
+        return Ok(None);
+    }
+    let report = safe_dual_bound_with_bounds(node.model, node.bounds, prices)?;
+    let bound = report.bound.map(|value| oriented(node.model, value));
+    let checked = if report.status == SafeBoundStatus::UnboundedVariable {
+        bound.or_else(|| exact_bound(node, prices, false, budget))
+    } else {
+        bound
+    };
+    Ok(checked.filter(|value| value.is_finite()))
+}
+
 fn checked_farkas(node: &Node<'_>, prices: &[f64], budget: &Budget<'_>) -> Result<Option<f64>> {
     let margin = safe_farkas_margin(node.model, node.bounds, prices)?;
     let exact = (margin.status == SafeBoundStatus::UnboundedVariable && budget.stop().is_none())
@@ -630,6 +650,45 @@ mod tests {
     use super::*;
     use lp_ip_craft::{CancellationToken, CsrMatrix, ModelData, Sense, VariableKind};
     use std::time::Instant;
+
+    #[test]
+    fn only_a_checked_finite_bound_can_contradict_recession() {
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![-1., 0.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; 2], vec![f64::INFINITY, 1.]),
+            kinds: vec![VariableKind::Continuous, VariableKind::Binary],
+            matrix: CsrMatrix::from_dense(1, 2, &[1., 0.]).unwrap(),
+            rows: Bounds::new(vec![f64::NEG_INFINITY], vec![10.]),
+        })
+        .unwrap();
+        let budget = Budget {
+            start: Instant::now(),
+            settings: &NativeOptions::default(),
+            cancel: &CancellationToken::default(),
+            pivots: 0,
+        };
+        let node = Node {
+            model: &model,
+            bounds: model.variables(),
+            #[cfg(feature = "decision-capture")]
+            index: 0,
+            depth: 0,
+        };
+        assert_eq!(
+            checked_recession_bound(&node, &[0.], &budget).unwrap(),
+            None
+        );
+        assert_eq!(
+            checked_recession_bound(&node, &[f64::NAN], &budget).unwrap(),
+            None
+        );
+        let bound = checked_recession_bound(&node, &[-1.], &budget)
+            .unwrap()
+            .expect("the row price cancels the open column's reduced cost");
+        assert!(bound <= -10. && bound > -10.000001);
+    }
 
     #[test]
     fn rounded_farkas_prices_require_a_positive_checked_margin() {
