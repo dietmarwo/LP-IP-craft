@@ -42,6 +42,7 @@ pub mod local_mip_bench;
 mod local_mip_bench;
 mod lot_sizing;
 mod lp;
+mod lp_postsolve;
 mod lu;
 mod mip_presolve;
 mod mixed;
@@ -89,6 +90,8 @@ use lp_ip_craft::{
 };
 use std::sync::Arc;
 use std::time::Instant;
+
+const DEFAULT_ROOT_REDUCED_COST_SUBMIP_NODES: u64 = 64;
 
 /// Basis-update strategy. Auto chooses from measured factor/update sparsity.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -385,6 +388,8 @@ pub struct NativeOptions {
     pub root_heuristics: bool,
     /// Try a work-limited root neighborhood using adverse reduced costs.
     pub root_reduced_cost_submip: bool,
+    /// Work nodes per reduced-cost root child. Zero skips the child.
+    pub root_reduced_cost_submip_nodes: u64,
     /// Bounded LP-guided sub-MIPs for disjoint exactly-one binary groups.
     pub grouped_heuristics: bool,
     /// Add incompatibility cliques from comparisons of exactly-one group values.
@@ -476,6 +481,8 @@ pub struct NativeOptions {
     pub mixed_propagation: bool,
     /// Remove exactly reversible singleton rows before factorization.
     pub singleton_presolve: bool,
+    /// Substitute continuous singleton columns from exact equalities in LPs.
+    pub lp_singleton_columns: bool,
     /// Keep large near-monolithic models in a single numerical solve.
     pub avoid_dominant_components: bool,
     /// Use temporary costs when starting a cold LP and carry them through
@@ -675,6 +682,7 @@ impl Default for NativeOptions {
             cut_exact_work: 4_000_000,
             root_heuristics: false,
             root_reduced_cost_submip: false,
+            root_reduced_cost_submip_nodes: DEFAULT_ROOT_REDUCED_COST_SUBMIP_NODES,
             grouped_heuristics: false,
             ordered_group_cuts: false,
             group_conflict_cuts: false,
@@ -708,6 +716,7 @@ impl Default for NativeOptions {
             root_propagation: true,
             mixed_propagation: false,
             singleton_presolve: true,
+            lp_singleton_columns: false,
             avoid_dominant_components: true,
             cold_start_perturbation: false,
             devex: false,
@@ -5723,6 +5732,12 @@ fn effective_options(s: &NativeOptions) -> Vec<(String, String)> {
     }
     if let Some(limit) = s.root_heuristic_pivot_limit {
         options.push(("root_heuristic_pivot_limit".into(), limit.to_string()));
+    }
+    if s.root_reduced_cost_submip_nodes != DEFAULT_ROOT_REDUCED_COST_SUBMIP_NODES {
+        options.push((
+            "root_reduced_cost_submip_nodes".into(),
+            s.root_reduced_cost_submip_nodes.to_string(),
+        ));
     }
     if s.heuristic_effort > 0. {
         options.push(("heuristic_effort".into(), s.heuristic_effort.to_string()));

@@ -140,12 +140,11 @@ def mps_text(folder, name, digest):
     return gzip.decompress(raw)
 
 
-def native(content, profile, cap):
+def load_native_model(content):
     import lp_ip_craft as lp
     from mps_to_model import parse_mps
 
-    began = time.perf_counter()
-    data, _ = parse_mps(content.decode("ascii"))
+    data, names = parse_mps(content.decode("ascii"))
     fix = lambda v, s: s * math.inf if v is None else v
     model = lp.Model(sense=data["sense"], objective=data["objective"],
                      objective_offset=data["objective_offset"],
@@ -154,6 +153,14 @@ def native(content, profile, cap):
                      row_lower=[fix(v, -1) for v in data["row_lower"]],
                      row_upper=[fix(v, 1) for v in data["row_upper"]],
                      kinds=data["kinds"], **data["matrix"])
+    return model, names["columns"]
+
+
+def native(content, profile, cap):
+    import lp_ip_craft as lp
+
+    began = time.perf_counter()
+    model, _ = load_native_model(content)
     settings = dict(profile)
     settings.setdefault("component_threads", 1)
     settings.setdefault("node_limit", None)
@@ -171,7 +178,9 @@ def native(content, profile, cap):
             "node_cuts_from_root", "node_cuts_expired", "node_cut_exact_work",
             "node_cut_extend_failures")
     if settings.get("mip_diagnostics"):
-        keep += ("mip_search", "mip_search.preprocessing_seconds", "root_stages")
+        keep += ("mip_search", "mip_search.preprocessing_seconds", "root_stages",
+                 "presolve_removed_rows", "presolve_removed_columns",
+                 "lp_singleton_columns", "lp_singleton_fallback")
     return dict(status=result.status, objective=None if audit is None else audit.objective,
                 feasible=None if audit is None else audit.feasible_candidate,
                 bound=result.best_bound, nodes=result.nodes, pivots=result.iterations, wall=wall,

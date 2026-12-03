@@ -417,6 +417,15 @@ pub(crate) fn solve_observed(
             ));
         }
     }
+    if solver.settings.presolve
+        && solver.settings.lp_singleton_columns
+        && !model.is_mip()
+        && start.is_none()
+        && pilot.is_none()
+        && presolve::supported_arithmetic()
+    {
+        return crate::lp_postsolve::solve(solver, model, options, cancel);
+    }
     if !presolve::supported_arithmetic()
         || !solver.settings.presolve
         || (!solver.settings.singleton_presolve

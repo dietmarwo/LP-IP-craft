@@ -857,16 +857,17 @@ fn reduced_cost_search(
     budget: &mut Budget<'_>,
     stats: &mut Stats,
 ) -> Result<()> {
-    const NODE_CAP: u64 = 64;
-    const PIVOT_CAP: u64 = 4096;
     let settings = budget.settings;
-    let nodes = settings.node_limit.map_or(NODE_CAP, |cap| {
-        cap.saturating_sub(stats.nodes).min(NODE_CAP)
+    let node_cap = settings.root_reduced_cost_submip_nodes;
+    let pivot_cap = node_cap.saturating_mul(64);
+    let child_seconds = node_cap as f64 / 64.;
+    let nodes = settings.node_limit.map_or(node_cap, |cap| {
+        cap.saturating_sub(stats.nodes).min(node_cap)
     });
     let pivots = settings
         .root_heuristic_pivot_limit
-        .map_or(PIVOT_CAP, |cap| {
-            cap.saturating_sub(stats.heuristic_pivots).min(PIVOT_CAP)
+        .map_or(pivot_cap, |cap| {
+            cap.saturating_sub(stats.heuristic_pivots).min(pivot_cap)
         });
     if settings.heuristic_lp_calls == 0 || nodes == 0 || pivots == 0 || budget.stop().is_some() {
         return Ok(());
@@ -885,7 +886,7 @@ fn reduced_cost_search(
     let deadline = elapsed
         + settings
             .time_limit_seconds
-            .map_or(1., |t| (0.1 * t).min(1.));
+            .map_or(child_seconds, |t| (0.1 * t).min(child_seconds));
     child.time_limit_seconds = Some(
         settings
             .time_limit_seconds

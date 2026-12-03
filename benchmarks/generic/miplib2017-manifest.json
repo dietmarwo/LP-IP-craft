@@ -1,0 +1,564 @@
+{
+  "schema_version": 1,
+  "reference": {
+    "version": "1.16.0",
+    "revision": "f3f113d",
+    "cap_seconds": 60
+  },
+  "sources": {
+    "benchmark_archive": {
+      "url": "https://miplib.zib.de/downloads/benchmark.zip",
+      "sha256": "c756eefd544d83b31809306b45d3549a1a5b9378e6aa78b68738b1a3b6a418fa"
+    },
+    "benchmark_list": {
+      "url": "https://miplib.zib.de/downloads/benchmark-v2.test",
+      "sha256": "0ee9758dba64bb1689cc121c794ee547992a046bcabe1cce9ea79158375dabd5"
+    },
+    "easy_list": {
+      "url": "https://miplib.zib.de/downloads/easy-v19.test",
+      "sha256": "069d08211724e55f532302c31e2d74b9d36fd06410c9013b9e6369ee06c3b9ed"
+    },
+    "benchmark_metadata": {
+      "url": "https://miplib.zib.de/set_benchmark.html",
+      "sha256": "cbd74ea7d59ff8f2f0214d110aeb9002dcef53fd13dce30526d62a95714f51d2"
+    },
+    "easy_metadata": {
+      "url": "https://miplib.zib.de/set_easy.html",
+      "sha256": "babc508c613a9d4bcfbb5cf1d566c7e1ae5738f2670d3e37247431556b468bd5"
+    }
+  },
+  "easy_instance_url": "https://miplib.zib.de/WebData/instances/{model}.mps.gz",
+  "models": [
+    {
+      "panel": "benchmark",
+      "model": "mik-250-20-75-4",
+      "sha256": "1fa6126895fa59d1c613787ad19bb10e6080a39207224b018a43b95440dca4ef",
+      "group": "mik_250",
+      "objective": -52301.000000000204,
+      "published_optimum": -52301.0,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "ex9",
+      "sha256": "9c7758e2a75cb9270f9b09cbd05a7918acf69a4cba1a6ebc6234cf9bff89164c",
+      "group": "ex9",
+      "objective": 81.0,
+      "published_optimum": 81.0,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "drayage-100-23",
+      "sha256": "4a7040f86a34e90b9f97edf246fa0438d5b4233073ca4955a2399a69b398aeee",
+      "group": "drayage",
+      "objective": 103333.87407302855,
+      "published_optimum": 103333.87407,
+      "split": "tuning"
+    },
+    {
+      "panel": "benchmark",
+      "model": "hypothyroid-k1",
+      "sha256": "489ffe662de76b8dbb93855fc971d383ca27e613ea5805437652efe3a9e9230e",
+      "group": "hypothyroid",
+      "objective": -2851.0,
+      "published_optimum": -2851.0,
+      "split": "tuning"
+    },
+    {
+      "panel": "benchmark",
+      "model": "neos-960392",
+      "sha256": "3d0f5da52b3cd6519ebeb3f9359b457b2425087da1822160514459c050ea3fca",
+      "group": "neos-pseudoapplication-94",
+      "objective": -238.00000000000222,
+      "published_optimum": -238.0,
+      "split": "tuning"
+    },
+    {
+      "panel": "benchmark",
+      "model": "nursesched-sprint02",
+      "sha256": "fadbbaaea74c7070e553a55e4312755c5fcf3e049ebafe7bdfd2c9769fecc8ba",
+      "group": "nursescheduling",
+      "objective": 58.0,
+      "published_optimum": 58.0,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "physiciansched6-2",
+      "sha256": "6936650caa2cb6d19ea4d478a0ad70d6f8348923050c06587f28dbc3237eaa1f",
+      "group": "physiciansched",
+      "objective": 49324.0,
+      "published_optimum": 49324.0,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "neos-3381206-awhea",
+      "sha256": "58d33361a14a26ae1c497a9c8726fb33a699205a9dfad4f6c90e18ba7994db56",
+      "group": "neos-pseudoapplication-105",
+      "objective": 452.9999999999999,
+      "published_optimum": 453.0,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "neos-827175",
+      "sha256": "619ae54cacea544bf4e5916c63a8e1ceaad4f96f8dd9c3823abd7bd22daa8729",
+      "group": "neos-pseudoapplication-87",
+      "objective": 112.00152,
+      "published_optimum": 112.00152,
+      "split": "tuning"
+    },
+    {
+      "panel": "benchmark",
+      "model": "neos-1122047",
+      "sha256": "c11a94d419ca24d5ae42c43c01d6a950211faa90cb1582996a3b4db6ecc5a1d8",
+      "group": "neos-pseudoapplication-46",
+      "objective": 161.0,
+      "published_optimum": 161.0,
+      "split": "tuning"
+    },
+    {
+      "panel": "benchmark",
+      "model": "neos-1582420",
+      "sha256": "39f3bdab0bf6f68d8ff403f30d071e29bbf52bbf3decabf6711069d9ae49d458",
+      "group": "neos-pseudoapplication-10",
+      "objective": 91.0,
+      "published_optimum": 91.0,
+      "split": "tuning"
+    },
+    {
+      "panel": "benchmark",
+      "model": "swath1",
+      "sha256": "05b713125dfdea88f22c1d028a4a4ab081e1d03c31401b302b41025f8b0f844d",
+      "group": "swath",
+      "objective": 379.0712957499996,
+      "published_optimum": 379.07129575,
+      "split": "tuning"
+    },
+    {
+      "panel": "benchmark",
+      "model": "p200x1188c",
+      "sha256": "edf0cc0c502379119a65005b5c9a59ad242211598b1741e7fd9f9376b11bc30f",
+      "group": "pr_product",
+      "objective": 15078.0,
+      "published_optimum": 15078.0,
+      "split": "tuning"
+    },
+    {
+      "panel": "benchmark",
+      "model": "neos-787933",
+      "sha256": "ad0e6c464d271c484cb0c09f2da7717adebc64b01680bcbf98cb636aabac0c45",
+      "group": "neos-pseudoapplication-36",
+      "objective": 30.0,
+      "published_optimum": 30.0,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "neos-860300",
+      "sha256": "d1b2a0a0500834ef6e3a97a6dbfc17c48226c6619056edfedf990e4d83c01504",
+      "group": "neos-pseudoapplication-23",
+      "objective": 3200.9999999999704,
+      "published_optimum": 3201.0,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "neos-3083819-nubu",
+      "sha256": "7e37c23cc5967c52bf9bfb6aa752c74043fde21f31e48bdb67b4f30bb76c39b2",
+      "group": "neos-pseudoapplication-31",
+      "objective": 6307995.996387894,
+      "published_optimum": 6307996.0,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "mc11",
+      "sha256": "55f4d9c9d2022cffeb3e07cd7398753f5aab720f16fa49ab17223375bab83874",
+      "group": "mc",
+      "objective": 11689.0,
+      "published_optimum": 11689.0,
+      "split": "tuning"
+    },
+    {
+      "panel": "benchmark",
+      "model": "irp",
+      "sha256": "c587a00599896816d3edf62c1bbed531c27000b635bcd0b9f913442a232792e7",
+      "group": "irp",
+      "objective": 12159.49283599689,
+      "published_optimum": 12159.492835397,
+      "split": "tuning"
+    },
+    {
+      "panel": "benchmark",
+      "model": "n5-3",
+      "sha256": "48efedf21c4057851a4ef7efc79fbbcbd292b68ee5f6b6a16e904d11ab11bacc",
+      "group": "nxy-z",
+      "objective": 8105.0000000000055,
+      "published_optimum": 8105.0,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "exp-1-500-5-5",
+      "sha256": "6e00da7741d808d331ff37bfcaf498bcc4c57ac24f32622f01047b6bbc7d870f",
+      "group": "exp_and_fc",
+      "objective": 65886.99999999999,
+      "published_optimum": 65887.0,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "nu25-pr12",
+      "sha256": "161c4c89b351d8671ae4e4d7af0fc222e1910e14564419053f22600460ef3236",
+      "group": "nus-prxy",
+      "objective": 53905.0,
+      "published_optimum": 53905.0,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "h80x6320d",
+      "sha256": "da72f2491ab4c7c058074b71a140e12af3c2e87e52e68161f88b2aca8a5f9a23",
+      "group": "fixed-cost-network-flow",
+      "objective": 6382.099049999881,
+      "published_optimum": 6382.099048246,
+      "split": "tuning"
+    },
+    {
+      "panel": "benchmark",
+      "model": "neos-950242",
+      "sha256": "9bd6761fb5f4948a1dbfd22daad64108f76441493a4c731c2325c2d813b41368",
+      "group": "neos-pseudoapplication-72",
+      "objective": 4.0,
+      "published_optimum": 4.0,
+      "split": "tuning"
+    },
+    {
+      "panel": "benchmark",
+      "model": "decomp2",
+      "sha256": "5403484be4c275388edbe3650d7e9683ceadc13a1a3ad22a1a77a5331f0a5148",
+      "group": "decomp2",
+      "objective": -160.0,
+      "published_optimum": -160.0,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "piperout-08",
+      "sha256": "9000694c9a77ac82cebf25a46699a80351800229cc56bfbc4db0c8b6dcfaf39c",
+      "group": "piperout",
+      "objective": 125055.0,
+      "published_optimum": 125055.0,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "neos8",
+      "sha256": "3634f20854022d788ba8e796273cbe029e0d089a2c6c67493179f8b94204e7d3",
+      "group": "neos-pseudoapplication-15",
+      "objective": -3719.0,
+      "published_optimum": -3719.0,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "drayage-25-23",
+      "sha256": "207c00284a4edbe92f1cc11705e47f03156830a804fbaf748e19f7c84103e131",
+      "group": "drayage",
+      "objective": 101282.64701843262,
+      "published_optimum": 101282.647018,
+      "split": "tuning"
+    },
+    {
+      "panel": "benchmark",
+      "model": "neos17",
+      "sha256": "1d50d129c3cbee9e409399314e5a77626811a46c301a2cf2fa2a2e64f65a8ba9",
+      "group": "neos-pseudoapplication-66",
+      "objective": 0.15000257742257742,
+      "published_optimum": 0.1500025774,
+      "split": "tuning"
+    },
+    {
+      "panel": "benchmark",
+      "model": "pg",
+      "sha256": "b4344d7361aca3d0ff039e5de05d2ad38cfe7c9b9b8300fab4573b35821457b2",
+      "group": "pg",
+      "objective": -8674.342607117027,
+      "published_optimum": -8674.34260712,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "binkar10_1",
+      "sha256": "94282c38edd6c83bb6c2d788d823fd82f218218e8e07c98d1d1ab42c1e91039e",
+      "group": "binkar10_1",
+      "objective": 6742.200023999995,
+      "published_optimum": 6742.1998835,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "beasleyC3",
+      "sha256": "37350bc46bdb84a6373e9044eb3d0d65202427fe2bcba64ed282f894699d75dd",
+      "group": "beasley",
+      "objective": 754.0,
+      "published_optimum": 754.0,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "ns1116954",
+      "sha256": "ccd0061033437e38ad6ccb4d1627fae958acaf4f98e1cfd3af6422a77f956b39",
+      "group": "neos-pseudoapplication-51",
+      "objective": 0.0,
+      "published_optimum": 0.0,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "neos-911970",
+      "sha256": "cf9ad35ade0015d140f33ce83a593d76672c09fd8cc30c0539213be7e4a65ebb",
+      "group": "neos-pseudoapplication-70",
+      "objective": 54.760000000000204,
+      "published_optimum": 54.76,
+      "split": "test"
+    },
+    {
+      "panel": "benchmark",
+      "model": "enlight_hard",
+      "sha256": "942168c2126a2a91ae3ec1ededea59bc1af0cad55f94223edf4c03d20e831f66",
+      "group": "enlight",
+      "objective": 36.999999999999986,
+      "published_optimum": 37.0,
+      "split": "test"
+    },
+    {
+      "panel": "easy",
+      "model": "22433",
+      "sha256": "bf1d9bf9427c43e02b1fd93e7e0c8298f71b5c7a6beaa440b58eeb725b6b86f2",
+      "group": "22433",
+      "objective": 21477.0,
+      "published_optimum": 21477.0,
+      "split": "tuning"
+    },
+    {
+      "panel": "easy",
+      "model": "neos-824661",
+      "sha256": "421ce1fbaf46bb6a71145236c63e942278d9dbeaa773fcd44fb8733e0630a9e8",
+      "group": "neos-pseudoapplication-93",
+      "objective": 33.0,
+      "published_optimum": 33.0,
+      "split": "test"
+    },
+    {
+      "panel": "easy",
+      "model": "mkc1",
+      "sha256": "c52697588e9dae981a4add877a63a8cede2c9750aa534a3be89528bbebd108db",
+      "group": "mkc1",
+      "objective": -607.2070000000001,
+      "published_optimum": -607.20703,
+      "split": "test"
+    },
+    {
+      "panel": "easy",
+      "model": "neos-3610173-itata",
+      "sha256": "13a6643667b90e8c2d58da511f72a2e3667c816b91c8880df011cdc9620645c8",
+      "group": "neos-pseudoapplication-91",
+      "objective": 148.0,
+      "published_optimum": 147.99999986,
+      "split": "tuning"
+    },
+    {
+      "panel": "easy",
+      "model": "lectsched-4-obj",
+      "sha256": "abc5a73ee93519c9617d1b1ca4003f773e3b9465c36e7f6255695957c629cd85",
+      "group": "lectsched",
+      "objective": 4.0,
+      "published_optimum": 4.0,
+      "split": "tuning"
+    },
+    {
+      "panel": "easy",
+      "model": "neos18",
+      "sha256": "15d4d9421edddf5211906eb040f00892962991a3d01739b95e10bccd7102fac6",
+      "group": "neos-pseudoapplication-49",
+      "objective": 16.0,
+      "published_optimum": 16.0,
+      "split": "tuning"
+    },
+    {
+      "panel": "easy",
+      "model": "bienst1",
+      "sha256": "3c8ac73f46d6a96eb8349fc2ae52cf2d8457405e00b7e6f5d23be7d796ea7d0f",
+      "group": "bienst1",
+      "objective": 46.75,
+      "published_optimum": 46.7499999999999,
+      "split": "test"
+    },
+    {
+      "panel": "easy",
+      "model": "neos-850681",
+      "sha256": "1bfaecbf16ba2f3a3a9c2ef2c699e10bb8fc531366499369fb4ca9fcec89ad96",
+      "group": "neos-pseudoapplication-12",
+      "objective": 2472.0,
+      "published_optimum": 2472.0,
+      "split": "test"
+    },
+    {
+      "panel": "easy",
+      "model": "neos-585192",
+      "sha256": "4b4a4e887cad8c2c707f683d66e56b3b586c3c1eb8acccba31e189d9dbc481b2",
+      "group": "neos-pseudoapplication-92",
+      "objective": 461.179717296,
+      "published_optimum": 461.1797,
+      "split": "test"
+    },
+    {
+      "panel": "easy",
+      "model": "australia-abs-cta",
+      "sha256": "043f732a48f6e0564ce17acec484d4cf31e0b3710be7ff7a3b809ebc643caaf7",
+      "group": "cta",
+      "objective": 106.90466814284032,
+      "published_optimum": 106.9047,
+      "split": "test"
+    },
+    {
+      "panel": "easy",
+      "model": "acc-tight5",
+      "sha256": "1a57ce43841fb12bfa1cc92a64ddcfaeba38a681e769b054b26a04f336f50415",
+      "group": "acc-tight",
+      "objective": 0.0,
+      "published_optimum": 0.0,
+      "split": "test"
+    },
+    {
+      "panel": "easy",
+      "model": "berlin",
+      "sha256": "9b5abaf46bee9d7c5e8d87abba8856244a4c9dda179bd729d3855195a708cdb7",
+      "group": "berlin",
+      "objective": 1044.0,
+      "published_optimum": 1044.0,
+      "split": "test"
+    },
+    {
+      "panel": "easy",
+      "model": "lectsched-2",
+      "sha256": "afbe5776199fd875e07baa3d7ecbdd61826e6d3a57c746e6e3fd0677df68ee1d",
+      "group": "lectsched",
+      "objective": 0.0,
+      "published_optimum": 0.0,
+      "split": "tuning"
+    },
+    {
+      "panel": "easy",
+      "model": "neos-932721",
+      "sha256": "80e2b0461c1b2f1a49a0da2cab607c5eba76c7dc5302e0c10c5b29eabdb1b0f1",
+      "group": "neos-pseudoapplication-56",
+      "objective": 52030.0,
+      "published_optimum": 52030.0,
+      "split": "tuning"
+    },
+    {
+      "panel": "easy",
+      "model": "ab72-40-100",
+      "sha256": "b6fbab3537fd72e3e0351e0f94b761c53cbb756df8b07a882b21e072747eb237",
+      "group": "ab",
+      "objective": -11186620442.0,
+      "published_optimum": -11186620442.0,
+      "split": "test"
+    },
+    {
+      "panel": "easy",
+      "model": "neos-3045796-mogo",
+      "sha256": "bf2ea9db29fb1fa96a6a94d61b2d532b99129ea28db30258601fc02a5c243d24",
+      "group": "neos-pseudoapplication-22",
+      "objective": -175.0,
+      "published_optimum": -175.0,
+      "split": "test"
+    },
+    {
+      "panel": "easy",
+      "model": "gus-sch",
+      "sha256": "f8b926956968eb9c1c9299cfeeaf36f0bfde3c571e796cb48c9d0b7d3a847ecb",
+      "group": "gus-sch",
+      "objective": -1167.0000000000002,
+      "published_optimum": -1167.0,
+      "split": "test"
+    },
+    {
+      "panel": "easy",
+      "model": "neos-914441",
+      "sha256": "3eea17380727acc37db5820987fcf7875b6d866d96e2714fa18bacb7e33a3d39",
+      "group": "neos-pseudoapplication-75",
+      "objective": 9347771.999999996,
+      "published_optimum": 9347772.0,
+      "split": "test"
+    },
+    {
+      "panel": "easy",
+      "model": "neos-1516309",
+      "sha256": "3e3687c3a3d3dc36588ce71932d59d613896fa641b5a6405e5533f22da223a7e",
+      "group": "neos-pseudoapplication-26",
+      "objective": 35954.0,
+      "published_optimum": 35954.0,
+      "split": "test"
+    },
+    {
+      "panel": "easy",
+      "model": "aligninq",
+      "sha256": "7d655b4838147d1d157c5c1412e6d7e474eacaca991bdffcddb68e5a7e755eac",
+      "group": "aligninq",
+      "objective": 2713.0000000000177,
+      "published_optimum": 2713.0,
+      "split": "tuning"
+    },
+    {
+      "panel": "easy",
+      "model": "supportcase4",
+      "sha256": "94f480d3672ac2b4a0a1aa80e3beef8aa662bb1d2ca855dbbad47dfe6b117d4c",
+      "group": "supportcase4",
+      "objective": 0.0,
+      "published_optimum": 0.0,
+      "split": "test"
+    },
+    {
+      "panel": "easy",
+      "model": "chromaticindex32-8",
+      "sha256": "c71e6cc58c41addbf9e609d164e034400ebf7e70920a799bdb4192ba4d1982a4",
+      "group": "chromaticindex",
+      "objective": 4.0,
+      "published_optimum": 4.0,
+      "split": "tuning"
+    },
+    {
+      "panel": "easy",
+      "model": "aflow30a",
+      "sha256": "ba6520c55a5e7449dfa2f5992b855715470e778f5ec986ce19b9a0ad60b00b61",
+      "group": "aflow",
+      "objective": 1157.9999999999995,
+      "published_optimum": 1158.0,
+      "split": "tuning"
+    },
+    {
+      "panel": "easy",
+      "model": "neos-3075395-nile",
+      "sha256": "2d07be5858c408f093ad542ce1fc42b79a211b64a481c933850efb6ab1759e20",
+      "group": "neos-pseudoapplication-50",
+      "objective": 6021720.0,
+      "published_optimum": 6021720.0,
+      "split": "test"
+    },
+    {
+      "panel": "easy",
+      "model": "neos22",
+      "sha256": "4993dc545f761b6364127e85cea38d81d230960b279c8e3edaad2e9fff4389ff",
+      "group": "neos-pseudoapplication-27",
+      "objective": 779715.0,
+      "published_optimum": 779715.0,
+      "split": "tuning"
+    }
+  ]
+}

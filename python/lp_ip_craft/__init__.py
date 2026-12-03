@@ -124,6 +124,7 @@ class NativeOptions:
     cold_start_perturbation: bool = False
     avoid_dominant_components: bool = True
     singleton_presolve: bool = True
+    lp_singleton_columns: bool = False
     root_propagation: bool = True
     mixed_propagation: bool = False
     root_cuts: bool = False
@@ -173,6 +174,7 @@ class NativeOptions:
     cut_exact_work: int = 4_000_000
     root_heuristics: bool = False
     root_reduced_cost_submip: bool = False
+    root_reduced_cost_submip_nodes: int = 64
     grouped_heuristics: bool = False
     ordered_group_cuts: bool = False
     group_conflict_cuts: bool = False

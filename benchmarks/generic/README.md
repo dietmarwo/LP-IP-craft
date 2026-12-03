@@ -47,6 +47,31 @@ The primal integral averages the relative incumbent-to-reference gap over
 the whole cap, using one before the first incumbent. Traces with dropped
 incumbent events are omitted from this measure.
 
+## MIPLIB 2017 transfer panel
+
+`miplib2017-manifest.json` pins 59 models with optima checked by HiGHS
+1.16.0 within a 1–60 second window. The benchmark-v2 panel has 14 tuning
+and 20 held-out cases. The Easy supplement has 10 tuning and 15 held-out
+cases from different published groups. The manifest records the archive,
+list and member hashes. Benchmark data is downloaded separately.
+
+```sh
+python benchmarks/generic/miplib2017.py fetch /tmp/miplib2017
+python benchmarks/generic/miplib2017.py solve /tmp/miplib2017 \
+    --arms default large_lp stock stock_large_lp highs > modern.jsonl
+python benchmarks/generic/miplib2017.py solve /tmp/miplib2017 --split tuning \
+    --arms highs highs_no_restart highs_no_presolve > modern-ablations.jsonl
+```
+
+`default` and `large_lp` use the native defaults and the named profile,
+respectively. The two `stock` arms also enable one-sided MIP admission,
+matching the earlier transfer runs. Native records include root LP status,
+time and bound, the first accepted candidate, the independently checked
+final incumbent, and the final bound. HiGHS incumbents use the same
+independent check on the original MPS, with check time outside solver
+timings. Shards isolate each solve in a subprocess with its own memory
+and wall limits. The built-in arms run one solver thread.
+
 ## Cold LP diagnosis
 
 `cold_lp.py` relaxes the integrality of the original MPS models. It records
@@ -81,6 +106,13 @@ The table records the profiles used in the MIPLIB experiments.
 before its test-split run. Its measured runs also set
 `restart_fixing_rate = 0.025`, which never fired (0 restarts on all 60
 models, see "Restart" below); the committed profile leaves it out.
+
+The after-#74 checks isolated `branching_score = "highs"`. With the
+PSPLIB pulse formulation and its shared prepass, it proved 16 of 21
+cases in all three 15-second repeats, compared with 14 for stock. It
+also increased the Test 4 control time by 44% and missed one stock proof
+on the held-out MIPLIB 2017 panel at 60 seconds. The score remains an
+explicit setting for search profiles.
 
 ## Results, December 2026
 

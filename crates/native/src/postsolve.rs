@@ -49,7 +49,7 @@ fn exact(value: &Dy) -> Option<f64> {
     (lo == hi).then_some(lo)
 }
 
-fn add_product(value: f64, left: f64, right: f64) -> Option<f64> {
+pub(crate) fn add_product(value: f64, left: f64, right: f64) -> Option<f64> {
     exact(&Dy::from_f64(value)?.add(&Dy::from_f64(left)?.mul(&Dy::from_f64(right)?)?)?)
 }
 
