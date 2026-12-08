@@ -88,6 +88,60 @@ ARMS = {
 }
 
 
+FOUNDATION_ROOT = {
+    'one_sided_mip': True,
+    'gmi_cuts': True,
+    'mir_cuts': True,
+    'flow_cover_cuts': True,
+    'clique_cuts': True,
+    'mixed_integer_cover_cuts': True,
+    'implied_bound_cuts': True,
+    'path_cuts': True,
+    'path_cut_strategy': 'transformed',
+    'probing_affine_bounds': True,
+    'root_cut_time_share': 0.15,
+    'mip_cut_rounds': 32,
+    'mip_cut_limit': 48,
+    'root_cut_smooth_progress': True,
+    'root_cut_propagation': True,
+    'root_cut_progress': 1e-05,
+    'root_cut_family_quota': True,
+    'single_row_cover_cuts': True,
+    'gmi_support_recovery': True,
+}
+
+FOUNDATION_PRIMAL = {
+    'one_sided_mip': True,
+    'feasibility_jump': True,
+    'feasibility_jump_sweep': True,
+    'feasibility_jump_steps': 20000,
+    'preroot_trivial_points': True,
+    'root_random_rounds': 8,
+    'root_heuristics': True,
+    'heuristic_lp_calls': 4,
+    'root_heuristic_pivot_limit': 4096,
+    'heuristic_effort': 0.05,
+    'submip_backoff': True,
+    'full_heuristic_submip': True,
+    'heuristic_shared_work': True,
+    'sweep_neighborhood_repair': True,
+    'root_incumbent_improvement': True,
+}
+
+ARMS.update(
+    foundation_profile={"profile": "foundation", "mip_diagnostics": True},
+    foundation_root=FOUNDATION_ROOT | {"mip_diagnostics": True},
+    foundation_primal=FOUNDATION_PRIMAL | {"mip_diagnostics": True},
+    foundation_combined=FOUNDATION_ROOT | FOUNDATION_PRIMAL
+    | {"mip_diagnostics": True, "mip_plateau_tolerance": 1e-7},
+    foundation_experimental=FOUNDATION_ROOT | FOUNDATION_PRIMAL
+    | {"mip_diagnostics": True, "mip_plateau_tolerance": 1e-7,
+       "path_cover_cuts": True, "path_cut_range_recovery": True,
+       "propagated_row_enumeration": True, "fixed_column_row_folding": True,
+       "root_binary_pump": True},
+)
+
+
 def generate(rng):
     n_bin = rng.randint(3, 14)
     n_int = rng.randint(0, 3)
@@ -303,7 +357,7 @@ def main():
         for arm in args.arms:
             settings = dict(ARMS[arm], component_threads=1, node_limit=20_000)
             r = solve(model, backend="native", options=Options(threads=1),
-                      backend_options=NativeOptions(**settings))
+                      backend_options=settings if "profile" in settings else NativeOptions(**settings))
             key = f"{arm}:{reference}->{r.status}"
             statuses[key] = statuses.get(key, 0) + 1
             for k, v in dict(r.backend.effective_options).items():

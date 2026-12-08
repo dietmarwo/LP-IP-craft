@@ -98,17 +98,32 @@ impl<'a, 's> Meter<'a, 's> {
         self.used
     }
 
+    pub(crate) fn with_duration(mut self, duration: Duration) -> Self {
+        self.duration = duration;
+        self
+    }
+
     pub(crate) fn seconds(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
+    }
+
+    pub(crate) fn violation_progress(&self) -> Option<(usize, usize)> {
+        self.violations
     }
 
     pub(crate) fn clock(&self) -> Result<(), Stop> {
         if self.global.stop().is_some() {
             Err(Stop::Global)
-        } else if self.started.elapsed() >= self.duration {
-            Err(Stop::LocalTime)
         } else {
-            Ok(())
+            #[cfg(feature = "work-budget")]
+            if crate::work_budget::active() {
+                return Ok(());
+            }
+            if self.started.elapsed() >= self.duration {
+                Err(Stop::LocalTime)
+            } else {
+                Ok(())
+            }
         }
     }
 
@@ -121,6 +136,10 @@ impl<'a, 's> Meter<'a, 's> {
         }
         let counter = match work {
             Work::Bookkeeping => {
+                #[cfg(feature = "work-budget")]
+                if !crate::work_budget::charge(crate::WorkKind::Heuristic, entries) {
+                    return Err(Stop::Global);
+                }
                 self.counts.bookkeeping = self.counts.bookkeeping.saturating_add(entries);
                 return Ok(());
             }
@@ -132,6 +151,10 @@ impl<'a, 's> Meter<'a, 's> {
         };
         if entries > self.effort - self.used {
             return Err(Stop::Effort);
+        }
+        #[cfg(feature = "work-budget")]
+        if !crate::work_budget::charge(crate::WorkKind::Heuristic, entries) {
+            return Err(Stop::Global);
         }
         *counter += entries;
         self.used += entries;
@@ -270,6 +293,21 @@ mod tests {
         assert_eq!(no_patience.charge(Work::Scoring, 2), Err(Stop::Effort));
         cancel.cancel();
         assert_eq!(no_patience.ready(), Err(Stop::Global));
+    }
+
+    #[test]
+    fn inactive_work_profile_preserves_the_local_wall_gate() {
+        let settings = NativeOptions::default();
+        let cancel = CancellationToken::default();
+        let budget = Budget {
+            start: Instant::now(),
+            settings: &settings,
+            cancel: &cancel,
+            pivots: 0,
+        };
+        let mut meter = Meter::new(&budget, 4096, 0);
+        meter.started -= Duration::from_secs(1);
+        assert_eq!(meter.ready(), Err(Stop::LocalTime));
     }
 
     #[test]

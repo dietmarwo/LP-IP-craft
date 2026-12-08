@@ -187,6 +187,34 @@ impl Store {
         certified_cuts::select(model, self.bound_cuts.clone(), x, 8, 2)
     }
 
+    pub fn binary_conflicts(&self, model: &Model, budget: &Budget<'_>) -> Vec<(usize, usize)> {
+        let binary = |j: usize| {
+            model.kinds()[j].is_integral()
+                && model.variables().lower[j] == 0.
+                && model.variables().upper[j] == 1.
+        };
+        let mut pairs = Vec::new();
+        for (premise, changes) in self.by_literal.iter().enumerate() {
+            if budget.stop().is_some() {
+                break;
+            }
+            if !binary(premise / 2) {
+                continue;
+            }
+            for change in changes {
+                if binary(change.column)
+                    && change.lower == change.upper
+                    && (change.lower == 0. || change.lower == 1.)
+                {
+                    // The clique cannot contain the active premise together
+                    // with the literal opposite to the implied fixing.
+                    pairs.push((premise ^ 1, 2 * change.column + change.lower as usize));
+                }
+            }
+        }
+        pairs
+    }
+
     /// A fixed literal is the premise. Each implication holds over the
     /// probe's global domain, so the current branch may use it directly.
     pub fn apply(

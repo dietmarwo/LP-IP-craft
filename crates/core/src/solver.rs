@@ -324,7 +324,9 @@ pub struct SolveResult {
     pub duals: Option<Duals>,
     /// A proven bound on the optimal objective in the original sense (a lower
     /// bound when minimizing, an upper bound when maximizing), including the
-    /// offset. `None` unless the backend proves one; never estimated.
+    /// offset. `None` unless the backend establishes a bound valid for the
+    /// original model. A numerical MIP improvement cutoff alone cannot
+    /// establish this bound.
     pub best_bound: Option<f64>,
     /// Branch-and-bound nodes processed.
     pub nodes: u64,

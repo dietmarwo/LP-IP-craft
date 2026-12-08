@@ -412,7 +412,10 @@
               "diagnostics.rational_witness_work": "0",
               "diagnostics.certified_incumbents": "0",
               "diagnostics.objective_lattice": "false",
-              "numeric_threads": "1"
+              "numeric_threads": "1",
+              "affine_flow_covers": "false",
+              "basis_restore_update_limit": "16",
+              "diagnostics.warm_basis_restores": "0"
             },
             "total_seconds": 0.000232525,
             "conversion_seconds": 4.4929e-05,
@@ -826,7 +829,14 @@
               "root_cover_cuts": "0",
               "root_inferred_bounds": "0",
               "singleton_removed_rows": "0",
-              "numeric_threads": "1"
+              "numeric_threads": "1",
+              "affine_flow_covers": "false",
+              "basis_restore_update_limit": "16",
+              "diagnostics.mip_presolve_probe_no_fixing_limit": "0",
+              "diagnostics.mip_presolve_probe_term_limit": "0",
+              "diagnostics.mip_presolve_probe_terms": "0",
+              "diagnostics.warm_basis_restores": "2",
+              "one_sided_mip_fallback": "true"
             },
             "total_seconds": 0.000762628,
             "conversion_seconds": 0.000126154,
@@ -1411,7 +1421,10 @@
               "diagnostics.rational_witness_work": "0",
               "diagnostics.certified_incumbents": "0",
               "diagnostics.objective_lattice": "false",
-              "numeric_threads": "1"
+              "numeric_threads": "1",
+              "affine_flow_covers": "false",
+              "basis_restore_update_limit": "16",
+              "diagnostics.warm_basis_restores": "0"
             },
             "total_seconds": 0.000233737,
             "conversion_seconds": 1.5706000000000002e-05,
@@ -1911,7 +1924,14 @@
               "root_cover_cuts": "0",
               "root_inferred_bounds": "0",
               "singleton_removed_rows": "0",
-              "numeric_threads": "1"
+              "numeric_threads": "1",
+              "affine_flow_covers": "false",
+              "basis_restore_update_limit": "16",
+              "diagnostics.mip_presolve_probe_no_fixing_limit": "0",
+              "diagnostics.mip_presolve_probe_term_limit": "0",
+              "diagnostics.mip_presolve_probe_terms": "0",
+              "diagnostics.warm_basis_restores": "0",
+              "one_sided_mip_fallback": "true"
             },
             "total_seconds": 0.00034296,
             "conversion_seconds": 0.000126014,
@@ -2484,7 +2504,14 @@
             "root_cover_cuts": "0",
             "root_inferred_bounds": "0",
             "singleton_removed_rows": "0",
-            "numeric_threads": "1"
+            "numeric_threads": "1",
+            "affine_flow_covers": "false",
+            "basis_restore_update_limit": "16",
+            "diagnostics.mip_presolve_probe_no_fixing_limit": "0",
+            "diagnostics.mip_presolve_probe_term_limit": "0",
+            "diagnostics.mip_presolve_probe_terms": "0",
+            "diagnostics.warm_basis_restores": "0",
+            "one_sided_mip_fallback": "true"
           },
           "total_seconds": 0.000729037,
           "conversion_seconds": 0.000127559,

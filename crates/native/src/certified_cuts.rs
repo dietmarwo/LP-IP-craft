@@ -17,6 +17,7 @@ use crate::{
     transform::{
         Accumulator, BoundSlack, SimpleBound, Substitution, VariableBound as Vub, cut_row_view,
         flow_bounds as variable_bounds, integer_activity, substitute_columns,
+        substitute_columns_by,
     },
 };
 use lp_ip_craft::{Model, Result};
@@ -42,6 +43,106 @@ pub(crate) struct Stats {
     pub vubs: u64,
     pub path: PathStats,
     pub family_work: Work,
+    pub family_yield: [Yield; crate::cut_effort::FAMILIES.len()],
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Yield {
+    pub attempts: u64,
+    pub offered: u64,
+    pub enclosure_calls: u64,
+    pub enclosure_rejections: u64,
+    pub work_limit_hits: u64,
+    pub conditioning_triggers: u64,
+    pub conditioning_recoveries: u64,
+    pub support_compensations: u64,
+    rejection_counts: [u64; EnclosureRejection::NAMES.len()],
+    recover_conditioning: bool,
+    recover_gmi_support: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum EnclosureRejection {
+    Empty,
+    SupportLimit,
+    CoefficientRange,
+    UnboundedCompensation,
+    Arithmetic,
+}
+
+impl EnclosureRejection {
+    const NAMES: [&str; 5] = [
+        "empty",
+        "support_limit",
+        "coefficient_range",
+        "unbounded_compensation",
+        "arithmetic",
+    ];
+}
+
+impl Yield {
+    pub fn add(&mut self, other: Self) {
+        self.attempts += other.attempts;
+        self.offered += other.offered;
+        self.enclosure_calls += other.enclosure_calls;
+        self.enclosure_rejections += other.enclosure_rejections;
+        self.work_limit_hits += other.work_limit_hits;
+        self.conditioning_triggers += other.conditioning_triggers;
+        self.conditioning_recoveries += other.conditioning_recoveries;
+        self.support_compensations += other.support_compensations;
+        for (left, right) in self.rejection_counts.iter_mut().zip(other.rejection_counts) {
+            *left += right;
+        }
+    }
+
+    pub fn rejection_reasons(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        EnclosureRejection::NAMES
+            .into_iter()
+            .zip(self.rejection_counts)
+    }
+
+    pub fn enclose(
+        &mut self,
+        model: &Model,
+        coefficients: Vec<(usize, Dy)>,
+        rhs: &Dy,
+        family: &'static str,
+    ) -> Option<Cut> {
+        self.enclose_at(model, coefficients, rhs, family, None, 0.)
+    }
+
+    /// Enclose a derivation valid over the feasibility-expanded column box.
+    pub fn enclose_with_bound_margin(
+        &mut self,
+        model: &Model,
+        coefficients: Vec<(usize, Dy)>,
+        rhs: &Dy,
+        family: &'static str,
+        bound_margin: f64,
+    ) -> Option<Cut> {
+        self.enclose_at(model, coefficients, rhs, family, None, bound_margin)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enclose_at(
+        &mut self,
+        model: &Model,
+        coefficients: Vec<(usize, Dy)>,
+        rhs: &Dy,
+        family: &'static str,
+        at: Option<&[f64]>,
+        bound_margin: f64,
+    ) -> Option<Cut> {
+        self.enclosure_calls += 1;
+        match enclose_observed(model, coefficients, rhs, family, self, at, bound_margin) {
+            Ok(cut) => Some(cut),
+            Err(reason) => {
+                self.enclosure_rejections += 1;
+                self.rejection_counts[reason as usize] += 1;
+                None
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -49,6 +150,7 @@ pub(crate) struct PathStats {
     pub aggregates: u64,
     pub affine_slacks: u64,
     pub complements: u64,
+    pub cover_candidates: u64,
     pub work: u64,
 }
 
@@ -57,6 +159,7 @@ impl PathStats {
         self.aggregates += other.aggregates;
         self.affine_slacks += other.affine_slacks;
         self.complements += other.complements;
+        self.cover_candidates += other.cover_candidates;
         self.work += other.work;
     }
 }
@@ -68,6 +171,61 @@ fn exact(v: f64) -> Option<Dy> {
 /// Magnitudes below 2^-37 (about 7e-12) of the largest coefficient may be
 /// dropped, when the box allows compensating for them.
 const TINY_TOP: i64 = -36;
+const MAX_SUPPORT: usize = 1024;
+
+fn enclosing_endpoint(model: &Model, j: usize, upper: bool, margin: f64) -> f64 {
+    if upper {
+        let endpoint = model.variables().upper[j];
+        if margin == 0. {
+            endpoint
+        } else {
+            crate::root::up(endpoint + margin)
+        }
+    } else {
+        let endpoint = model.variables().lower[j];
+        if margin == 0. {
+            endpoint
+        } else {
+            crate::root::down(endpoint - margin)
+        }
+    }
+}
+
+fn sparsify(
+    model: &Model,
+    terms: &mut Vec<(usize, f64)>,
+    bound: &mut Dy,
+    at: &[f64],
+    bound_margin: f64,
+) -> std::result::Result<(), EnclosureRejection> {
+    let excess = terms.len() - MAX_SUPPORT;
+    let mut eligible = Vec::new();
+    for (i, &(j, q)) in terms.iter().enumerate() {
+        let endpoint = enclosing_endpoint(model, j, q < 0., bound_margin);
+        // This floating-point loss only ranks terms. The actual adjustment
+        // uses the exact minimum over a valid bound, independently of `at`.
+        let loss = q * (at[j] - endpoint);
+        if endpoint.is_finite() && loss.is_finite() {
+            eligible.push((i, loss.max(0.), endpoint));
+        }
+    }
+    if eligible.len() < excess {
+        return Err(EnclosureRejection::SupportLimit);
+    }
+    eligible.select_nth_unstable_by(excess - 1, |a, b| {
+        a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0))
+    });
+    for &(i, _, endpoint) in &eligible[..excess] {
+        let minimum = exact(terms[i].1)
+            .zip(exact(endpoint))
+            .and_then(|(coefficient, endpoint)| coefficient.mul(&endpoint))
+            .ok_or(EnclosureRejection::Arithmetic)?;
+        *bound = bound.sub(&minimum).ok_or(EnclosureRejection::Arithmetic)?;
+        terms[i].1 = 0.;
+    }
+    terms.retain(|&(_, q)| q != 0.);
+    Ok(())
+}
 
 /// Converts the exact inequality `Σ c_j x_j <= rhs` to binary64.
 ///
@@ -84,56 +242,89 @@ pub(crate) fn enclose(
     rhs: &Dy,
     family: &'static str,
 ) -> Option<Cut> {
-    let top = coefficients.iter().map(|c| c.1.top()).max()?;
+    enclose_observed(
+        model,
+        coefficients,
+        rhs,
+        family,
+        &mut Yield::default(),
+        None,
+        0.,
+    )
+    .ok()
+}
+
+fn enclose_observed(
+    model: &Model,
+    coefficients: Vec<(usize, Dy)>,
+    rhs: &Dy,
+    family: &'static str,
+    measured: &mut Yield,
+    at: Option<&[f64]>,
+    bound_margin: f64,
+) -> std::result::Result<Cut, EnclosureRejection> {
+    use EnclosureRejection::*;
+    let top = coefficients.iter().map(|c| c.1.top()).max().ok_or(Empty)?;
     let scale = 1 - top;
     let mut bound = rhs.scale2(scale);
     let mut terms = Vec::new();
     let (lower, upper) = (&model.variables().lower, &model.variables().upper);
     for (j, c) in coefficients {
         let c = c.scale2(scale);
-        let compensation = |q: f64| -> Option<Dy> {
-            let delta = exact(q)?.sub(&c)?;
+        let compensation = |q: f64| -> std::result::Result<Dy, EnclosureRejection> {
+            let delta = exact(q).and_then(|value| value.sub(&c)).ok_or(Arithmetic)?;
             if delta.is_zero() {
-                return Some(Dy::zero());
+                return Ok(Dy::zero());
             }
-            let endpoint = if delta.is_positive() {
-                upper[j]
-            } else {
-                lower[j]
-            };
-            delta.mul(&exact(endpoint)?)
+            let endpoint = enclosing_endpoint(model, j, delta.is_positive(), bound_margin);
+            let endpoint = exact(endpoint).ok_or(UnboundedCompensation)?;
+            delta.mul(&endpoint).ok_or(Arithmetic)
         };
         let mut choice = None;
         if c.top() < TINY_TOP {
-            choice = compensation(0.).map(|d| (0., d));
+            choice = compensation(0.).ok().map(|d| (0., d));
         }
-        if choice.is_none() && (lower[j] == 0. || upper[j] == 0.) {
+        if choice.is_none() && bound_margin == 0. && (lower[j] == 0. || upper[j] == 0.) {
             // Rounding toward a zero bound needs no compensation; the other
             // neighbour's is nonnegative (the other bound has that sign).
-            let (down, up) = c.bracket()?;
+            let (down, up) = c.bracket().ok_or(Arithmetic)?;
             choice = Some((if lower[j] == 0. { down } else { up }, Dy::zero()));
         }
         if choice.is_none() {
-            let (down, up) = c.bracket()?;
+            let (down, up) = c.bracket().ok_or(Arithmetic)?;
+            let mut failure = UnboundedCompensation;
             for q in [down, up] {
-                if let Some(d) = compensation(q) {
-                    if choice
-                        .as_ref()
-                        .is_none_or(|(_, old): &(f64, Dy)| d.cmp(old) == Some(Ordering::Less))
+                match compensation(q) {
+                    Ok(d)
+                        if choice.as_ref().is_none_or(|(_, old): &(f64, Dy)| {
+                            d.cmp(old) == Some(Ordering::Less)
+                        }) =>
                     {
-                        choice = Some((q, d));
+                        choice = Some((q, d))
                     }
+                    Err(Arithmetic) => failure = Arithmetic,
+                    _ => {}
                 }
             }
+            if choice.is_none() {
+                return Err(failure);
+            }
         }
-        let (q, d) = choice?;
-        bound = bound.add(&d)?;
+        let (q, d) = choice.ok_or(Arithmetic)?;
+        bound = bound.add(&d).ok_or(Arithmetic)?;
         if q != 0. {
             terms.push((j, q));
         }
     }
-    if terms.is_empty() || terms.len() > 1024 {
-        return None;
+    if terms.is_empty() {
+        return Err(Empty);
+    }
+    if terms.len() > MAX_SUPPORT {
+        let at = at
+            .filter(|_| measured.recover_gmi_support)
+            .ok_or(SupportLimit)?;
+        sparsify(model, &mut terms, &mut bound, at, bound_margin)?;
+        measured.support_compensations += 1;
     }
     let max = terms.iter().map(|t| t.1.abs()).fold(0., f64::max);
     let min = terms
@@ -141,11 +332,28 @@ pub(crate) fn enclose(
         .map(|t| t.1.abs())
         .fold(f64::INFINITY, f64::min);
     if max / min > 1e6 {
-        return None;
+        measured.conditioning_triggers += 1;
+        if !measured.recover_conditioning {
+            return Err(CoefficientRange);
+        }
+        let small = |q: f64| max / q.abs() > 1e6;
+        for &(j, coefficient) in terms.iter().filter(|&&(_, q)| small(q)) {
+            // Dropping q*x increases the RHS by -min(q*x) over the box.
+            let adverse = exact(enclosing_endpoint(model, j, coefficient < 0., bound_margin))
+                .ok_or(UnboundedCompensation)?;
+            let adjustment = exact(coefficient)
+                .and_then(|coefficient| coefficient.mul(&adverse))
+                .ok_or(Arithmetic)?;
+            bound = bound.sub(&adjustment).ok_or(Arithmetic)?;
+        }
+        terms.retain(|&(_, coefficient)| !small(coefficient));
+        let rhs = bound.upper().ok_or(Arithmetic)?;
+        measured.conditioning_recoveries += 1;
+        return Ok(Cut { terms, rhs, family });
     }
-    Some(Cut {
+    Ok(Cut {
         terms,
-        rhs: bound.upper()?,
+        rhs: bound.upper().ok_or(Arithmetic)?,
         family,
     })
 }
@@ -165,6 +373,14 @@ pub(crate) fn append(model: &mut Model, cuts: &[Cut]) -> Result<()> {
     Ok(())
 }
 pub(crate) fn efficacy(c: &Cut, x: &[f64]) -> f64 {
+    #[cfg(feature = "work-budget")]
+    if !crate::work_budget::charge(crate::WorkKind::CutScore, 1) {
+        return f64::NEG_INFINITY;
+    }
+    unmetered_efficacy(c, x)
+}
+
+pub(crate) fn unmetered_efficacy(c: &Cut, x: &[f64]) -> f64 {
     let violation = c.terms.iter().map(|&(j, v)| v * x[j]).sum::<f64>() - c.rhs;
     violation
         / c.terms
@@ -175,6 +391,10 @@ pub(crate) fn efficacy(c: &Cut, x: &[f64]) -> f64 {
             .max(1e-30)
 }
 fn cosine(a: &Cut, b: &Cut) -> f64 {
+    #[cfg(feature = "work-budget")]
+    if !crate::work_budget::charge(crate::WorkKind::CutScore, 1) {
+        return 1.;
+    }
     let (mut i, mut j, mut dot) = (0, 0, 0.);
     while i < a.terms.len() && j < b.terms.len() {
         match a.terms[i].0.cmp(&b.terms[j].0) {
@@ -267,8 +487,16 @@ fn select_with_quota(
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
     let mut out = Vec::new();
     if reserve {
-        let quota = limit / 3;
-        for family in ["gmi", "mir"] {
+        let families: &[&str] = if ranked
+            .iter()
+            .any(|(cut, _)| cut.family == "single_row_cover")
+        {
+            &["single_row_cover", "gmi", "mir"]
+        } else {
+            &["gmi", "mir"]
+        };
+        let quota = limit / (families.len() + 1);
+        for &family in families {
             let target = out.len() + quota;
             for (cut, _) in ranked.iter().filter(|(cut, _)| cut.family == family) {
                 if out.len() >= target {
@@ -383,6 +611,7 @@ fn gmi(
     acc: &mut Accumulator,
     wide: &mut Wide,
     affine_bounds: Option<&[Option<Vub>]>,
+    measured: &mut Yield,
 ) -> Option<(Cut, usize)> {
     let a = model.matrix();
     acc.clear();
@@ -538,22 +767,28 @@ fn gmi(
         }
         acc.drain()
     };
-    Some((enclose(model, terms, &rhs, "gmi")?, affine_slacks))
+    Some((
+        measured.enclose_at(model, terms, &rhs, "gmi", Some(x), 0.)?,
+        affine_slacks,
+    ))
 }
 struct FlowArc {
     flow: usize,
     gate: usize,
     weight: f64,
+    lower: f64,
     flow_limit: Dy,
+    off_reduction: Dy,
     capacity: f64,
+    capacity_reduction: f64,
     activity: f64,
 }
 
 /// A row and its VUBs imply `Σ w ≤ d + s`, with `s ≥ 0` and
-/// `0 ≤ w_j ≤ U_j y_j`. For any cover C with `λ = Σ_C U - d > 0`,
-/// `Σ_C w + Σ_C (U_j - λ)^+ (1 - y_j) ≤ d + s`. If any positive
-/// lifting term is active, the missing capacity pays for all such terms
-/// and at least one λ. With no active lifting, the capacity row suffices.
+/// `0 ≤ w_j ≤ U_j − D_j (1 − y_j)`. For a cover C with `λ = Σ_C U - d > 0`,
+/// `Σ_C w + Σ_C (D_j - λ)^+ (1 - y_j) ≤ d + s`. If any positive lifting
+/// term is active, the sum of the remaining capacity reductions pays for
+/// at least one λ. With no active lifting, the capacity row suffices.
 /// Arbitrary nonnegative, possibly unbounded capacity slack is allowed.
 #[allow(clippy::too_many_arguments)]
 fn flow_covers(
@@ -600,8 +835,11 @@ fn flow_covers(
                                     flow: j,
                                     gate: link.binary,
                                     weight: c,
+                                    lower: 0.,
+                                    off_reduction: flow_limit.clone(),
                                     flow_limit,
                                     capacity,
+                                    capacity_reduction: capacity,
                                     activity: c * x[j],
                                 });
                                 continue;
@@ -652,7 +890,8 @@ fn flow_covers(
                     .iter()
                     .map(|&j| {
                         let a = &arcs[j];
-                        a.activity + (a.capacity - (capacity - d)).max(0.) * (1. - x[a.gate])
+                        a.activity
+                            + (a.capacity_reduction - (capacity - d)).max(0.) * (1. - x[a.gate])
                     })
                     .sum::<f64>()
                     - d
@@ -661,7 +900,11 @@ fn flow_covers(
                     continue;
                 }
                 stats.candidates += 1;
-                if let Some(cut) = flow_cover_row(model, &arcs, cover, &slack, &available, acc) {
+                let measured = &mut stats.family_yield[3];
+                measured.attempts += 1;
+                if let Some(cut) =
+                    flow_cover_row(model, &arcs, cover, &slack, &available, acc, measured)
+                {
                     output.push(cut);
                 } else {
                     stats.rejected += 1;
@@ -678,6 +921,7 @@ fn flow_cover_row(
     slack: &[(usize, f64)],
     available: &Dy,
     acc: &mut Accumulator,
+    measured: &mut Yield,
 ) -> Option<Cut> {
     let excess = cover
         .iter()
@@ -696,8 +940,15 @@ fn flow_cover_row(
     let mut lifted = false;
     for &j in cover {
         let arc = &arcs[j];
-        acc.add(arc.flow, &exact(arc.weight)?)?;
-        let lifting = arc.flow_limit.sub(&excess)?;
+        let weight = exact(arc.weight)?;
+        if arc.lower != 0. {
+            let (coefficient, offset) = SimpleBound::lower(arc.lower)?.expand(weight)?;
+            acc.add(arc.flow, &coefficient)?;
+            rhs = rhs.sub(&offset)?;
+        } else {
+            acc.add(arc.flow, &weight)?;
+        }
+        let lifting = arc.off_reduction.sub(&excess)?;
         if lifting.is_positive() {
             acc.add(arc.gate, &lifting.neg())?;
             rhs = rhs.sub(&lifting)?;
@@ -705,7 +956,7 @@ fn flow_cover_row(
         }
     }
     if lifted {
-        enclose(model, acc.drain(), &rhs, "flow_cover")
+        measured.enclose(model, acc.drain(), &rhs, "flow_cover")
     } else {
         None
     }
@@ -755,13 +1006,21 @@ fn mir_base_terms(
     vubs: &[Option<Vub>],
     acc: &mut Accumulator,
 ) -> Option<MirBase> {
+    mir_base_image(
+        model,
+        x,
+        substitute_columns(row_terms, side, vubs, Some(x), acc)?,
+    )
+}
+
+fn mir_base_image(model: &Model, x: &[f64], image: Substitution) -> Option<MirBase> {
     let Substitution {
         columns,
         slacks,
         side: mut beta,
         scale,
         binary_scales,
-    } = substitute_columns(row_terms, side, vubs, Some(x), acc)?;
+    } = image;
     let mut terms = Vec::new();
     for (j, c) in columns {
         let integer = model.kinds()[j].is_integral();
@@ -799,6 +1058,7 @@ fn mir(
     budget: &Budget<'_>,
     cap: u64,
     acc: &mut Accumulator,
+    measured: &mut Yield,
 ) -> Option<Cut> {
     acc.clear();
     let d = exact(divisor)?.mul_int(&base.scale)?;
@@ -850,7 +1110,7 @@ fn mir(
             }
         }
     }
-    enclose(model, acc.drain(), &rhs, "mir")
+    measured.enclose(model, acc.drain(), &rhs, "mir")
 }
 impl MirBase {
     /// Replace z by width - z in an integer coordinate with two finite
@@ -881,10 +1141,17 @@ fn transformed_path_cuts(
     output: &mut Vec<Cut>,
     stats: &mut Stats,
     probe_bounds: &[(usize, Vub)],
+    feasibility: f64,
 ) {
     let before = rational::work();
+    let settings = budget.settings;
+    let widened = settings.tolerance_aware_path_cuts();
+    let margin = widened.then(|| exact(feasibility)).flatten();
+    if widened && margin.is_none() {
+        return;
+    }
     let links = crate::transform::closest_bounds(model, x, budget, cap, probe_bounds);
-    if let Some(links) = links {
+    if let Some(mut links) = links {
         if !probe_bounds.is_empty() {
             stats.probe_affine_selected += links
                 .iter()
@@ -893,94 +1160,135 @@ fn transformed_path_cuts(
                 .count() as u64;
         }
         stats.vubs = links.iter().filter(|bound| bound.is_some()).count() as u64;
-        path_cmir::visit(model, x, &links, budget, cap, |terms, side, depth| {
-            if budget.stop().is_some() || rational::work() >= cap {
-                return;
+        if widened {
+            for link in &mut links {
+                *link = relaxed_bound(*link, feasibility);
             }
-            stats.path.aggregates += u64::from(depth > 1);
-            let Some(mut base) = mir_base_terms(model, terms, side.clone(), x, &links, acc) else {
-                return;
-            };
-            stats.path.affine_slacks += base
-                .terms
-                .iter()
-                .filter(|(_, _, term)| matches!(term, MirTerm::Slack(_)))
-                .count() as u64;
-            let Some(scale) = Dy::from_int(base.scale.clone()).upper() else {
-                return;
-            };
-            let mut candidates: Vec<_> = base
-                .terms
-                .iter()
-                .enumerate()
-                .filter_map(|(index, (c, integer, term))| {
-                    let MirTerm::Column(j, _) = term else {
-                        return None;
-                    };
-                    let fraction = (x[*j] - x[*j].round()).abs();
-                    let d = c.upper()?.abs() / scale;
-                    (*integer && fraction > 1e-6 && d.is_finite() && d > 1e-6).then_some((
-                        index,
-                        d,
-                        fraction * d,
-                    ))
-                })
-                .collect();
-            candidates.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
-            let mut divisors = vec![1.];
-            for d in candidates
-                .iter()
-                .map(|&(_, d, _)| d)
-                .chain(base.vub_divisors.iter().copied())
-            {
-                if !divisors.contains(&d) {
-                    divisors.push(d);
-                    if divisors.len() == 6 {
-                        break;
-                    }
-                }
-            }
-            let mut best = None::<(Cut, f64)>;
-            let mut preferred = divisors.get(1).copied().unwrap_or(1.);
-            let mut attempt = |base: &MirBase, divisor: f64| {
+        }
+        path_cmir::visit(
+            model,
+            x,
+            &links,
+            budget,
+            cap,
+            margin.as_ref(),
+            |terms, side, depth| {
                 if budget.stop().is_some() || rational::work() >= cap {
-                    return false;
+                    return;
                 }
-                stats.candidates += 1;
-                let Some(mut cut) = mir(model, base, divisor, budget, cap, acc) else {
-                    stats.rejected += 1;
-                    return false;
+                stats.path.aggregates += u64::from(depth > 1);
+                let Some(image) = substitute_columns(terms, side.clone(), &links, Some(x), acc)
+                else {
+                    return;
                 };
-                let score = efficacy(&cut, x);
-                if score > 1e-6 && best.as_ref().is_none_or(|(_, old)| score > *old) {
-                    cut.family = "path";
-                    best = Some((cut, score));
-                    true
-                } else {
-                    false
-                }
-            };
-            for divisor in divisors {
-                if attempt(&base, divisor) {
-                    preferred = divisor;
-                }
-            }
-            for (index, _, _) in candidates.into_iter().take(4) {
-                if budget.stop().is_some() || rational::work() >= cap {
-                    break;
-                }
-                if base.complement(model, index).is_some() {
-                    stats.path.complements += 1;
-                    attempt(&base, preferred);
-                    if base.complement(model, index).is_none() {
-                        break;
+                let mut best = None::<(Cut, f64)>;
+                if settings.path_cover_cuts && depth > 1 && rational::work() < cap {
+                    let measured = &mut stats.family_yield[2];
+                    for project in [false, true] {
+                        if budget.stop().is_some() || rational::work() >= cap {
+                            break;
+                        }
+                        if let Some(mut cut) = crate::mixed_cover::transformed_cover(
+                            model, x, &image, project, acc, measured,
+                        ) {
+                            stats.path.cover_candidates += 1;
+                            let score = efficacy(&cut, x);
+                            if best.as_ref().is_none_or(|(_, old)| score > *old) {
+                                cut.family = "path";
+                                best = Some((cut, score));
+                            }
+                        }
                     }
                 }
-            }
-            if let Some((cut, _)) = best {
-                output.push(cut);
-            }
-        });
+                let Some(mut base) = mir_base_image(model, x, image) else {
+                    if let Some((cut, _)) = best {
+                        output.push(cut);
+                    }
+                    return;
+                };
+                stats.path.affine_slacks += base
+                    .terms
+                    .iter()
+                    .filter(|(_, _, term)| matches!(term, MirTerm::Slack(_)))
+                    .count() as u64;
+                let Some(scale) = Dy::from_int(base.scale.clone()).upper() else {
+                    return;
+                };
+                let mut candidates: Vec<_> = base
+                    .terms
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, (c, integer, term))| {
+                        let MirTerm::Column(j, _) = term else {
+                            return None;
+                        };
+                        let fraction = (x[*j] - x[*j].round()).abs();
+                        let d = c.upper()?.abs() / scale;
+                        (*integer && fraction > 1e-6 && d.is_finite() && d > 1e-6).then_some((
+                            index,
+                            d,
+                            fraction * d,
+                        ))
+                    })
+                    .collect();
+                candidates.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+                let mut divisors = vec![1.];
+                for d in candidates
+                    .iter()
+                    .map(|&(_, d, _)| d)
+                    .chain(base.vub_divisors.iter().copied())
+                {
+                    if !divisors.contains(&d) {
+                        divisors.push(d);
+                        if divisors.len() == 6 {
+                            break;
+                        }
+                    }
+                }
+                let mut preferred = divisors.get(1).copied().unwrap_or(1.);
+                let mut attempt = |base: &MirBase, divisor: f64| {
+                    if budget.stop().is_some() || rational::work() >= cap {
+                        return false;
+                    }
+                    stats.candidates += 1;
+                    let measured = &mut stats.family_yield[2];
+                    measured.attempts += 1;
+                    let Some(mut cut) = mir(model, base, divisor, budget, cap, acc, measured)
+                    else {
+                        stats.rejected += 1;
+                        return false;
+                    };
+                    let score = efficacy(&cut, x);
+                    if score > 1e-6 && best.as_ref().is_none_or(|(_, old)| score > *old) {
+                        cut.family = "path";
+                        best = Some((cut, score));
+                        true
+                    } else {
+                        false
+                    }
+                };
+                for divisor in divisors {
+                    if attempt(&base, divisor) {
+                        preferred = divisor;
+                    }
+                }
+                for (index, _, _) in candidates.into_iter().take(4) {
+                    if budget.stop().is_some() || rational::work() >= cap {
+                        break;
+                    }
+                    if base.complement(model, index).is_some() {
+                        stats.path.complements += 1;
+                        attempt(&base, preferred);
+                        if base.complement(model, index).is_none() {
+                            break;
+                        }
+                    }
+                }
+                if let Some((cut, _)) = best {
+                    output.push(cut);
+                }
+            },
+        );
     }
     stats.path.work = rational::work() - before;
 }
@@ -1143,7 +1451,9 @@ fn path_cuts(
                         break 'starts;
                     }
                     stats.candidates += 1;
-                    match mir(model, &base, divisor, budget, cap, acc) {
+                    let measured = &mut stats.family_yield[2];
+                    measured.attempts += 1;
+                    match mir(model, &base, divisor, budget, cap, acc, measured) {
                         Some(mut c) => {
                             c.family = "path";
                             output.push(c);
@@ -1234,13 +1544,246 @@ fn mir_rows(
                     break 'rows;
                 }
                 stats.candidates += 1;
+                let measured = &mut stats.family_yield[1];
+                measured.attempts += 1;
                 match base
                     .as_ref()
-                    .and_then(|b| mir(model, b, divisor, budget, cap, acc))
+                    .and_then(|b| mir(model, b, divisor, budget, cap, acc, measured))
                 {
                     Some(c) => output.push(c),
                     None => stats.rejected += 1,
                 }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn single_row_mir(
+    model: &Model,
+    row: usize,
+    point: &[f64],
+    mut base: MirBase,
+    budget: &Budget<'_>,
+    cap: u64,
+    acc: &mut Accumulator,
+    measured: &mut Yield,
+) -> Option<Cut> {
+    let scale = Dy::from_int(base.scale.clone()).upper()?;
+    let mut ranked: Vec<_> = base
+        .terms
+        .iter()
+        .enumerate()
+        .filter_map(|(k, (weight, integer, term))| {
+            let MirTerm::Column(j, _) = term else {
+                return None;
+            };
+            let fraction = (point[*j] - point[*j].round()).abs();
+            let divisor = weight.upper()?.abs() / scale;
+            (*integer && fraction > 1e-6 && divisor.is_finite() && divisor > 1e-6).then_some((
+                k,
+                divisor,
+                fraction * divisor,
+            ))
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+    let raw = mir_divisors(model, row, true);
+    let mut divisors = vec![1.];
+    let transformed = ranked.iter().take(4).map(|entry| entry.1);
+    let rescaled = ranked
+        .iter()
+        .take(2)
+        .flat_map(|entry| [entry.1 / 2., entry.1 * 2.]);
+    for d in transformed
+        .chain(base.vub_divisors.iter().take(3).copied())
+        .chain(rescaled)
+        .chain(raw)
+    {
+        if d.is_finite() && d > 1e-6 && !divisors.contains(&d) && divisors.len() < 12 {
+            divisors.push(d);
+        }
+    }
+    let mut best = None::<(Cut, f64, f64)>;
+    let mut attempt = |base: &MirBase, divisor: f64, best: &mut Option<(Cut, f64, f64)>| {
+        if budget.stop().is_some() || rational::work() >= cap {
+            return;
+        }
+        measured.attempts += 1;
+        if let Some(cut) = mir(model, base, divisor, budget, cap, acc, measured) {
+            let score = efficacy(&cut, point);
+            if score > 1e-6 && best.as_ref().is_none_or(|(_, old, _)| score > *old) {
+                *best = Some((cut, score, divisor));
+            }
+        }
+    };
+    for divisor in divisors {
+        attempt(&base, divisor, &mut best);
+    }
+    let preferred = best
+        .as_ref()
+        .map_or_else(|| ranked.first().map_or(1., |entry| entry.1), |v| v.2);
+    for (k, _, _) in ranked.into_iter().take(2) {
+        if base.complement(model, k).is_some() {
+            attempt(&base, preferred, &mut best);
+            if base.complement(model, k).is_none() {
+                break;
+            }
+        }
+    }
+    best.map(|(cut, _, _)| cut)
+}
+
+fn relaxed_bound(link: Option<Vub>, feasibility: f64) -> Option<Vub> {
+    let mut link = link?;
+    link.offset = crate::root::up(link.offset + feasibility);
+    link.offset.is_finite().then_some(link)
+}
+
+/// Compare a lifted cover with c-MIR on each oriented source row. The cover
+/// also tries a projection onto the bound sides leaving nonnegative residuals.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn single_row_cuts(
+    model: &Model,
+    x: &[f64],
+    budget: &Budget<'_>,
+    cap: u64,
+    feasibility: f64,
+    source_only: bool,
+    acc: &mut Accumulator,
+    probe_bounds: &[(usize, Vub)],
+    measured: &mut Yield,
+    output: &mut Vec<Cut>,
+) {
+    let links = if source_only {
+        crate::transform::source_bound_sides(model, x, budget, cap, feasibility)
+    } else {
+        crate::transform::closest_bound_sides(model, x, budget, cap, probe_bounds)
+    };
+    let Some(links) = links else { return };
+    let Some(row_margin) = exact(feasibility) else {
+        return;
+    };
+    let relaxed_link = |link| relaxed_bound(link, feasibility);
+    let a = model.matrix();
+    let mut terms = Vec::new();
+    let fractional: Vec<_> = x
+        .iter()
+        .enumerate()
+        .map(|(j, &value)| model.kinds()[j].is_integral() && (value - value.round()).abs() > 1e-9)
+        .collect();
+    for i in 0..model.m() {
+        if budget.stop().is_some() || rational::work() >= cap {
+            break;
+        }
+        let range = a.pattern.indptr[i]..a.pattern.indptr[i + 1];
+        if range.is_empty() || range.len() > 1_024 {
+            continue;
+        }
+        // Integer rounding cannot strengthen this LP point when all the
+        // integer coordinates of its bound-substituted row are integral.
+        if !range.clone().any(|k| {
+            let j = a.pattern.indices[k];
+            fractional[j]
+                || [links.lower[j], links.upper[j]]
+                    .into_iter()
+                    .flatten()
+                    .any(|link| fractional[link.binary])
+        }) {
+            rational::charge(range.len());
+            continue;
+        }
+        for (sign, rhs) in [(1., model.rows().upper[i]), (-1., -model.rows().lower[i])] {
+            // The public checker accepts rows within the feasibility
+            // tolerance. Relax each input side before an exact cover or
+            // rounding step can magnify a tolerated activity difference.
+            let Some(side) = exact(rhs).and_then(|value| value.add(&row_margin)) else {
+                continue;
+            };
+            if budget.stop().is_some() || rational::work() >= cap {
+                return;
+            }
+            rational::charge(range.len());
+            terms.clear();
+            terms.extend(range.clone().filter_map(|k| {
+                let value = a.values[k];
+                (value != 0.)
+                    .then(|| exact(sign * value).map(|c| (a.pattern.indices[k], c)))
+                    .flatten()
+            }));
+            let mut best = None::<(Cut, f64)>;
+            let mut consider = |c: Option<Cut>| {
+                if let Some(mut cut) = c {
+                    let score = efficacy(&cut, x);
+                    if score > 1e-6 && best.as_ref().is_none_or(|(_, old)| score > *old) {
+                        if !source_only {
+                            cut.family = "single_row_cover";
+                        }
+                        best = Some((cut, score));
+                    }
+                }
+            };
+            if let Some(image) = substitute_columns_by(
+                &terms,
+                side.clone(),
+                |j, coefficient| {
+                    let link = if source_only {
+                        links.source_link(model, x, j, coefficient, feasibility)
+                    } else {
+                        links.closest[j]
+                    };
+                    relaxed_link(link)
+                },
+                Some(x),
+                acc,
+            ) {
+                if source_only {
+                    measured.attempts += 1;
+                    consider(crate::mixed_cover::source_binary_cover(
+                        model,
+                        x,
+                        &image,
+                        feasibility,
+                        acc,
+                        measured,
+                    ));
+                } else {
+                    consider(crate::mixed_cover::transformed_cover(
+                        model, x, &image, false, acc, measured,
+                    ));
+                    consider(mir_base_image(model, x, image).and_then(|base| {
+                        single_row_mir(model, i, x, base, budget, cap, acc, measured)
+                    }));
+                }
+            }
+            if !source_only && budget.stop().is_none() && rational::work() < cap {
+                if let Some(image) = substitute_columns_by(
+                    &terms,
+                    side,
+                    |j, c| {
+                        relaxed_link(if c.is_positive() {
+                            links.lower[j]
+                        } else {
+                            links.upper[j]
+                        })
+                    },
+                    Some(x),
+                    acc,
+                ) {
+                    consider(crate::mixed_cover::transformed_cover(
+                        model, x, &image, true, acc, measured,
+                    ));
+                    consider(mir_base_image(model, x, image).and_then(|base| {
+                        single_row_mir(model, i, x, base, budget, cap, acc, measured)
+                    }));
+                }
+            }
+            if let Some((cut, _)) = best {
+                #[cfg(feature = "decision-capture")]
+                if source_only {
+                    crate::decision_capture::stage4_source(&[(i, sign, 1.)], &cut);
+                }
+                output.push(cut);
             }
         }
     }
@@ -1282,6 +1825,7 @@ pub(crate) struct Separation<'a> {
     pub probe_bounds: &'a [(usize, Vub)],
     pub feasibility: f64,
     pub allocations: Option<Work>,
+    pub aggregate_eligible: bool,
 }
 
 /// Separates GMI cuts from the optimal tableau and MIR cuts from every row,
@@ -1303,6 +1847,7 @@ pub(crate) fn separate(
         probe_bounds,
         feasibility,
         allocations,
+        aggregate_eligible,
     } = separation;
     let Some(rows) = cut_row_view(model, feasibility) else {
         return (Vec::new(), Stats::default());
@@ -1312,6 +1857,9 @@ pub(crate) fn separate(
     let mut stats = Stats::default();
     let mut output = Vec::new();
     let settings = budget.settings;
+    stats.family_yield[2].recover_conditioning =
+        settings.path_cut_range_recovery && settings.path_cut_strategy == "transformed";
+    stats.family_yield[0].recover_gmi_support = settings.gmi_support_recovery;
     let active = |family: usize, enabled: bool| {
         enabled && allocations.is_none_or(|allocations| allocations[family] > 0)
     };
@@ -1326,8 +1874,88 @@ pub(crate) fn separate(
     let path = active(2, settings.path_cuts);
     let flow = active(3, settings.flow_cover_cuts);
     let mixed = active(4, settings.mixed_integer_cover_cuts);
+    let single_row = active(5, settings.single_row_cover_cuts);
+    let cover_supported = feasibility < crate::cut_effort::STAGE4_FEASIBILITY_LIMIT;
+    let source = cover_supported && active(6, settings.source_binary_cover_cuts);
+    let aggregated = aggregate_eligible && active(7, settings.aggregated_cover_cuts);
     let mut acc = Accumulator::new(model.n());
     let mut wide = Wide::new(model.n());
+    let legacy_families = [families[0], families[1], path, flow, mixed, single_row]
+        .into_iter()
+        .filter(|&enabled| enabled)
+        .count() as u64;
+    let mut remaining_families = legacy_families + u64::from(source) + u64::from(aggregated);
+    for (family, enabled) in [(6, source), (7, aggregated)] {
+        if !enabled || budget.stop().is_some() {
+            continue;
+        }
+        let before = rational::work();
+        let first = output.len();
+        let cover_cap = limit(
+            family,
+            before + cap.saturating_sub(before) / remaining_families,
+        );
+        remaining_families -= 1;
+        if cover_cap <= before {
+            continue;
+        }
+        if family == 6 {
+            single_row_cuts(
+                model,
+                x,
+                budget,
+                cover_cap,
+                feasibility,
+                true,
+                &mut acc,
+                &[],
+                &mut stats.family_yield[family],
+                &mut output,
+            );
+        } else {
+            stats.family_yield[family] = crate::mixed_cover::separate_aggregation(
+                model,
+                x,
+                budget,
+                cover_cap,
+                feasibility,
+                &mut output,
+            );
+        }
+        stats.family_yield[family].offered = (output.len() - first) as u64;
+        stats.family_yield[family].work_limit_hits = stats.family_yield[family]
+            .work_limit_hits
+            .max(u64::from(rational::work() >= cover_cap));
+        stats.family_work[family] = rational::work() - before;
+        stats.candidates += stats.family_yield[family].attempts;
+    }
+    if single_row {
+        let combined = path || flow || mixed || families.iter().any(|&v| v);
+        let before = rational::work();
+        let cover_cap = limit(
+            5,
+            if combined {
+                before + cap.saturating_sub(before) / 4
+            } else {
+                cap
+            },
+        );
+        single_row_cuts(
+            model,
+            x,
+            budget,
+            cover_cap,
+            feasibility,
+            false,
+            &mut acc,
+            probe_bounds,
+            &mut stats.family_yield[5],
+            &mut output,
+        );
+        stats.family_yield[5].work_limit_hits += u64::from(rational::work() >= cover_cap);
+        stats.family_work[5] = rational::work() - before;
+        stats.candidates += stats.family_yield[5].attempts;
+    }
     let ordinary_cap =
         if mixed && allocations.is_none() && (path || flow || families.iter().any(|&v| v)) {
             cap - cap / 5
@@ -1341,22 +1969,26 @@ pub(crate) fn separate(
     };
     let transformed = path && settings.path_cut_strategy == "transformed";
     if transformed && generic_cap > 0 && path_cmir::eligible(model, x) {
+        let before = rational::work();
         let path_cap = if families.iter().any(|&active| active) {
-            generic_cap / 3
+            before + generic_cap.saturating_sub(before) / 3
         } else {
             generic_cap
         };
+        let path_cap = limit(2, path_cap);
         transformed_path_cuts(
             model,
             x,
             budget,
-            limit(2, path_cap),
+            path_cap,
             &mut acc,
             &mut output,
             &mut stats,
             probe_bounds,
+            feasibility,
         );
-        stats.family_work[2] = rational::work();
+        stats.family_yield[2].work_limit_hits += u64::from(rational::work() >= path_cap);
+        stats.family_work[2] = rational::work() - before;
     }
     let before_gmi = rational::work();
     if families[0] {
@@ -1389,6 +2021,8 @@ pub(crate) fn separate(
                 continue;
             };
             stats.candidates += 1;
+            let measured = &mut stats.family_yield[0];
+            measured.attempts += 1;
             if let Some((c, slacks)) = gmi(
                 model,
                 pivot,
@@ -1399,6 +2033,7 @@ pub(crate) fn separate(
                 &mut acc,
                 &mut wide,
                 affine_bounds.as_deref(),
+                measured,
             ) {
                 stats.affine_gmi_rows += u64::from(slacks > 0);
                 stats.affine_gmi_slacks += slacks as u64;
@@ -1407,6 +2042,7 @@ pub(crate) fn separate(
                 stats.rejected += 1;
             }
         }
+        stats.family_yield[0].work_limit_hits += u64::from(rational::work() >= gmi_cap);
     }
     stats.gmi_work = rational::work() - before_gmi;
     stats.family_work[0] = stats.gmi_work;
@@ -1430,6 +2066,7 @@ pub(crate) fn separate(
             &mut output,
             &mut stats,
         );
+        stats.family_yield[1].work_limit_hits += u64::from(rational::work() >= mir_cap);
         stats.family_work[1] = rational::work() - before_mir;
     }
     let before_path = rational::work();
@@ -1446,6 +2083,7 @@ pub(crate) fn separate(
             &mut output,
             &mut stats,
         );
+        stats.family_yield[2].work_limit_hits += u64::from(rational::work() >= path_cap);
         stats.family_work[2] = rational::work() - before_path;
     }
     if flow {
@@ -1461,19 +2099,43 @@ pub(crate) fn separate(
             &mut output,
             &mut stats,
         );
+        stats.family_yield[3].work_limit_hits += u64::from(rational::work() >= flow_cap);
         stats.flow_work = rational::work() - before;
         stats.family_work[3] = stats.flow_work;
     }
     if mixed {
         let before = rational::work();
         let mixed_cap = limit(4, cap);
-        let cover =
-            crate::mixed_cover::separate(model, x, budget, feasibility, mixed_cap, &mut acc);
+        let cover = crate::mixed_cover::separate(
+            model,
+            x,
+            budget,
+            feasibility,
+            mixed_cap,
+            &mut acc,
+            &mut stats.family_yield[4],
+        );
+        stats.family_yield[4].work_limit_hits += u64::from(rational::work() >= mixed_cap);
         stats.candidates += cover.len() as u64;
         stats.family_work[4] = rational::work() - before;
         output.extend(cover);
     }
     stats.work = rational::work();
+    if settings.mip_diagnostics {
+        for cut in &output {
+            if let Some(index) = crate::cut_effort::FAMILIES
+                .iter()
+                .position(|&f| f == cut.family)
+                .filter(|&index| index < 6)
+            {
+                stats.family_yield[index].offered += 1;
+            }
+        }
+    }
+    #[cfg(feature = "decision-capture")]
+    if settings.source_binary_cover_cuts || settings.aggregated_cover_cuts {
+        crate::decision_capture::stage4_cuts("offered", &output, x);
+    }
     let selection = settings.mip_diagnostics.then(std::time::Instant::now);
     let chosen = if settings.root_cut_family_quota && families == [true, true] {
         select_with_quota(model, output, x, cut_limit, max_terms, true)
@@ -1489,6 +2151,162 @@ pub(crate) mod tests {
     use super::*;
     use crate::*;
     use lp_ip_craft::{Bounds, CsrMatrix, ModelData, VariableKind};
+
+    #[test]
+    fn single_row_cover_keeps_a_point_with_a_tolerated_mixed_row_residual() {
+        let m = Model::new(ModelData {
+            objective: vec![0., -1., 0., 0.],
+            objective_offset: 0.,
+            sense: Sense::Minimize,
+            variables: Bounds::new(vec![0., 0., 0., 3.5], vec![1., 4., 3., 5.]),
+            rows: Bounds::new(vec![f64::NEG_INFINITY], vec![14. - 1e-9]),
+            matrix: CsrMatrix::from_dense(1, 4, &[-9., 8., -5., 6.]).unwrap(),
+            kinds: vec![
+                VariableKind::Binary,
+                VariableKind::Integer,
+                VariableKind::Continuous,
+                VariableKind::Continuous,
+            ],
+        })
+        .unwrap();
+        let options = Options::default();
+        let witness = [0., 1., 3., 3.5];
+        assert!(
+            check::evaluate(&m, &witness, &options.tolerances)
+                .unwrap()
+                .feasible_candidate
+        );
+        let settings = NativeOptions::default();
+        let cancel = CancellationToken::default();
+        let budget = Budget {
+            settings: &settings,
+            cancel: &cancel,
+            start: Instant::now(),
+            pivots: 0,
+        };
+        rational::reset_work();
+        let mut cuts = Vec::new();
+        single_row_cuts(
+            &m,
+            &[0., 0.5, 3., 3.6],
+            &budget,
+            settings.cut_exact_work,
+            options.tolerances.feasibility,
+            false,
+            &mut Accumulator::new(m.n()),
+            &[],
+            &mut Yield::default(),
+            &mut cuts,
+        );
+        for cut in cuts {
+            let activity: f64 = cut.terms.iter().map(|&(j, a)| a * witness[j]).sum();
+            assert!(activity <= cut.rhs + 1e-10, "{cut:?}");
+        }
+    }
+
+    #[test]
+    fn single_row_cover_preserves_small_affine_and_mixed_slices() {
+        use crate::{CancellationToken, NativeOptions, local_mip::Rng};
+        use std::time::Instant;
+
+        let options = NativeOptions::default();
+        let cancel = CancellationToken::default();
+        let mut rng = Rng(0xf3a7_6212);
+        let weights = [-4., -2., -1., 1., 2., 4.];
+        let mut generated = 0;
+        for _ in 0..1_500 {
+            let coeff: [f64; 4] = std::array::from_fn(|_| weights[rng.index(weights.len())]);
+            let side = rng.index(24) as f64 - 9.;
+            let slope = (rng.index(4) + 1) as f64;
+            let offset = rng.index(3) as f64;
+            let m = Model::new(ModelData {
+                sense: lp_ip_craft::Sense::Minimize,
+                objective: vec![0.; 4],
+                objective_offset: 0.,
+                variables: Bounds::new(vec![0.; 4], vec![1., 1., 3., 5.]),
+                kinds: vec![
+                    VariableKind::Binary,
+                    VariableKind::Binary,
+                    VariableKind::Integer,
+                    VariableKind::Continuous,
+                ],
+                matrix: CsrMatrix::from_dense(
+                    2,
+                    4,
+                    &[coeff[0], coeff[1], coeff[2], coeff[3], -slope, 0., 0., 1.],
+                )
+                .unwrap(),
+                rows: Bounds::new(vec![f64::NEG_INFINITY; 2], vec![side, offset]),
+            })
+            .unwrap();
+            let interval = |x: [f64; 3]| {
+                let remaining = side - (coeff[0] * x[0] + coeff[1] * x[1] + coeff[2] * x[2]);
+                let cap = (slope * x[0] + offset).min(5.);
+                if coeff[3] > 0. {
+                    (0., cap.min(remaining / coeff[3]))
+                } else {
+                    (0_f64.max(remaining / coeff[3]), cap)
+                }
+            };
+            let sample = [
+                (rng.index(3) + 1) as f64 / 4.,
+                (rng.index(3) + 1) as f64 / 4.,
+                (rng.index(11) + 1) as f64 / 4.,
+            ];
+            let (low, high) = interval(sample);
+            if high < low {
+                continue;
+            }
+            let point = [sample[0], sample[1], sample[2], (low + high) * 0.5];
+            let budget = Budget {
+                settings: &options,
+                cancel: &cancel,
+                start: Instant::now(),
+                pivots: 0,
+            };
+            rational::reset_work();
+            let mut cuts = Vec::new();
+            single_row_cuts(
+                &m,
+                &point,
+                &budget,
+                500_000,
+                Options::default().tolerances.feasibility,
+                false,
+                &mut Accumulator::new(m.n()),
+                &[],
+                &mut Yield::default(),
+                &mut cuts,
+            );
+            generated += cuts.len();
+            for a in [0., 1.] {
+                for b in [0., 1.] {
+                    for c in [0., 1., 2., 3.] {
+                        let (lo, hi) = interval([a, b, c]);
+                        if hi < lo {
+                            continue;
+                        }
+                        for d in [lo, hi] {
+                            let p = [a, b, c, d];
+                            for cut in &cuts {
+                                let sum = cut.terms.iter().fold(Dy::zero(), |sum, &(j, value)| {
+                                    sum.add(
+                                        &exact(value).unwrap().mul(&exact(p[j]).unwrap()).unwrap(),
+                                    )
+                                    .unwrap()
+                                });
+                                assert_ne!(
+                                    sum.cmp(&exact(cut.rhs).unwrap()),
+                                    Some(Ordering::Greater)
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(generated >= 20, "checked {generated} cuts");
+    }
 
     #[test]
     fn mir_divisor_selection_reaches_late_integer_slack_within_the_same_cap() {
@@ -2012,6 +2830,7 @@ pub(crate) mod tests {
                 probe_bounds: &[],
                 feasibility: Options::default().tolerances.feasibility,
                 allocations: None,
+                aggregate_eligible: false,
             },
         )
         .0
@@ -2116,6 +2935,7 @@ pub(crate) mod tests {
                 &mut acc,
                 &mut Wide::new(m.n()),
                 None,
+                &mut Yield::default(),
             ) {
                 valid(&m, &[c], 3);
                 found += 1;
@@ -2157,6 +2977,7 @@ pub(crate) mod tests {
                 &mut Accumulator::new(3),
                 &mut Wide::new(3),
                 Some(&links),
+                &mut Yield::default(),
             )
             .unwrap();
             assert_eq!(slacks, 1);
@@ -2296,6 +3117,7 @@ pub(crate) mod tests {
                 probe_bounds: &[],
                 feasibility: Options::default().tolerances.feasibility,
                 allocations: None,
+                aggregate_eligible: false,
             },
         );
         assert!(stats.path.aggregates > 0 && stats.path.affine_slacks > 0);
@@ -2549,6 +3371,7 @@ pub(crate) mod tests {
                     &mut acc,
                     &mut Wide::new(m.n()),
                     None,
+                    &mut Yield::default(),
                 )
                 .map(|(cut, _)| cut);
                 if let Some(theirs) = theirs {
@@ -2564,9 +3387,17 @@ pub(crate) mod tests {
                     rational::reset_work();
                     let theirs =
                         reference::mir(&m, row, 1., divisor, &x, &old_vubs, &budget, 100_000_000);
-                    let ours = base
-                        .as_ref()
-                        .and_then(|b| mir(&m, b, divisor, &budget, 100_000_000, &mut acc));
+                    let ours = base.as_ref().and_then(|b| {
+                        mir(
+                            &m,
+                            b,
+                            divisor,
+                            &budget,
+                            100_000_000,
+                            &mut acc,
+                            &mut Yield::default(),
+                        )
+                    });
                     if let Some(theirs) = theirs {
                         proportional(ours.as_ref().expect("dyadic MIR rejected"), &theirs);
                         compared[1] += 1;
@@ -2631,6 +3462,128 @@ pub(crate) mod tests {
             vec![(3, Dy::from_f64(1e-300).unwrap())]
         );
     }
+    #[test]
+    fn enclosure_counts_one_terminal_reason_per_failed_candidate() {
+        let n = 1_025;
+        let mut lower = vec![0.; n];
+        let mut upper = vec![1.; n];
+        lower[0] = f64::NEG_INFINITY;
+        upper[0] = f64::INFINITY;
+        let m = model(
+            vec![0.; n],
+            vec![VariableKind::Continuous; n],
+            lower,
+            upper,
+            vec![],
+            vec![],
+            vec![],
+        );
+        let one = exact(1.).unwrap();
+        let mut stats = Yield::default();
+        let inexact = one.add(&one.scale2(-60)).unwrap();
+        let inputs = [
+            (vec![], one.clone()),
+            ((0..n).map(|j| (j, one.clone())).collect(), one.clone()),
+            (vec![(1, one.clone()), (2, one.scale2(-24))], one.clone()),
+            (vec![(0, inexact)], one.clone()),
+            (vec![(1, one.clone())], one.scale2(9_000)),
+        ];
+        for (terms, rhs) in inputs {
+            assert!(stats.enclose(&m, terms, &rhs, "gmi").is_none());
+        }
+        assert!(
+            stats
+                .enclose(&m, vec![(0, one.clone())], &one, "gmi")
+                .is_some()
+        );
+        let mut total = Yield::default();
+        total.add(stats);
+        assert_eq!((total.enclosure_calls, total.enclosure_rejections), (6, 5));
+        assert_eq!(
+            total
+                .rejection_reasons()
+                .map(|(_, value)| value)
+                .collect::<Vec<_>>(),
+            [1; 5]
+        );
+    }
+
+    #[test]
+    fn conditioning_recovery_preserves_the_exact_adverse_box_endpoint() {
+        let small = 2_f64.powi(-24);
+        for upper in [2., f64::INFINITY] {
+            let m = model(
+                vec![0.; 2],
+                vec![VariableKind::Continuous; 2],
+                vec![0.; 2],
+                vec![2., upper],
+                vec![],
+                vec![],
+                vec![],
+            );
+            let coefficients = vec![(0, exact(1.).unwrap()), (1, exact(-small).unwrap())];
+            let rhs = exact(1. - 2. * small).unwrap();
+            assert!(enclose(&m, coefficients.clone(), &rhs, "gmi").is_none());
+            let mut measured = Yield {
+                recover_conditioning: true,
+                ..Yield::default()
+            };
+            let cut = measured.enclose(&m, coefficients, &rhs, "gmi");
+            assert_eq!(measured.conditioning_triggers, 1);
+            if upper.is_finite() {
+                let cut = cut.unwrap();
+                assert_eq!(cut.terms, [(0, 1.)]);
+                assert_eq!(cut.rhs, 1.);
+                assert!(efficacy(&cut, &[1., 2.]) <= 0.);
+                assert_eq!(measured.conditioning_recoveries, 1);
+            } else {
+                assert!(cut.is_none());
+                assert_eq!(measured.conditioning_recoveries, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn dense_gmi_recovery_drops_only_terms_with_finite_exact_compensation() {
+        let n = MAX_SUPPORT + 2;
+        let mut lower = vec![0.; n];
+        let mut upper = vec![4.; n];
+        lower[0] = f64::NEG_INFINITY;
+        lower[1] = 2.;
+        upper[2] = 3.;
+        let m = model(
+            vec![0.; n],
+            vec![VariableKind::Continuous; n],
+            lower,
+            upper,
+            vec![],
+            vec![],
+            vec![],
+        );
+        let coefficients: Vec<_> = (0..n)
+            .map(|j| (j, exact(if j == 2 { -1. } else { 1. }).unwrap()))
+            .collect();
+        let rhs = exact(5.).unwrap();
+        let mut point = vec![1.; n];
+        point[0] = 0.;
+        point[1] = 2.;
+        point[2] = 3.;
+        assert!(enclose(&m, coefficients.clone(), &rhs, "gmi").is_none());
+        let mut measured = Yield {
+            recover_gmi_support: true,
+            ..Yield::default()
+        };
+        let row = measured
+            .enclose_at(&m, coefficients, &rhs, "gmi", Some(&point), 0.)
+            .unwrap();
+        assert_eq!(measured.support_compensations, 1);
+        assert_eq!(measured.enclosure_rejections, 0);
+        assert_eq!(row.terms.len(), MAX_SUPPORT);
+        assert_eq!(row.terms[0], (0, 1.));
+        assert_eq!(row.terms[1], (3, 1.));
+        assert_eq!(row.rhs, 6.);
+    }
+
     #[test]
     fn exact_box_compensation_protects_tiny_dropped_terms_and_negative_variables() {
         let m = model(

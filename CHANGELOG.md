@@ -13,7 +13,178 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+### Changed
+
+- Feasibility Jump maintains improving endpoint moves on mixed, constant-cost
+  unit-domain models. Lower and upper row violations receive separate penalties.
+- The optional binary feasibility pump can project on a compact objective face
+  before root cut generation and repair a rounded point with unit-coefficient
+  cardinality constraints. The native solver checks the recovered point in
+  original coordinates before using it as an incumbent.
+- Full MIP presolve under the certified policy merges folded rows before
+  substituting equal or complementary binary columns. The solver restores
+  and checks results in the original coordinates.
+- Validate MIP incumbents against original rows after same-coordinate root
+  and tree rewrites, before replacing an incumbent or updating its cutoff.
+- Stage 6 can complete a private assignment's continuous variables against
+  original rows and independently check the resulting incumbent.
+- Serial finite-domain MIP can try a bounded integer resplit after a failed
+  child LP, with both children carrying the inherited verified bound.
+- Checked all-integer objective bounds account for nonunit coefficient spacing.
+- A checked root-separation bound can close an integer-objective MIP at an
+  independently certified incumbent without a second root LP.
+- Stage 6 reuses clique deductions inside private neighborhoods and counts
+  fixings only when propagation may reach the batch target.
+- Warm LP reoptimization reuses the current primal values when a changed
+  nonbasic bound leaves its active endpoint in place.
+
 ### Added
+
+- Opt-in `boolean_feasibility` tries a bounded, pure-Rust Boolean search
+  for an independently checked incumbent on short-row binary models.
+- Opt-in `early_mip_feasibility` uses sparse presolve and probing before a
+  private solve for finite pure-integer models with constant objectives.
+  It certifies the restored point in original coordinates and debits shared
+  limits before fallback. The option requires the `highs-layers` build.
+
+- The experimental HiGHS parity harness computes the root analytic center in
+  Rust and traces RENS propagation, LP reoptimization, and sibling recovery.
+- The Stage 6 differential harness follows all three RENS launches on
+  lectsched-2, enumerates binary rows in the third child and checks the
+  returned incumbent against the original model.
+
+- Opt-in `stage6_endpoint_learning` tests a general integer endpoint against
+  fixed values before launching Stage 6 neighborhoods. Deductions stay
+  within the private heuristic and candidates are checked against original rows.
+
+- Opt-in `checked_start_root_proof` tries a bounded improving-region proof
+  from an original-model certified start. Inconclusive attempts fall back to
+  the general solver within the remaining budget.
+
+- Opt-in `stage6_primal_portfolio` tries a propagation-guided relaxation
+  neighborhood for a first incumbent in the general finite, two-sided MIP
+  tree. Candidates go through the original-model incumbent checks.
+  Rust, Python and `lp-ip.solve/1` expose the option. It also recognizes
+  complete edge-coloring assignments and can close them with a bounded
+  block proof and a checked full coloring. Sparse small-integer objectives can
+  use a bounded feasibility search at a verified original LP bound.
+  Recognized linked objective carriers and small binary activation sets can
+  try the verified level from a budgeted first search.
+
+- Opt-in `certified_active_face_repair` lets the certified incumbent policy
+  repair improving candidates after a rational witness rejects a row or
+  bound. The correction verifies the original model and shares its exact
+  arithmetic budget. Rust, Python and `lp-ip.solve/1` expose the option.
+
+- The opt-in `stage5_branching` option uses directional reliability and live
+  probe scores in the general MIP tree. Rust, Python and `lp-ip.solve/1`
+  expose the option.
+
+- The opt-in `source_binary_cover_cuts` and `aggregated_cover_cuts` options
+  add exact root separation on transformed single rows and row pairs.
+  The Rust, Python, and solve worker interfaces expose both controls.
+- The opt-in `stage3_presolve` MIP profiles add bounded short-row enumeration,
+  reversible fixed and binary-gate column reductions, and probing-based
+  strengthening. Rust, Python and `lp-ip.solve/1` expose the same profiles.
+
+- Opt-in `root_incumbent_rounds` strengthens the serial MIP root with checked
+  incumbent cutoffs, scoped deductions and bounded LP reoptimization. The
+  restart and presolve controls support comparison runs.
+  `root_reduced_cost_conflicts` adds an optional global bound proof from
+  propagated reduced-cost exclusions. Both options are off by default and
+  exposed in Rust, Python and `lp-ip.solve/1`.
+
+- The experimental native MIP setting `incumbent_policy="numerical"`
+  uses a numerical improvement threshold after original-model verification
+  of a snapped candidate or rational completion. Rust, Python and
+  `lp-ip.solve/1` expose the setting. The default is `certified`.
+  Diagnostics distinguish verified primal endpoints, numerical cutoffs,
+  policy fallbacks and closure reasons.
+
+- The opt-in `foundation` profile selects the measured general MIP root
+  and primal settings. It is available via `NativeOptions::foundation()`
+  in Rust and by name in Python's `solve` and `solve_batch`.
+
+- Optional reliability branching now admits probes under the same
+  matrix-size-weighted work budget as scalable branching, including models
+  above the old dimension limits.
+
+- Opt-in `propagated_row_enumeration` uses exact integer propagation on
+  short-row assignments to tighten presolve bounds. It applies a bound
+  only if it holds for every surviving assignment to the selected columns.
+- Opt-in `fixed_column_row_folding` shifts fixed contributions into
+  exactly representable row sides and preserves the original coordinates.
+- Opt-in `root_binary_pump` uses signed linear distance for binary targets
+  and gives the pump first use of the root heuristic budget without an incumbent.
+
+- Opt-in sweep-neighborhood repair and root incumbent improvement use the
+  shared MIP heuristic pivot allowance. Improvements may come from a sparse
+  integer flip or swap, RINS, or RENS.
+- Experimental `single_row_cover_cuts` compares exact lifted covers and
+  c-MIR after substituting simple and binary-controlled variable bounds in
+  both orientations of a root row. The derivation carries the feasibility
+  margin through both the source row and the affine bound rows.
+
+- An opt-in Feasibility Jump sweep samples violated rows before and after the
+  root LP. It caches column moves, charges work to the presolved matrix size
+  and checks proposed points on the original model.
+
+- Root cut diagnostics count each enclosure rejection by its terminal cause.
+  They also record how many generic cuts of each family were selected before
+  each round's LP reoptimization.
+
+- Experimental GMI support recovery drops low-loss terms from oversized
+  cuts and adjusts the side with exact compensation over the root box.
+
+- Optional trivial starts and propagated randomized rounding add checked
+  candidates before and after the root LP, respectively. A trivial start and
+  a presolved feasibility sweep can contribute to the same pre-root search.
+
+- Experimental shared heuristic work charges root and tree LP-based primal
+  searches to one fraction of the pivots earned by the regular LP solves.
+
+- The optional dual and dominated-column fixes can run on admitted open
+  boxes. Monotone fixes require a finite legal target. Singleton folding
+  revisits rows when a later fixing exposes another exact singleton.
+
+- Experimental presolve uses exact fixed-column sums to recover singleton
+  rows. The root clique table can include conflicts proved by binary probes.
+
+- Experimental root zero-half cuts round exact sums of sparse binary row
+  sides, including three-row odd-cycle aggregates.
+
+- Opt-in transformed path cuts can recover coefficient-range rejections
+  with exact box compensation or compare lifted covers with c-MIR from
+  multirow aggregates. Both variants carry the input feasibility margins.
+
+- An experimental RENS and RINS profile runs presolve and root cuts inside
+  bounded neighborhoods.
+
+- Root diagnostics report enclosure attempts and reoptimized cut activity by
+  family. The root progress check can use smoothed certified bounds.
+
+- Root-only measurement visits every independent component root within the
+  shared limit.
+
+- Independent components can opt into separate root cut loops. One-sided
+  models can opt into conservative root fixing and probing.
+
+- Queued-node basis restoration can try a configurable number of stable
+  updates before discarding the factorization.
+
+- Experimental Feasibility Jump can run before the root LP under a
+  finite effort budget.
+
+- Experimental binary root fix-and-propagate search uses checked
+  candidates, reversible decisions, and a finite work allowance.
+
+- The general root cut loop can use a fraction of the solve time limit.
+
+- The presolve-only MIP probe accepts fixing-patience, propagation-work
+  and solve-time-share controls.
+
+- Opt-in `root_only` finishes the general MIP root and reports its checked
+  point and bound without solving branch descendants.
 
 - The frozen 59-model MIPLIB 2017 benchmark records source hashes, the
   group-based split and root and incumbent diagnostics for each solve.
@@ -53,8 +224,6 @@ such as (#5) are pull requests.
 - Opt-in `mip_plateau_tolerance` can close nodes within an absolute
   objective gap of a certified incumbent. A bounded retry can certify
   the incumbent on its original integer face.
-- Opt-in `adaptive_cut_effort` shares the root exact-work budget by
-  selected cut efficacy and stops a family after two unproductive rounds.
 - Opt-in entering-column FTRAN reach seeded by the matrix column support.
 - Opt-in dominated-column dual presolve for certified binary exchanges.
 - Retained root dual bounds for incumbent-preserving binary fixings
@@ -298,6 +467,9 @@ such as (#5) are pull requests.
 
 ### Fixed
 
+- A certified incumbent closed by `mip_plateau_tolerance` reports numerical
+  optimality when its certified gap is within the normal objective tolerance.
+
 - GMI, MIR, path c-MIR and cover cuts read the sides of rows with only
   integer terms within the feasibility tolerance, as presolve has since
   0.33.0. Before, a side stored as `14.999999999` was rounded down to 14,
@@ -344,6 +516,12 @@ such as (#5) are pull requests.
   is now measured from the independently checked incumbent in that case.
 
 ### Changed
+
+- The default MIP driver retries checked one-sided admission after a
+  finite-box admission error. `one_sided_mip_fallback` controls the retry.
+
+- Root separation can stop early when its certified bound reaches a
+  certified incumbent under the requested plateau tolerance.
 
 - The native report omits inactive zero-valued plateau, recovery, staged
   separation, mixed cover and reduced-cost root search diagnostics.

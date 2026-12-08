@@ -64,3 +64,9 @@ cargo test -p lp-ip-craft-native --locked
 ```
 
 MIT license.
+
+
+The numerical incumbent cutoff threshold adapts HiGHS 1.16.0
+`HighsMipSolverData::computeNewUpperLimit` at revision
+`f3f113d230429a8c0014b12ab0dd1a3847e58c55`. See the included
+[HiGHS MIT notice](LICENSE-HiGHS).

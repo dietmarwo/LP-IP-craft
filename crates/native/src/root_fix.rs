@@ -243,6 +243,10 @@ pub(crate) fn probe(
         if peers.iter().any(|&i| i != j && bounds.lower[i] > 0.) {
             continue;
         }
+        #[cfg(feature = "work-budget")]
+        if !crate::work_budget::charge(crate::WorkKind::Probe, 1) {
+            break;
+        }
         alternate.lower[j] = other;
         alternate.upper[j] = other;
         lp.set_bound(j, other, other)?;
@@ -399,3 +403,10 @@ fn retained_root_bounds_follow_the_certified_cutoff_in_both_senses() {
         assert!(bounds.tighten(&tightened, &[0., 1.], 1.).is_none());
     }
 }
+
+// The opt-in root path works in original column and objective coordinates. A
+// retained dual can be checked again on any descendant of its source box,
+// provided that the current cutoff is no weaker than its source cutoff.
+mod scoped;
+pub use scoped::{Deduction, DeductionReason, RootDeductionReplay, replay_root_deductions};
+pub(crate) use scoped::{RootDeductions, cutoff_bound, improving_cutoff, lattice_bound};

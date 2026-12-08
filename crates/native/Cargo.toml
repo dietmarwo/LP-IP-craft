@@ -21,7 +21,53 @@ basis-replay = ["kernel-profile"]
 local-mip-bench = []
 # Writes search decisions to LPIP_DECISION_FILE for exact external checks.
 decision-capture = []
+# Deterministic serial work limits for differential tests.
+work-budget = []
+# Development only: a caller can supply a comparison LP engine.
+simplex-ab = ["work-budget"]
+# Opt-in Rust layers for differential testing against pinned HiGHS.
+highs-layers = []
 
 [dependencies]
 lp-ip-craft = { path = "../core", version = "0.34.0" }
 rayon = "=1.12.0"
+
+[[example]]
+name = "stage0_cutoff"
+required-features = ["decision-capture"]
+
+[[example]]
+name = "serial_primal_replay"
+required-features = ["decision-capture"]
+
+[[example]]
+name = "highs_layers_scale"
+required-features = ["highs-layers"]
+
+[[example]]
+name = "highs_layers_factor"
+required-features = ["highs-layers"]
+
+[[example]]
+name = "highs_layers_dual"
+required-features = ["highs-layers"]
+
+[[example]]
+name = "highs_layers_ray"
+required-features = ["highs-layers"]
+
+[[example]]
+name = "highs_layers_sweep"
+required-features = ["highs-layers"]
+
+[[example]]
+name = "highs_layers_doubleton"
+required-features = ["highs-layers"]
+
+[[example]]
+name = "highs_layers_domain"
+required-features = ["highs-layers"]
+
+[[example]]
+name = "highs_layers_search"
+required-features = ["highs-layers"]

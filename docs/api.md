@@ -19,9 +19,18 @@ call Python during optimization.
 |---|---:|---|
 | time_limit_seconds | None | Whole-call cooperative budget after validation |
 | node_limit | 100000 | MIP relaxations processed; None removes the limit |
+| one_sided_mip_fallback | true | Retry checked one-sided admission after a finite-box admission error, using the remaining time budget. |
+| root_only | false | Run the general MIP root and return a checked incumbent and conservative bound at the first queued child. Time, pivot and node limits still apply. |
 | mip_relative_gap, mip_absolute_gap | None | Opt-in positive MIP gap stops; zero requests full search; see below |
+| incumbent_policy | certified | Set to `numerical` to opt in to numerical incumbent improvement cutoffs for MIPs |
 | mip_plateau_tolerance | None | Opt-in absolute tolerance for pruning against a certified incumbent; zero disables |
-| adaptive_cut_effort | false | Allocate root cut work by selected efficacy per exact arithmetic operation |
+| stage3_presolve | off | Opt in to bounded extra MIP presolve. See [presolve profiles](#additional-mip-presolve-profiles). |
+| mip_probe_patience, mip_probe_terms, mip_probe_time_share | 0 | Optional limits on presolve-only probing. Stop after consecutive trials without a fixing, before the next trial after a term budget, or after a share of the solve time budget. |
+| root_cut_time_share | 0 | Optional share of the whole solve limit available to root separation, including clique rounds, reoptimization and restart presolve |
+| root_cut_smooth_progress | false | Judge root separation stagnation from smoothed movement of the best conservative bound. Also allows root cut propagation between ordinary rounds. |
+| preroot_jump_effort | 0 | Opt-in Feasibility Jump after MIP presolve and before the root LP. Independently checks the seed before submitting it. |
+| fix_propagate_effort, fix_propagate_backtracks | 0, 128 | Opt-in binary root heuristic with a work allowance and a bounded number of backtracks. |
+| local_mip_effort | 0 | Work allowance for the existing root LocalMIP heuristic. |
 | adaptive_root | false | Select bounded GMI/MIR separation for eligible general MIPs |
 | integer_equality_presolve | false | Propagate integer residues certified on short equality rows |
 | integral_slack_reduction | false | Try an exact proof on an eligible common-slack mixed-integer model |
@@ -31,11 +40,17 @@ call Python during optimization.
 | dual_tolerance | 1e-7 | Independent LP dual acceptance threshold |
 | max_factor_entries | 4000000 | Stored LU plus eta entries of one basis factorization; a fresh factorization above it is `Unsupported` |
 | refactor_interval | 256 | Maximum updates before rebuilding; work/fill policies can rebuild sooner |
+| basis_restore_update_limit | 16 | Maximum stable replacements when restoring a queued basis within the refactor and fill limits |
 | steepest_edge | true | Dual steepest-edge pricing; false prices by largest infeasibility |
 | presolve | true | Substitute root-fixed columns; drop free rows and feasible empty rows |
 | redundant_rows | true | Also drop rows conservatively implied by the root variable box |
 | redundant_row_min_ratio | 1.0 | Scan redundancy only if m/n >= this ratio; zero forces scanning |
 | node_reoptimization | true | Start children from the parent basis; false starts every node from the slack basis |
+| stage5_branching | false | Use directional reliability and live probe scores in the general MIP tree |
+| stage6_primal_portfolio | false | Use a propagation-guided relaxation neighborhood to find a first incumbent in the general finite, two-sided MIP tree. Candidates go through the original-model incumbent checks. |
+| early_mip_feasibility | false | With the `highs-layers` build feature, try private presolve, probing and search on a cold single-threaded pure-integer model with finite bounds and a constant objective. |
+| boolean_feasibility | false | Try bounded Boolean incumbent discovery on a cold, serial binary MIP with short integral rows after column presolve. |
+| certified_active_face_repair | false | Under the certified policy, try exact correction on an improving candidate after a row or box rejection. Requires rational certification and a finite certified incumbent. Allows eight calls per search and 500,000 charged limb operations per call, within the shared witness budget. |
 | mip_diagnostics | false | Bounded observational MIP search trace in existing backend metadata; see [diagnostic contract](packing-ftran-mip-diagnostics/DIAGNOSTICS.md) |
 | mip_trace_limit | 256 | Retained trace events, 0..4096; summaries remain available at zero |
 | incumbent_heuristic | true | Root/uncertified-incumbent rounding and at most 64 unit moves per candidate |
@@ -63,6 +78,89 @@ Independent solves can also use external threads/processes; choose a component
 worker cap appropriate to the total CPU and memory budget. Node controls have
 no effect on an LP; the node count remains zero. A primal start is evaluated
 only for a MIP; an LP start has `start_status="rejected"`.
+
+## Optional MIP primal portfolio
+
+`boolean_feasibility` uses exact Boolean clauses from rows with at most eight
+nonzero integer coefficients after column presolve. The search learns clauses
+from conflicts and uses at most two seconds or one fifth of the remaining
+finite solve time, whichever is smaller. It also caps work and clause storage.
+The solver restores an assignment and checks it against the original model
+before submitting it as an internal start. The MIP solver owns all final
+statuses and bounds. Existing cold structural solvers get priority. Rust,
+Python and the job worker expose the same option.
+
+`early_mip_feasibility` requires the certified incumbent policy and presolve.
+The private trial restores a candidate to original coordinates and verifies its
+feasibility before closing at the constant objective bound. An inconclusive
+trial charges its work and elapsed time before the ordinary solve continues.
+The Rust, Python and job-worker options use the same name.
+
+`stage6_primal_portfolio` tries to find a first incumbent from a fractional
+LP point at the root of the general MIP tree. If no incumbent has been found,
+it can try again on a queued node after at least 32 further tree nodes. It
+propagates tentative integer fixings and reoptimizes the restricted LP.
+Promising restrictions can seed a small MIP. The parent search uses only
+candidates that pass its original-model incumbent checks.
+
+The parent search allows up to two attempts. Each attempt allows up to 24
+dive LPs and four restricted MIPs. The first two restricted MIPs have
+caps of 32 and 64 nodes and 8,000 and 16,000 pivots, respectively. Each
+uses at most half of the remaining pivot allowance and a deadline of at
+most four seconds or 40 percent of the remaining attempt time, whichever
+is shorter. Later restricted MIPs have a 200-node cap and share the
+remaining attempt budget. A restricted MIP with fewer open integer
+columns can run one nested attempt at its root, to a maximum nesting depth
+of four. Nested work shares its parent's remaining budgets. Relaxations
+count toward the caller's node limit, and the portfolio charges at most
+125,000 pivots in total against the caller's iteration limit. In ordinary
+solves, each parent attempt has a deadline at most 22 seconds ahead and,
+when configured, at most 35 percent of the requested wall time ahead.
+The parent's remaining wall time and cancellation always apply. Rust
+calls using `solve_with_work_limits` follow their global deadline,
+deterministic work counters and local pivot ceilings in place of the
+per-attempt and per-child wall slices.
+
+This option controls the portfolio independently of `incumbent_heuristic`.
+The dive applies propagation locally even when the parent has
+`presolve=false`. The portfolio applies to the general finite, two-sided
+MIP tree. A previously checked incumbent, including a checked warm start,
+skips the attempt. The reduced search under column postsolve also skips
+the portfolio because candidates lift to original columns after that
+search returns. When emitted, `diagnostics.stage6_rens.*` records
+attempts, charged nodes and pivots, and the outcome of each attempt.
+If a restricted child returns an error without counters, the parent debits
+the child's whole node and pivot allowance. The portfolio reports
+`actual_work_unknown=true` for this conservative charge. The charged node
+and pivot totals can exceed the actual work in that case.
+
+## Additional MIP presolve profiles
+
+Set `NativeOptions.stage3_presolve` to a `Stage3Presolve` variant in Rust,
+or pass its string to Python's `NativeOptions`, `solve` or `solve_batch`.
+Both `presolve` and `mip_presolve` must be enabled. `"off"` preserves the
+usual presolve, including its existing probing pass.
+
+| Value | Additional reductions |
+|---|---|
+| `off` | None |
+| `full` | All three passes |
+| `enumeration` | Enumerate short integral binary rows, propagate surviving assignments, and derive exact binary relationships and cardinality rows. |
+| `fold` | Fold fixed-column row terms and use reversible compaction where the arithmetic and layout permit it. Compaction may also substitute objective-free binary children that can safely be increased to their gate variable. |
+| `probe` | Check binary trials for implications and use exact packing and implication relationships to strengthen the root. |
+| `fold_probe` | Folding and probing |
+
+For example, `lp.NativeOptions(stage3_presolve="full")` opts into the complete
+profile. The same string can override the setting in a named-profile mapping.
+Under the certified incumbent policy, the full profile also merges rows
+after folding fixed columns. It substitutes exact binary equalities
+`x = y` and `x = 1 - y` before the tree when the layout permits.
+The passes apply structural eligibility and work limits in addition to the
+regular solve limits. The native result checks reconstructed candidates in
+the original model and reports objectives in the original sense and units,
+including the offset. Backend details include presolve enumeration and probe
+counters where applicable and the number of fixed, gate, or complementary
+binary columns mapped during postsolve.
 
 ## LP kernel
 
@@ -292,10 +390,10 @@ belongs to the solve phase.
 No basis import/export. MIP gap stops are available in the general search (see below). Cuts, strong branching,
 parallel search within a connected tree and MIP presolve were added after this
 section was first written (see the sections below and the option table in
-[ai-context.md](../ai-context.md)); all but MIP presolve are opt-in. MIPs
-require finite variable bounds of magnitude <=2^53-1 by default. The root
-can derive missing bounds from a certified incumbent. Serial search can also
-handle [one-sided continuous bounds](#one-sided-continuous-mip-bounds).
+[ai-context.md](../ai-context.md)). The finite-box path accepts MIP bounds of
+magnitude <=2^53−1. The root can derive missing bounds from a certified
+incumbent. An admission failure falls back to checked
+[one-sided continuous bounds](#one-sided-continuous-mip-bounds) by default.
 Triangular solves use dense work vectors of the row dimension, and
 product-form updates store dense eta columns when
 `B⁻¹` is dense; bases with heavy LU fill are solve-bound. `max_factor_entries`
@@ -333,8 +431,11 @@ incumbent.
 
 ## One-sided continuous MIP bounds
 
+The fallback uses the remaining solve time after finite-box admission.
 Set `one_sided_mip=true` in Rust, `one_sided_mip=True` in Python, or set
-the Boolean in an `lp-ip.solve/1` payload. The serial tree accepts finite
+the Boolean in an `lp-ip.solve/1` payload to go directly to one-sided
+admission. Set `one_sided_mip_fallback=False` to use finite-box admission
+alone. The serial tree accepts finite
 discrete domains and continuous columns with at least one finite side.
 Each finite endpoint has magnitude at most 2^53−1. Root row inference runs
 when configured. If an open integer prevents admission, the root can cap
@@ -467,11 +568,11 @@ All flags exist in Rust `NativeOptions` and Python `NativeOptions`. Search remai
 | --- | --- | --- |
 | rational_certification | true | Reconstruct and verify rational incumbents using the exact binary64 input data. The standard input ceiling is 32,768 rows plus columns and 100,000 nonzeros. The solver uses up to 8,192-bit arithmetic, 64 attempts, a budget of 8,000,000 charged limb operations per attempt and 64,000,000 per solve. The solve's time limit and cancellation are checked during reconstruction and verification. A certificate establishes feasibility of a rational point. The numerical display point also passes the ordinary tolerance checks. |
 | large_rational_witness | false | With rational certification enabled, allow sparse active-basis reconstruction on inputs with up to 131,072 rows plus columns and 262,144 nonzeros. These inputs use the same work budget, 32,768-entry sparse basis limit and exact verification of all original rows and bounds. |
-| reliability_branching | false | Probe unreliable directional pseudocosts at depth at most 8 on models with at most 1024 columns/rows and 20000 nonzeros. At most two candidates per call, 32 pivots per direction. Probe outcomes prune only with `branch_probe_proofs` (see [proof search controls](#proof-search-controls)). |
+| reliability_branching | false | Probe unreliable directional pseudocosts at depth at most 8. Admit up to two candidates per call using the matrix dimensions and nonzeros to charge `branch_probe_work`, and cap each direction at `branch_probe_pivots`. Probe outcomes prune only with `branch_probe_proofs` (see [proof search controls](#proof-search-controls)). |
 | reliability_threshold | 2 | Required optimal observations in each direction; valid 1..16. |
-| reliability_max_probes | 64 | Whole-search probe cap, 0..1024. Probes consume reported node/pivot/time budgets. |
+| reliability_max_probes | 64 | Whole-search probe cap, 0..1024. With a positive `branch_probe_pivot_share`, ordinary LP pivots instead earn additional probe work. Probes consume reported node/pivot/time budgets. |
 | feasibility_jump | false | One deterministic serial coordinate-jump feasibility-repair call at the root. Proposals use the existing acceptance and certification checks. |
-| feasibility_jump_steps | 2000 | Iteration cap, 0..100000; term evaluations capped at min(512*steps, 10000000). No LP solve is hidden in the heuristic. |
+| feasibility_jump_steps | 2000 | Iteration cap, 0..1000000. Feasibility Jump also observes its local work budget and the parent solve limit. |
 | root_separation | false | Initial root LP and at most eight violated covers per round. Rebuild all caches before search. Skipped when a user warm start is supplied. |
 | root_cut_rounds | 2 | Initial LP/separation rounds, 0..4. Root LPs consume whole-call nodes/pivots/time; their work is reported separately from the internal search trace. |
 | cover_lifting | true | Sequential exact lifting of directed covers using bounded profit dynamic programming. Only applies with root_separation. Static root_cuts remains a separate legacy control. |
@@ -688,6 +789,91 @@ For durable native jobs with an explicit CPU budget, use the
 The job profile is a deliberately smaller, versioned surface than the full
 in-process solver API. Unknown profile options are rejected.
 
+## Foundation MIP profile
+
+Use `NativeOptions::foundation()` in Rust or call
+`solve(model, backend="native", backend_options="foundation")` in Python.
+The profile enables the measured combination of root separation and primal
+heuristics. It applies to general MIPs and must be selected explicitly.
+
+For transformed path separation, `path_cover_cuts` also tests lifted covers
+from multirow aggregates. `path_cut_range_recovery` drops small terms from a
+rejected path cut only when exact box compensation preserves its validity.
+These optional experiments require `path_cuts` and
+`path_cut_strategy="transformed"`.
+
+The optional `propagated_row_enumeration` presolve tests assignments to small
+sets of binary columns. It keeps the outer interval across all surviving
+assignments and discards a partially processed set if a work limit stops
+the enumeration. Enable `mip_presolve` to use this bound-strengthening pass.
+`fixed_column_row_folding` shifts fixed coefficients into the row sides
+when both translated sides are exactly representable. It preserves the
+original column indices and can expose additional integer propagation.
+
+`root_binary_pump` uses linear distances for binary variables in the
+`root_heuristics` feasibility pump. If the root has no incumbent, the pump
+gets the existing heuristic budget before diving. On a cold binary model,
+it also tries a bounded projection on the least-cost binary face before
+root cuts. A stalled projection can pass its rounded point to bounded
+Boolean repair when the rows have unit coefficients. Both attempts propose
+incumbents for original-model checking.
+
+For a mixed constant-objective model with unit domains, `feasibility_jump_sweep`
+tracks improving endpoint moves and updates their scores when a row activity
+changes. `feasibility_jump_steps` still bounds the number of moves. The other
+work and time limits continue to apply.
+
+To set a solve limit or override an option in Python, pass
+`backend_options={"profile": "foundation", "time_limit_seconds": 60.0}`.
+Both `solve` and `solve_batch` accept this mapping. Rust callers can set
+limits with a struct update from `NativeOptions::foundation()`.
+
+## MIP incumbent cutoff policy
+
+The default `certified` policy uses a certified incumbent endpoint for
+incumbent-dependent pruning. Set `IncumbentPolicy::Numerical` on Rust
+`NativeOptions.incumbent_policy` or use
+`NativeOptions(incumbent_policy="numerical")` in Python to opt in to the
+experimental numerical improvement threshold.
+
+A candidate must pass the original-model check. Cutoff qualification then
+requires exact original feasibility after snapping or a verified rational
+completion of the integer assignment. The solver checks the endpoint's
+objective against the independently evaluated original objective. A small
+row residual alone supplies no objective error bound. When enabled,
+bounded active-face correction and fixed-integer LP polishing can recover
+an admissible point from a candidate with numerical errors.
+`rational_certification=false` disables rational reconstruction.
+
+For a nonlattice objective the absolute margin is the feasibility tolerance
+times the smaller of one and the largest absolute objective coefficient.
+When the original data establish an objective lattice and
+`objective_lattice` is enabled, the numerical threshold can advance to its
+next improving value. These quantities use the original objective sense
+and include the model's objective offset.
+
+The numerical policy applies to general MIP search. Continuous LPs ignore
+it. Some specialized packing or tree search, component search, one-sided
+certificate routes and column postsolve paths use the certified policy and
+report their fallback. A requested positive gap can still stop search with a
+checked point and `gap_limit`. Numerical optimality requires accounted-for
+live regions and consistent original frontier bounds. Even a verified exact
+primal point provides no exact optimality certificate on numerical closure.
+
+Backend `effective_options.incumbent_policy` reports the effective policy.
+The following diagnostics use the `diagnostics.incumbent.` prefix.
+
+| Field | Meaning |
+| --- | --- |
+| `numerical_cutoff`, `certified_cutoff` | Numerical improvement threshold and certified incumbent endpoint, respectively |
+| `optimality_limit` | Threshold associated with the original checked objective and requested gap |
+| `cutoff_scope`, `numerical_prunes`, `numerical_fixings`, `close_reason` | Scope of the current cutoff, search reductions it supported and why search ended |
+| `original_candidate_rejections`, `qualification_rejections` | Candidates that failed original-model checks or cutoff qualification |
+| `requested_policy`, `policy_fallback` | Requested setting and fallback reason when the active path uses certified search |
+
+The result's `best_bound` retains its original-model meaning. A cutoff
+threshold stays in the diagnostics even when it helped close the frontier.
+
 ## MIP gap stopping (since 0.30.0)
 
 `NativeOptions(mip_relative_gap=None, mip_absolute_gap=None)` leaves early gap stopping disabled. Supplied limits must be finite and nonnegative. A positive absolute **or** relative threshold is sufficient; zero performs a complete search. Continuous LPs ignore these settings, as they ignore a MIP node limit.
@@ -700,13 +886,6 @@ exact check again. Up to four retries use at most 384 pivots apiece within
 the solve limit. If completion depends on tolerance-based pruning, the
 result gives `gap_limit` with the actual checked bound and incumbent.
 The diagnostics record the pruning count, tolerance and witness retries.
-
-`adaptive_cut_effort` starts with equal shares of the root separator's
-exact-work cap for GMI, MIR, path c-MIR, and flow covers. Later rounds share
-half the budget evenly and distribute the rest by the observed efficacy of
-selected cuts per work unit. A family stops after two attempted rounds
-without a selected cut. The existing efficacy and duplicate checks still
-select the rows. Diagnostics report allocated and consumed work by family.
 
 The relative gap is the same quotient as `SolveResult.gap`: absolute objective-to-bound distance divided by the absolute incumbent objective, including its offset and original sense. At objective zero it is infinite for a positive absolute gap. A missing, non-finite or contradictory frontier bound never triggers a stop. Limits are checked at node boundaries and after the root/node incumbent heuristics with the current relaxation still included in the global frontier.
 
@@ -920,6 +1099,11 @@ oracles check these options against HiGHS.
 | `heuristic_effort` | 0 | `HighsPrimalHeuristics` | Fraction of accrued node LP pivots available to adaptive RINS and RENS at queued nodes. |
 | `root_reduced_cost_submip` | false | Root primal work | Run a bounded neighborhood from the checked root LP. Fix up to two thirds of the free integer columns at their most strongly priced endpoints and leave weak and fractional columns available. The child supplies only candidates rechecked on the original model. The default budget is 64 work nodes, 4,096 pivots and one second per root pass, within the parent and root heuristic budgets. |
 | `root_reduced_cost_submip_nodes` | 64 | Root primal work | Change the reduced-cost child's work-node ceiling. The child receives at most 64 pivots per allowed node and at most one second per 64 allowed nodes. It stays within the parent time, node and pivot budgets. Zero skips the child. |
+| `root_incumbent_rounds` | 0 | Root deductions | Opt in to up to 16 incumbent-driven root rounds on eligible serial MIPs with presolve enabled. |
+| `root_incumbent_fixing` | true | Root deductions | Apply cutoff-conditioned fixings in the incumbent-driven phase. Disable for a fixing ablation. |
+| `root_incumbent_restart` | true | Root deductions | Allow a restart after an incumbent-driven round. Disable for a restart ablation. |
+| `root_incumbent_presolve_rule` | true | Root deductions | Apply the incumbent-driven presolve rule during restart. Disable for a presolve-rule ablation. |
+| `root_reduced_cost_conflicts` | false | Root deductions | Test certified reduced-cost restrictions for domain contradictions during the incumbent-driven phase. A contradiction proves a bound on the global objective region below the smallest supporting threshold. |
 | `root_cut_reoptimize` | false | Root separation | Sweep the enabled tableau, path, MIR, flow-cover and mixed-cover families in that order. Re-optimize after each nonempty batch with the extended basis. The configured cut and exact-work budgets cover the whole sweep. Empty batches reuse the checked LP. |
 | `root_cut_propagation` | false | Root separation | With staged separation, apply bounded exact integer propagation and outward-rounded mixed-row propagation after each nonempty batch on finite models. Retain the incumbent and update the extended basis's bounds before re-solving. |
 | `mixed_integer_cover_cuts` | false | Root separation | Derive exact threshold covers from mixed rows and bounded integers. Negative continuous terms remain as capacity slack. Threshold reciprocals are rounded upward before exact dyadic multiplication. Covers at integer upper endpoints can lift a binary outside the cover. |

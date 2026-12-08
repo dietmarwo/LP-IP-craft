@@ -7,6 +7,7 @@ pub(crate) struct Stats {
     pub implied_integers: u64,
     pub changes: domain::Changes,
     pub monotone_fixed: u64,
+    pub monotone_capped: u64,
     pub bounds: u64,
     pub redundant: u64,
     pub forcing: u64,
@@ -18,10 +19,192 @@ pub(crate) struct Stats {
     pub probe_fixed: u64,
     pub probe_tightened: u64,
     pub affine_patience_stops: u64,
+    pub probe_terms: u64,
+    pub probe_term_limit: u64,
+    pub probe_no_fixing_limit: u64,
+    pub probe_seconds: f64,
+    pub probe_cliques: probing_cliques::Stats,
+    pub probe_clique_cuts: Vec<certified_cuts::Cut>,
+    pub enumeration: binary_enumeration::Enumeration,
+    pub folded_fixed_rows: u64,
+    pub row_clique_fixed: u64,
 }
+
+/// Recover singleton rows exposed by fixed columns. Both the shifted side
+/// and the variable bound must be represented exactly before freeing a row.
+pub(crate) fn fold_fixed_singletons(model: &mut Model, budget: &Budget<'_>) -> Result<u64> {
+    let matrix = model.matrix();
+    let mut bounds = model.variables().clone();
+    let mut rows = model.rows().clone();
+    let started = Instant::now();
+    #[cfg(feature = "work-budget")]
+    let deterministic = crate::work_budget::active();
+    #[cfg(not(feature = "work-budget"))]
+    let deterministic = false;
+    let mut reduced = 0;
+    'passes: loop {
+        let mut fixed = false;
+        for i in 0..model.m() {
+            if budget.stop().is_some() || (!deterministic && started.elapsed().as_secs_f64() > 0.25)
+            {
+                break 'passes;
+            }
+            let (lo, hi) = (rows.lower[i], rows.upper[i]);
+            let range = matrix.pattern.indptr[i]..matrix.pattern.indptr[i + 1];
+            #[cfg(feature = "work-budget")]
+            if !crate::work_budget::charge(crate::WorkKind::Propagation, 1 + range.len() as u64) {
+                break 'passes;
+            }
+            if !lo.is_finite() && !hi.is_finite() {
+                continue;
+            }
+            let mut live = range.clone().filter(|&k| {
+                let j = matrix.pattern.indices[k];
+                matrix.values[k] != 0. && bounds.lower[j] != bounds.upper[j]
+            });
+            let Some(k) = live.next() else { continue };
+            if live.next().is_some() || range.len() == 1 {
+                continue;
+            }
+            let (j, coefficient) = (matrix.pattern.indices[k], matrix.values[k]);
+            let side = |rhs: f64| -> Option<f64> {
+                if !rhs.is_finite() {
+                    return Some(rhs / coefficient);
+                }
+                let (l, u) = incumbent::dot(
+                    range
+                        .clone()
+                        .filter(|&p| p != k && matrix.values[p] != 0.)
+                        .map(|p| (-matrix.values[p], bounds.lower[matrix.pattern.indices[p]])),
+                    rhs,
+                )?;
+                let quotient = l / coefficient;
+                (l == u && root::exact_product(coefficient, quotient, l)).then_some(quotient)
+            };
+            let Some((l, u)) = side(lo).zip(side(hi)) else {
+                continue;
+            };
+            let (l, u) = if coefficient > 0. { (l, u) } else { (u, l) };
+            let l = l.max(bounds.lower[j]);
+            let u = u.min(bounds.upper[j]);
+            if l <= u {
+                fixed |= l == u;
+                bounds.lower[j] = l;
+                bounds.upper[j] = u;
+                rows.lower[i] = f64::NEG_INFINITY;
+                rows.upper[i] = f64::INFINITY;
+                reduced += 1;
+            }
+        }
+        // A bound change can expose an earlier singleton only by fixing a
+        // column. Row removals and narrower open intervals cannot do that.
+        if !fixed {
+            break;
+        }
+    }
+    if reduced > 0 {
+        let mut data = model.data().clone();
+        data.variables = bounds;
+        data.rows = rows;
+        *model = Model::new(data)?;
+    }
+    Ok(reduced)
+}
+
 fn dy(v: f64) -> Option<Dy> {
     Dy::from_f64(v)
 }
+
+/// Shift out fixed columns without changing the column or row order.
+/// Both finite sides of a row must be exactly representable after shifting.
+pub(crate) fn fold_fixed_rows(model: &mut Model, budget: &Budget<'_>) -> Result<u64> {
+    fold_fixed_rows_recording(model, budget, &mut [])
+}
+
+fn fold_fixed_rows_recording(
+    model: &mut Model,
+    budget: &Budget<'_>,
+    shifted_rows: &mut [bool],
+) -> Result<u64> {
+    let bounds = model.variables();
+    let fixed = |j: usize| {
+        let value = bounds.lower[j];
+        let integral = !model.kinds()[j].is_integral() || value.fract() == 0.;
+        (value == bounds.upper[j] && value.is_finite() && integral).then_some(value)
+    };
+    if !(0..model.n()).any(|j| fixed(j).is_some()) {
+        return Ok(0);
+    }
+    let matrix = model.matrix();
+    // Keep most of the joint exact-work allowance for subsequent reductions.
+    let cap = budget.settings.cut_exact_work;
+    let pass_cap = rational::work().saturating_add(cap / 4).min(cap);
+    let mut data = model.data().clone();
+    data.matrix.pattern.indptr.truncate(1);
+    data.matrix.pattern.indices.clear();
+    data.matrix.values.clear();
+    let mut folded = 0;
+    for i in 0..model.m() {
+        let range = matrix.pattern.indptr[i]..matrix.pattern.indptr[i + 1];
+        let (lo, hi) = (model.rows().lower[i], model.rows().upper[i]);
+        let mut removed = false;
+        let sides = if (lo.is_finite() || hi.is_finite())
+            && budget.stop().is_none()
+            && rational::work() < pass_cap
+        {
+            let shift = range.clone().try_fold(Dy::zero(), |shift, k| {
+                let j = matrix.pattern.indices[k];
+                if let Some(value) = fixed(j) {
+                    removed = true;
+                    if value == 0. {
+                        Some(shift)
+                    } else {
+                        shift.add(&dy(matrix.values[k])?.mul(&dy(value)?)?)
+                    }
+                } else {
+                    Some(shift)
+                }
+            });
+            shift.filter(|_| removed).and_then(|shift| {
+                if shift.is_zero() {
+                    return Some((lo, hi));
+                }
+                let translate = |side: f64| {
+                    if !side.is_finite() {
+                        return Some(side);
+                    }
+                    let (down, up) = dy(side)?.sub(&shift)?.bracket()?;
+                    (down == up).then_some(down)
+                };
+                let sides = translate(lo).zip(translate(hi))?;
+                if let Some(shifted) = shifted_rows.get_mut(i) {
+                    *shifted = true;
+                }
+                Some(sides)
+            })
+        } else {
+            None
+        };
+        if let Some((lo, hi)) = sides {
+            data.rows.lower[i] = lo;
+            data.rows.upper[i] = hi;
+            folded += 1;
+        }
+        for k in range {
+            let j = matrix.pattern.indices[k];
+            if sides.is_none() || fixed(j).is_none() {
+                data.matrix.pattern.indices.push(j);
+                data.matrix.values.push(matrix.values[k]);
+            }
+        }
+        data.matrix.pattern.indptr.push(data.matrix.values.len());
+    }
+    if folded > 0 {
+        *model = Model::new(data)?;
+    }
+    Ok(folded)
+}
+
 /// Exact i128 fast path; every emitted integer is exactly representable in f64.
 fn tighten_integral(model: &Model, i: usize, sign: f64) -> Option<certified_cuts::Cut> {
     let a = model.matrix();
@@ -89,7 +272,13 @@ fn tighten_integral(model: &Model, i: usize, sign: f64) -> Option<certified_cuts
         family: "tightening",
     })
 }
-fn tighten_row(model: &Model, i: usize, sign: f64) -> Option<certified_cuts::Cut> {
+fn tighten_row(
+    model: &Model,
+    i: usize,
+    sign: f64,
+    feasibility: f64,
+    require_endpoint_gain: bool,
+) -> Option<certified_cuts::Cut> {
     if let Some(cut) = tighten_integral(model, i, sign) {
         return Some(cut);
     }
@@ -116,7 +305,24 @@ fn tighten_row(model: &Model, i: usize, sign: f64) -> Option<certified_cuts::Cut
         row.push((j, c));
     }
     row.sort_by_key(|t| t.0);
-    let delta = maximum.sub(&dy(bound)?)?;
+    // Folding may expose a decimal side whose tolerance admits another
+    // activity. For an integer side and integer activity, a tolerance below
+    // one cannot admit another level. Keep those rows exact so propagation
+    // and probing can continue to use them.
+    let mut side = dy(bound)?;
+    if feasibility > 0.
+        && !(feasibility < 1. && bound.fract() == 0. && transform::integer_activity(model, i))
+    {
+        side = side.add(&dy(feasibility)?)?;
+    }
+    let delta = maximum.sub(&side)?;
+    // On a folded row, the coefficient gain must exceed any side widening
+    // so the replacement improves at least one binary endpoint.
+    let threshold = if require_endpoint_gain {
+        delta.add(&side.sub(&dy(bound)?)?)?
+    } else {
+        delta.clone()
+    };
     if !delta.is_positive() {
         return None;
     }
@@ -124,14 +330,14 @@ fn tighten_row(model: &Model, i: usize, sign: f64) -> Option<certified_cuts::Cut
         if !model.kinds()[j].is_integral()
             || model.variables().lower[j] != 0.
             || model.variables().upper[j] != 1.
-            || dy(c.abs())?.cmp(&delta)? != std::cmp::Ordering::Greater
+            || dy(c.abs())?.cmp(&threshold)? != std::cmp::Ordering::Greater
         {
             continue;
         }
         let (replacement, rhs) = if c > 0. {
             (delta.clone(), maximum.sub(&dy(c)?)?)
         } else {
-            (delta.neg(), dy(bound)?)
+            (delta.neg(), side.clone())
         };
         let coefficients = row
             .iter()
@@ -161,6 +367,21 @@ fn probe(
 ) -> Option<Bounds> {
     let mut base = model.variables().clone();
     let mut domain = propagate::Domain::new(model, true, feasibility);
+    // Implication collection and affine-cut probing retain their controls.
+    let presolve_probing = implications.is_none() && !mixed_rows;
+    let term_limit = if presolve_probing {
+        budget.settings.mip_probe_terms
+    } else {
+        0
+    };
+    let fixing_patience = if presolve_probing {
+        budget.settings.mip_probe_patience
+    } else {
+        0
+    };
+    if term_limit > 0 {
+        domain.enable_statistics();
+    }
     let mut mixed = mixed_rows.then(|| mixed::Domain::new(model, true, feasibility));
     let mut propagate = |domain: &mut propagate::Domain, bounds: &mut Bounds, cols: &mut Vec<_>| {
         let Some(mixed) = &mut mixed else {
@@ -181,13 +402,14 @@ fn probe(
     if !propagate(&mut domain, &mut base, &mut changed) {
         return None;
     }
-    let binaries: Vec<usize> = (0..model.n())
+    let cap = if implications.is_some() {
+        crate::implications::PROBES
+    } else {
+        PROBES
+    };
+    let binaries: Vec<_> = (0..model.n())
         .filter(|&j| model.kinds()[j].is_integral() && base.lower[j] == 0. && base.upper[j] == 1.)
-        .take(if implications.is_some() {
-            crate::implications::PROBES
-        } else {
-            PROBES
-        })
+        .take(cap)
         .collect();
     // Trials run in place on `base` and are undone from `kept`, a copy of
     // `base` between probes, over the columns they changed only; a probe
@@ -209,10 +431,18 @@ fn probe(
         choice
     });
     let mut inactive = 0;
+    let mut no_fixing = 0;
     // Reuse the direct index when two probe trails are large enough to make
     // repeated scans expensive. Each probed binary is visited once.
     let mut last = Vec::<[(usize, f64, f64); 2]>::new();
     for j in binaries {
+        if let Some(work) = domain.statistics() {
+            stats.probe_terms = work.terms_examined;
+            if stats.probe_terms >= term_limit {
+                stats.probe_term_limit += 1;
+                break;
+            }
+        }
         if budget.stop().is_some() {
             break;
         }
@@ -222,6 +452,10 @@ fn probe(
         stats.probed += 1;
         let mut outcome: [Option<Vec<(usize, f64, f64)>>; 2] = [None, None];
         for (side, value) in [0., 1.].into_iter().enumerate() {
+            #[cfg(feature = "work-budget")]
+            if !crate::work_budget::charge(crate::WorkKind::Probe, 1) {
+                return Some(kept);
+            }
             base.lower[j] = value;
             base.upper[j] = value;
             let mut columns = vec![j];
@@ -308,9 +542,19 @@ fn probe(
         if !tightened.is_empty() && !propagate(&mut domain, &mut base, &mut tightened) {
             return None;
         }
+        if fixing_patience > 0 {
+            let fixed = tightened
+                .iter()
+                .any(|&k| kept.lower[k] != kept.upper[k] && base.lower[k] == base.upper[k]);
+            no_fixing = if fixed { 0 } else { no_fixing + 1 };
+        }
         for &k in &tightened {
             kept.lower[k] = base.lower[k];
             kept.upper[k] = base.upper[k];
+        }
+        if fixing_patience > 0 && no_fixing >= fixing_patience {
+            stats.probe_no_fixing_limit += 1;
+            break;
         }
         if patience > 0 {
             inactive = if new_affine { 0 } else { inactive + 1 };
@@ -319,6 +563,9 @@ fn probe(
                 break;
             }
         }
+    }
+    if let Some(work) = domain.statistics() {
+        stats.probe_terms = work.terms_examined;
     }
     Some(base)
 }
@@ -510,6 +757,7 @@ fn affine_bounds_probe_through_integer_and_mixed_rows() {
 
 pub(crate) fn run(
     model: &mut Model,
+    original_rows: &[usize],
     settings: &NativeOptions,
     options: &Options,
     cancel: &CancellationToken,
@@ -532,6 +780,21 @@ pub(crate) fn run(
     {
         stats.implied_integers = mark_implied_integer(model, &budget)?;
     }
+    let stage3_enumeration = settings.effective_stage3_presolve().enumeration()
+        && !postsolve::requires_original_layout(settings);
+    if stage3_enumeration && settings.mip_presolve_rounds > 0 {
+        if let Some((bounded, count)) = root::cap_monotone_upper_bounds(model, &budget, true)? {
+            *model = bounded;
+            stats.monotone_capped = count as u64;
+            stats.changes.record(domain::Reason::Dual, count as u64);
+        }
+    }
+    let stage3_fold = settings.effective_stage3_presolve().fold();
+    let mut shifted_rows = if stage3_fold && !settings.fixed_column_row_folding {
+        vec![false; model.m()]
+    } else {
+        Vec::new()
+    };
     for _ in 0..settings.mip_presolve_rounds {
         if budget.stop().is_some() {
             break;
@@ -539,6 +802,10 @@ pub(crate) fn run(
         stats.rounds += 1;
         let before = model.clone();
         if settings.mip_presolve {
+            if settings.fixed_column_row_folding || stage3_fold {
+                stats.folded_fixed_rows +=
+                    fold_fixed_rows_recording(model, &budget, &mut shifted_rows)?;
+            }
             let mut b = model.variables().clone();
             let mut changed = Vec::new();
             let mut exact = propagate::Domain::with_equalities(
@@ -565,10 +832,39 @@ pub(crate) fn run(
             if stats.rounds == 1 && (0..model.n()).all(|j| b.lower[j] <= b.upper[j]) {
                 let mut d = model.data().clone();
                 d.variables = b.clone();
+                let mut bounded = Model::new(d)?;
+                if settings.effective_stage3_presolve().probe()
+                    && !postsolve::requires_original_layout(settings)
+                {
+                    stats.row_clique_fixed = stage3_row_cliques::fix(
+                        &mut bounded,
+                        original_rows,
+                        options.tolerances.feasibility,
+                        &budget,
+                    )?;
+                    if stats.row_clique_fixed > 0 {
+                        b = bounded.variables().clone();
+                    }
+                }
+                let started = Instant::now();
+                let limited = settings
+                    .time_limit_seconds
+                    .filter(|_| settings.mip_probe_time_share > 0.)
+                    .map(|total| {
+                        let mut local = settings.clone();
+                        local.time_limit_seconds = Some(total.min(
+                            began.elapsed().as_secs_f64() + total * settings.mip_probe_time_share,
+                        ));
+                        local
+                    });
+                let probe_budget = Budget {
+                    settings: limited.as_ref().unwrap_or(settings),
+                    ..budget
+                };
                 if let Some(p) = probe(
-                    &Model::new(d)?,
+                    &bounded,
                     options.tolerances.feasibility,
-                    &budget,
+                    &probe_budget,
                     &mut stats,
                     None,
                     false,
@@ -576,6 +872,24 @@ pub(crate) fn run(
                 ) {
                     b = p;
                 }
+                stats.probe_seconds = started.elapsed().as_secs_f64();
+            }
+            if stats.rounds == 1
+                && settings.propagated_row_enumeration
+                && !stage3_enumeration
+                && b.lower.iter().zip(&b.upper).all(|(l, u)| l <= u)
+            {
+                let mut data = model.data().clone();
+                data.variables = b.clone();
+                let (tightened, enumeration, _) = binary_enumeration::propagate_rows(
+                    &Model::new(data)?,
+                    options.tolerances.feasibility,
+                    &budget,
+                );
+                if enumeration.bound_changes > 0 {
+                    b = tightened;
+                }
+                stats.enumeration = enumeration;
             }
             if (0..model.n()).all(|j| b.lower[j] <= b.upper[j]) {
                 let bound_changes = (0..model.n())
@@ -623,6 +937,8 @@ pub(crate) fn run(
             // Each rewrite depends only on its own row and the column bounds,
             // so one pass collects them and rebuilds the matrix once.
             let mut rewrites = Vec::new();
+            // Tolerance-aware tightening follows an actual change to this
+            // row's side. Untouched rows keep the regular tightening path.
             for i in 0..model.m() {
                 if budget.stop().is_some() || rational::work() >= settings.cut_exact_work {
                     break;
@@ -638,7 +954,13 @@ pub(crate) fn run(
                 } else {
                     continue;
                 };
-                if let Some(cut) = tighten_row(model, i, sign) {
+                let shifted = shifted_rows.get(i).copied().unwrap_or(false);
+                let feasibility = if shifted || settings.fixed_column_row_folding {
+                    options.tolerances.feasibility
+                } else {
+                    0.
+                };
+                if let Some(cut) = tighten_row(model, i, sign, feasibility, shifted) {
                     rewrites.push((i, sign, cut));
                 }
             }
@@ -677,11 +999,10 @@ pub(crate) fn run(
                 stats.coefficients += rewrites.len() as u64;
             }
         }
-        if settings.monotone_dual_fixing
+        if (settings.monotone_dual_fixing || stage3_enumeration)
             && !postsolve::requires_original_layout(settings)
-            && !root::needs_finite_bounds(model)
         {
-            let fixed = monotone_fix(model)?;
+            let fixed = monotone_fix(model, &budget)?;
             stats.monotone_fixed += fixed;
             stats.changes.record(domain::Reason::Dual, fixed);
         }
@@ -754,6 +1075,33 @@ pub(crate) fn run(
             break;
         }
     }
+    if stage3_enumeration && stats.rounds > 0 && budget.stop().is_none() {
+        let (bounds, enumeration, rows) =
+            binary_enumeration::propagate_rows(model, options.tolerances.feasibility, &budget);
+        if enumeration.bound_changes > 0 || !rows.is_empty() {
+            let mut data = model.data().clone();
+            let changes = (0..model.n())
+                .filter(|&j| {
+                    bounds.lower[j] != data.variables.lower[j]
+                        || bounds.upper[j] != data.variables.upper[j]
+                })
+                .count() as u64;
+            stats.bounds += changes;
+            stats.changes.record(domain::Reason::Primal, changes);
+            data.variables = bounds;
+            for row in &rows {
+                row.append(&mut data);
+            }
+            *model = Model::new(data)?;
+        }
+        stats.enumeration = enumeration;
+    }
+    if settings.effective_stage3_presolve().probe()
+        && !postsolve::requires_original_layout(settings)
+    {
+        (stats.probe_clique_cuts, stats.probe_cliques) =
+            probing_cliques::run(model, options.tolerances.feasibility, &budget);
+    }
     stats.work = rational::work();
     let _ = options;
     Ok(stats)
@@ -808,10 +1156,13 @@ fn mark_implied_integer(model: &mut Model, budget: &Budget<'_>) -> Result<u64> {
 /// A profitable direction must be allowed by every row that contains
 /// the column. Moving all such columns to their preferred bounds preserves
 /// an optimum and can reduce multirow columns.
-fn monotone_fix(model: &mut Model) -> Result<u64> {
+fn monotone_fix(model: &mut Model, budget: &Budget<'_>) -> Result<u64> {
     let mut allowed = vec![[true; 2]; model.n()];
     let a = model.matrix();
     for i in 0..model.m() {
+        if budget.stop().is_some() {
+            return Ok(0);
+        }
         for k in a.pattern.indptr[i]..a.pattern.indptr[i + 1] {
             let c = a.values[k];
             if c == 0. {
@@ -827,23 +1178,23 @@ fn monotone_fix(model: &mut Model) -> Result<u64> {
     let mut fixed = 0;
     let mut bounds = model.variables().clone();
     for (j, [down, up]) in allowed.into_iter().enumerate() {
-        let (lo, hi) = (bounds.lower[j], bounds.upper[j]);
-        if lo >= hi {
+        if budget.stop().is_some() {
+            break;
+        }
+        let (lower, upper) = (bounds.lower[j], bounds.upper[j]);
+        if lower >= upper {
             continue;
         }
+        let (lo, hi) = if model.kinds()[j].is_integral() {
+            (lower.ceil(), upper.floor())
+        } else {
+            (lower, upper)
+        };
         let cost = oriented(model, model.objective()[j]);
-        let target = if down && cost >= 0. {
-            if model.kinds()[j].is_integral() {
-                lo.ceil()
-            } else {
-                lo
-            }
-        } else if up && cost <= 0. {
-            if model.kinds()[j].is_integral() {
-                hi.floor()
-            } else {
-                hi
-            }
+        let target = if down && cost >= 0. && lo.is_finite() {
+            lo
+        } else if up && cost <= 0. && hi.is_finite() {
+            hi
         } else {
             continue;
         };
@@ -864,6 +1215,283 @@ fn monotone_fix(model: &mut Model) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lp_ip_craft::{CsrMatrix, ModelData};
+
+    #[test]
+    fn stage3_caps_an_open_mixed_column_before_enumeration() {
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![0., 0., 1.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; 3], vec![1., 1., f64::INFINITY]),
+            kinds: vec![
+                VariableKind::Binary,
+                VariableKind::Binary,
+                VariableKind::Continuous,
+            ],
+            matrix: CsrMatrix::from_dense(3, 3, &[1., 1., 0., 1., 0., -1., 0., 1., -1.]).unwrap(),
+            rows: Bounds::new(
+                vec![1., f64::NEG_INFINITY, f64::NEG_INFINITY],
+                vec![1., 0., 0.],
+            ),
+        })
+        .unwrap();
+        let mut reduced = model.clone();
+        let stats = run(
+            &mut reduced,
+            &[0, 1, 2],
+            &NativeOptions {
+                stage3_presolve: Stage3Presolve::Enumeration,
+                ..Default::default()
+            },
+            &Options::default(),
+            &CancellationToken::default(),
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(stats.monotone_capped, 1);
+        assert!(reduced.variables().lower[2] > 0.99999);
+        assert_eq!(reduced.variables().upper[2], 1.);
+        for point in [[0., 1., 1.], [1., 0., 1.]] {
+            assert!(
+                check::evaluate(&model, &point, &Options::default().tolerances)
+                    .unwrap()
+                    .feasible_candidate
+            );
+            assert!(
+                check::evaluate(&reduced, &point, &Options::default().tolerances)
+                    .unwrap()
+                    .feasible_candidate
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_column_folding_keeps_both_exact_sides_and_skips_unrepresentable_rows() {
+        let mut model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![2., 3., 1.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![1., -2., 0.], vec![1., -2., 4.]),
+            kinds: vec![
+                VariableKind::Binary,
+                VariableKind::Continuous,
+                VariableKind::Integer,
+            ],
+            matrix: CsrMatrix::from_dense(2, 3, &[3., -0.5, 2., 0.1, 0., 1.]).unwrap(),
+            rows: Bounds::new(vec![6., f64::NEG_INFINITY], vec![9., 2.]),
+        })
+        .unwrap();
+        let original = model.clone();
+        let budget = Budget {
+            start: Instant::now(),
+            settings: &NativeOptions::default(),
+            cancel: &CancellationToken::default(),
+            pivots: 0,
+        };
+        rational::reset_work();
+        assert_eq!(fold_fixed_rows(&mut model, &budget).unwrap(), 1);
+        assert_eq!(model.objective(), original.objective());
+        assert_eq!(model.variables(), original.variables());
+        assert_eq!(model.matrix().values, [2., 0.1, 1.]);
+        assert_eq!(model.rows().lower, [2., f64::NEG_INFINITY]);
+        assert_eq!(model.rows().upper, [5., 2.]);
+        for z in 0..=4 {
+            let point = [1., -2., f64::from(z)];
+            let eval =
+                |model| check::evaluate(model, &point, &Options::default().tolerances).unwrap();
+            assert_eq!(
+                eval(&model).feasible_candidate,
+                eval(&original).feasible_candidate
+            );
+        }
+        assert_eq!(fold_fixed_rows(&mut model, &budget).unwrap(), 0);
+    }
+
+    #[test]
+    fn stage3_fold_keeps_standard_tightening_on_a_row_with_no_shift() {
+        let original = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![1., 0.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0., 0.], vec![1., 1.]),
+            kinds: vec![VariableKind::Binary, VariableKind::Continuous],
+            matrix: CsrMatrix::from_dense(1, 2, &[2., 1.]).unwrap(),
+            rows: Bounds::new(vec![f64::NEG_INFINITY], vec![2.4]),
+        })
+        .unwrap();
+        let options = Options::default();
+        let cancel = CancellationToken::default();
+        let mut settings = NativeOptions {
+            mip_presolve_rounds: 1,
+            ..NativeOptions::default()
+        };
+        let mut standard = original.clone();
+        let baseline = run(
+            &mut standard,
+            &[0],
+            &settings,
+            &options,
+            &cancel,
+            Instant::now(),
+        )
+        .unwrap();
+        let mut folded = original;
+        settings.stage3_presolve = Stage3Presolve::Fold;
+        let stats = run(
+            &mut folded,
+            &[0],
+            &settings,
+            &options,
+            &cancel,
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(baseline.coefficients, 1);
+        assert_eq!(stats.folded_fixed_rows, 0);
+        assert_eq!(folded, standard);
+    }
+
+    #[test]
+    fn fixed_column_folding_preserves_the_tolerated_binary_activity() {
+        let model = Model::new(ModelData {
+            sense: Sense::Maximize,
+            objective: vec![-8., -5., 4., -6., 4., -1.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; 6], vec![1., 1., 1., 1., 4., 3.]),
+            kinds: vec![
+                VariableKind::Binary,
+                VariableKind::Binary,
+                VariableKind::Binary,
+                VariableKind::Binary,
+                VariableKind::Integer,
+                VariableKind::Integer,
+            ],
+            matrix: CsrMatrix::from_dense(
+                5,
+                6,
+                &[
+                    -9., 3., 0., 3., 1., -8., 0., -1., 6., 0., 0., -2., 5., 6., 0., 2., 0., -9.,
+                    0., 4., 1., 0., 0., 0., 0., 0., -4., -8., 0., 0.,
+                ],
+            )
+            .unwrap(),
+            rows: Bounds::new(
+                vec![f64::NEG_INFINITY, 1., -8., f64::NEG_INFINITY, -12.],
+                vec![
+                    -15.,
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    4.999999999,
+                    f64::INFINITY,
+                ],
+            ),
+        })
+        .unwrap();
+        let options = Options::default();
+        let optimum = [1., 1., 1., 0., 4., 2.];
+        assert!(
+            check::evaluate(&model, &optimum, &options.tolerances)
+                .unwrap()
+                .feasible_candidate
+        );
+        let controls = NativeOptions {
+            fixed_column_row_folding: true,
+            ..Default::default()
+        };
+        let solved = NativeSolver::new(controls)
+            .solve(&model, &options, None, &CancellationToken::default())
+            .unwrap();
+        assert_eq!(solved.status, Status::Optimal);
+        assert_eq!(solved.evaluation.unwrap().objective, 5.);
+    }
+
+    #[test]
+    fn fixed_singleton_folding_matches_exact_enumeration_without_fallback() {
+        let original = Model::new(lp_ip_craft::ModelData {
+            sense: Sense::Minimize,
+            objective: vec![1.; 3],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![1., 0., 0.], vec![1.; 3]),
+            kinds: vec![lp_ip_craft::VariableKind::Binary; 3],
+            matrix: lp_ip_craft::CsrMatrix::from_dense(2, 3, &[3., -2., 0., 1., 0., 3.]).unwrap(),
+            rows: Bounds::new(vec![f64::NEG_INFINITY; 2], vec![1., 2.]),
+        })
+        .unwrap();
+        let settings = NativeOptions::default();
+        let options = Options::default();
+        let cancel = CancellationToken::default();
+        let budget = Budget {
+            start: Instant::now(),
+            settings: &settings,
+            cancel: &cancel,
+            pivots: 0,
+        };
+        let mut reduced = original.clone();
+        assert_eq!(fold_fixed_singletons(&mut reduced, &budget).unwrap(), 1);
+        assert_eq!(reduced.variables().lower[1], 1.);
+        assert_eq!(reduced.rows().upper, [f64::INFINITY, 2.]);
+        for a in [0., 1.] {
+            for b in [0., 1.] {
+                let x = [1., a, b];
+                let expected = a == 1. && b == 0.;
+                for model in [&original, &reduced] {
+                    assert_eq!(
+                        check::evaluate(model, &x, &options.tolerances)
+                            .unwrap()
+                            .feasible_candidate,
+                        expected
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn singleton_folding_revisits_rows_exposed_by_later_fixings() {
+        let mut m = model(
+            vec![0.; 3],
+            vec![VariableKind::Binary; 3],
+            vec![1., 0., 0.],
+            vec![1.; 3],
+            vec![0., -1., 1., 1., -1., 0.],
+            vec![0., 0.],
+            vec![0., 0.],
+        );
+        let budget = Budget {
+            start: Instant::now(),
+            settings: &NativeOptions::default(),
+            cancel: &CancellationToken::default(),
+            pivots: 0,
+        };
+        assert_eq!(fold_fixed_singletons(&mut m, &budget).unwrap(), 2);
+        assert_eq!(m.variables().lower, vec![1.; 3]);
+        assert_eq!(m.variables().upper, vec![1.; 3]);
+        assert_eq!(m.rows().upper, vec![f64::INFINITY; 2]);
+    }
+
+    #[test]
+    fn monotone_fixing_on_open_boxes_requires_a_finite_legal_endpoint() {
+        let mut m = model(
+            // The shared fixture builder maximizes this objective.
+            vec![-1., 1., 0., -1.],
+            vec![VariableKind::Continuous; 4],
+            vec![2., f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+            vec![f64::INFINITY, 4., 3., 7.],
+            vec![1., -1., 0., 1.],
+            vec![f64::NEG_INFINITY],
+            vec![5.],
+        );
+        let budget = Budget {
+            start: Instant::now(),
+            settings: &NativeOptions::default(),
+            cancel: &CancellationToken::default(),
+            pivots: 0,
+        };
+        assert_eq!(monotone_fix(&mut m, &budget).unwrap(), 3);
+        assert_eq!(m.variables().lower, [2., 4., 3., f64::NEG_INFINITY]);
+        assert_eq!(m.variables().upper, [2., 4., 3., 7.]);
+    }
     use crate::certified_cuts::tests::model;
     use lp_ip_craft::VariableKind;
     #[test]
@@ -885,6 +1513,7 @@ mod tests {
             };
             let stats = run(
                 &mut reduced,
+                &[0],
                 &s,
                 &Options::default(),
                 &CancellationToken::default(),
@@ -907,6 +1536,20 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn folded_profile_leaves_exact_integer_clique_rows_available_to_probing() {
+        let m = model(
+            vec![1.; 2],
+            vec![VariableKind::Binary; 2],
+            vec![0.; 2],
+            vec![1.; 2],
+            vec![1., 1., -1., -1.],
+            vec![f64::NEG_INFINITY, -1.],
+            vec![1., f64::INFINITY],
+        );
+        assert!(tighten_row(&m, 0, 1., 1e-7, false).is_none());
+        assert!(tighten_row(&m, 1, -1., 1e-7, false).is_none());
     }
     #[test]
     fn one_pass_rewrites_every_big_m_row_and_keeps_the_integer_set() {
@@ -932,6 +1575,7 @@ mod tests {
         };
         let stats = run(
             &mut reduced,
+            &[0, 1, 2],
             &s,
             &Options::default(),
             &CancellationToken::default(),
@@ -1085,6 +1729,7 @@ mod tests {
         };
         run(
             &mut m,
+            &[0],
             &s,
             &Options::default(),
             &CancellationToken::default(),

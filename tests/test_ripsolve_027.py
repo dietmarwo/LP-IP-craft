@@ -14,6 +14,24 @@ def model(c,A,lo,up,rl,ru,kinds,sense='maximize'):
 
 def run(m,**kw):return solve(m,backend='native',backend_options=NativeOptions(decompose=False,**kw))
 
+@pytest.mark.parametrize("work", [0, 2_000_000])
+def test_reliability_probes_on_large_model_follow_the_work_budget(work):
+    # The previous dimension gate rejected this triangle with fixed padding.
+    padding = [0.] * 1027
+    triangle = [[1., 1., 0.], [0., 1., 1.], [1., 0., 1.]]
+    m = model([1.] * 3 + padding, [row + padding for row in triangle],
+              [0.] * 1030, [1.] * 3 + padding, [-math.inf] * 3, [1.] * 3,
+              ["binary"] * 3 + ["continuous"] * 1027)
+    result = run(m, reliability_branching=True, branch_probe_work=work,
+                 mip_diagnostics=True, mip_presolve=False, coefficient_tightening=False,
+                 objective_lattice=False)
+    assert result.status == "optimal" and result.evaluation.objective == 1.
+    diagnostics = result.backend.effective_options
+    probes = int(diagnostics["diagnostics.strong_branch_probes"])
+    charged = int(diagnostics["diagnostics.strong_branch_work"])
+    assert bool(probes) == bool(work)
+    assert charged <= work
+
 @pytest.mark.parametrize('field,value',[('mip_presolve_rounds',33),('mip_cut_rounds',51),('mip_cut_limit',0),('mip_cut_limit',65),('cut_exact_work',100_000_001),('heuristic_lp_calls',129),('branching_score','invalid'),('branch_trace_limit',257),('pseudocost_min_step',-.1),('pseudocost_min_step',math.nan)])
 def test_control_validation_before_cancellation(field,value):
     m=model([1.],[],[0.],[1.],[],[],['binary']);c=Cancellation();c.cancel()
@@ -39,16 +57,6 @@ def test_combined_mode_shared_limits_keep_safe_bounds_and_checked_start():
         assert r.best_bound is None or r.best_bound>=1-1e-7
         if cap==1: assert r.status=='node_limit'
 
-
-def test_adaptive_work_reports_family_budgets_without_path_cuts():
-    m = model([1., 1.], [[2., 2.]], [0., 0.], [2., 2.], [-math.inf], [3.], ["integer"] * 2)
-    r = run(m, gmi_cuts=True, mir_cuts=True, adaptive_cut_effort=True,
-            mip_presolve=False, coefficient_tightening=False, mip_cut_rounds=3)
-    diagnostics = r.backend.effective_options
-    assert r.status == "optimal"
-    assert int(diagnostics["diagnostics.adaptive_cut_rounds"]) > 0
-    assert int(diagnostics["diagnostics.adaptive_gmi_allocated"]) > 0
-    assert diagnostics["diagnostics.adaptive_path_allocated"] == "0"
 
 def test_root_heuristics_do_not_change_proof_or_drop_feasible_candidates():
     m=model([1.,1.,1.],[[1.,1.,0.],[0.,1.,1.],[1.,0.,1.]],[0.]*3,[1.]*3,[-math.inf]*3,[1.]*3,['binary']*3)
@@ -113,3 +121,148 @@ def test_default_presolve_keeps_the_feasible_set_and_matches_rust():
         assert (d['mip_presolve'],d['coefficient_tightening'],d['dual_presolve'])==('true','true','false')
         assert int(d['diagnostics.mip_presolve_rounds'])>=1 and int(d['diagnostics.mip_presolve_coefficients'])>=1
         assert r.status=='optimal' and abs(r.evaluation.objective-sign)<1e-7
+
+
+def test_root_only_reoptimizes_added_cuts():
+    m = model([1., 1.], [[2., 2.]], [0., 0.], [2., 2.], [-math.inf], [3.], ["integer"] * 2)
+    controls = dict(decompose=False, mip_presolve=False, coefficient_tightening=False,
+                    mip_diagnostics=True, gmi_cuts=True, root_only=True)
+    limited = solve(m, backend="native", start=[1., 0.],
+                    backend_options=NativeOptions(node_limit=1, **controls))
+    root = solve(m, backend="native", start=[1., 0.], backend_options=NativeOptions(**controls))
+    assert limited.status == "node_limit"
+    assert root.status == "optimal"
+    assert root.best_bound == pytest.approx(1.)
+    stages = json.loads(root.backend.effective_options["diagnostics.root_stages"])
+    assert stages[0]["objective"] == pytest.approx(1.5)
+    assert stages[-1]["objective"] == pytest.approx(1.)
+    assert stages[-1]["rows"] > stages[0]["rows"]
+    assert root.evaluation.feasible_candidate
+
+
+def test_root_only_keeps_bound_and_does_not_solve_branch_children():
+    m = model([1., 1.], [[2., 2.]], [0., 0.], [2., 2.], [-math.inf], [3.], ["integer"] * 2)
+    result = solve(m, backend="native", start=[1., 0.], backend_options=NativeOptions(
+        node_limit=None, root_only=True, mip_diagnostics=True, decompose=False,
+        mip_presolve=False, coefficient_tightening=False, objective_lattice=False))
+    assert result.status == "node_limit"
+    assert result.nodes == 1
+    assert result.best_bound == pytest.approx(1.5)
+    assert result.evaluation.feasible_candidate
+    trace = json.loads(result.backend.effective_options["diagnostics.mip_search"])
+    assert trace["totals"]["max_depth"] == 0
+
+
+def test_presolve_probe_patience_preserves_checked_optimum():
+    n = 12
+    m = model([1.] * n, [[1.] * n], [0.] * n, [1.] * n, [-math.inf], [float(n)], ["binary"] * n)
+    full = run(m, mip_diagnostics=True)
+    limited = run(m, mip_diagnostics=True, mip_probe_patience=3, mip_probe_terms=100_000)
+    assert limited.status == full.status == "optimal"
+    assert limited.evaluation.feasible_candidate
+    assert limited.evaluation.objective == full.evaluation.objective
+    counters = limited.backend.effective_options
+    assert int(counters["diagnostics.mip_presolve_probed"]) == 3
+    assert int(counters["diagnostics.mip_presolve_probe_no_fixing_limit"]) == 1
+
+
+def test_preroot_jump_supplies_a_checked_candidate_without_a_caller_start():
+    m = model([1., 1., 1.], [[1., 1., 1.]], [0.] * 3, [1.] * 3,
+              [1.], [math.inf], ["binary"] * 3, "minimize")
+    result = run(m, preroot_jump_effort=10_000, mip_diagnostics=True)
+    assert result.status == "optimal"
+    assert result.evaluation.feasible_candidate
+    assert result.evaluation.objective == 1.
+    assert result.backend.start_status == "not_provided"
+    assert result.backend.effective_options["diagnostics.preroot_jump_found"] == "1"
+
+
+def test_physical_compaction_keeps_both_one_sided_constraint_directions():
+    m = model([1., 2., -1.], [[1., 1., 0.], [0., 1., 1.], [1., 5., 4.]],
+              [0.] * 3, [1.] * 3, [1., -math.inf, -math.inf], [math.inf, 1., math.inf],
+              ["binary"] * 3, "minimize")
+    for root_only in (False, True):
+        result = run(m, mip_presolve=False, singleton_presolve=False, root_only=root_only,
+                     mip_compact_free_rows=True, mip_diagnostics=True)
+        counters = result.backend.effective_options
+        assert counters["diagnostics.mip_presolve_compacted_free_rows"] == "1"
+        assert result.status == "optimal"
+        assert result.best_bound == 0.
+        assert result.evaluation.feasible_candidate
+        assert result.evaluation.objective == 0.
+
+
+def test_root_only_visits_each_fractional_component():
+    m = model([1., 1., 1., 1.], [[2., 2., 0., 0.], [0., 0., 2., 2.]],
+              [0.] * 4, [1.] * 4, [-math.inf] * 2, [3.] * 2, ["binary"] * 4, "maximize")
+    for workers in (1, 2):
+        result = solve(m, backend="native", backend_options=NativeOptions(
+            root_only=True, presolve=False, decompose=True, decomposition_min_variables=2,
+            objective_lattice=False, incumbent_heuristic=False, component_threads=workers,
+            component_parallel_min_entries=0, mip_diagnostics=True))
+        assert result.status == "node_limit"
+        assert result.nodes == 2
+        assert result.best_bound == pytest.approx(3.)
+        counters = result.backend.effective_options
+        assert counters["diagnostics.component_roots_complete"] == "true"
+        parts = json.loads(counters["diagnostics.components"])
+        assert [part["nodes"] for part in parts] == [1, 1]
+
+
+def test_plateau_uses_a_checked_incumbent_after_root_reoptimization():
+    m = model([1., 1.], [[2., 2.]], [0., 0.], [2., 2.], [-math.inf], [3.], ["integer"] * 2)
+    result = solve(m, backend="native", start=[1., 0.], backend_options=NativeOptions(
+        gmi_cuts=True, mip_presolve=False, mip_plateau_tolerance=1e-7, mip_diagnostics=True))
+    counters = result.backend.effective_options
+    stages = json.loads(counters["diagnostics.root_stages"])
+    assert counters["diagnostics.certified_gap_at_root"] == "true"
+    assert stages[0]["bound"] == pytest.approx(1.5)
+    assert stages[-1]["bound"] == pytest.approx(1.)
+    assert result.status in ("optimal", "gap_limit")
+    assert result.evaluation.feasible_candidate
+
+
+def test_independent_components_can_each_run_the_root_cut_loop():
+    m = model([1.] * 4, [[2., 2., 0., 0.], [0., 0., 2., 2.]], [0.] * 4,
+              [2.] * 4, [-math.inf] * 2, [3.] * 2, ["integer"] * 4)
+    result = solve(m, backend="native", backend_options=NativeOptions(
+        root_only=True, component_root_loop=True, decomposition_min_variables=2,
+        component_threads=1, root_propagation=False, mip_presolve=False,
+        gmi_cuts=True, mip_diagnostics=True))
+    counters = result.backend.effective_options
+    assert counters["diagnostics.component_root_loop"] == "true"
+    parts = json.loads(counters["diagnostics.components"])
+    assert len(parts) == 2
+    assert all(len(part["root_stages"]) > 1 for part in parts)
+    assert result.status == "optimal"
+    assert result.evaluation.feasible_candidate
+    assert result.evaluation.objective == 2.
+
+
+def test_one_sided_retained_fixing_checks_the_opposite_binary_face():
+    m = model([1., 1., 10., -1.], [[2., 2., 0., 0.]], [0.] * 4,
+              [1., 1., 1., math.inf], [-math.inf], [3.],
+              ["binary", "binary", "binary", "continuous"])
+    result = solve(m, backend="native", start=[1., 0., 1., 0.], backend_options=NativeOptions(
+        one_sided_mip=True, one_sided_root_fixing=True, presolve=False,
+        objective_lattice=False, mip_diagnostics=True))
+    counters = result.backend.effective_options
+    assert int(counters["diagnostics.retained_root_tests"]) > 0
+    assert result.evaluation.feasible_candidate
+    assert result.evaluation.objective == 11.
+    assert result.status == "optimal"
+
+
+def test_zero_half_reoptimizes_and_closes_the_binary_triangle():
+    m = model([1.] * 3, [[1., 1., 0.], [0., 1., 1.], [1., 0., 1.]], [0.] * 3,
+              [1.] * 3, [-math.inf] * 3, [1.] * 3, ["binary"] * 3)
+    result = run(m, zero_half_cuts=True, root_only=True, mip_presolve=False,
+                 objective_lattice=False, mip_diagnostics=True)
+    counters = result.backend.effective_options
+    assert int(counters["diagnostics.zero_half_cuts"]) > 0
+    stages = json.loads(counters["diagnostics.root_stages"])
+    assert stages[0]["bound"] == pytest.approx(1.5)
+    assert stages[-1]["bound"] == pytest.approx(1.)
+    assert result.status == "optimal"
+    assert result.evaluation.feasible_candidate
+    assert result.evaluation.objective == 1.

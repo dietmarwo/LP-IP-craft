@@ -17,14 +17,15 @@ pub(crate) fn open_sides(model: &Model) -> usize {
         .count()
 }
 
+pub(crate) const FINITE_BOX_REQUIRED: &str =
+    "native MIP requires finite variable bounds of magnitude <= 2^53-1";
+
 pub(crate) fn admitted(model: &Model, settings: &NativeOptions) -> Result<bool> {
     if !model.is_mip() || !root::needs_finite_bounds(model) {
         return Ok(false);
     }
     if !settings.one_sided_mip {
-        return Err(Error::Unsupported(
-            "native MIP requires finite variable bounds of magnitude <= 2^53-1".into(),
-        ));
+        return Err(Error::Unsupported(FINITE_BOX_REQUIRED.into()));
     }
     if !presolve::supported_arithmetic() {
         return Err(Error::Unsupported(
@@ -47,14 +48,13 @@ pub(crate) fn admitted(model: &Model, settings: &NativeOptions) -> Result<bool> 
             )));
         }
     }
-    if settings.dual_presolve
-        || settings.mixed_root_rounds > 0
+    if settings.mixed_root_rounds > 0
         || settings.root_probe_limit > 0
         || settings.root_refit_sweeps > 0
         || settings.choice_tree_cut_limit > 0
     {
         return Err(Error::Unsupported(
-            "dual presolve, improving-domain root probing/refit, and dynamic choice-tree cuts require finite MIP bounds".into(),
+            "improving-domain root probing/refit and dynamic choice-tree cuts require finite MIP bounds".into(),
         ));
     }
     Ok(true)
@@ -203,6 +203,18 @@ impl Certificates {
                     self.remember(node.depth, prices, prepared);
                 }
                 return Ok(self.finish(node.depth, best));
+            }
+            if current.status == SafeBoundStatus::UnboundedVariable && budget.stop().is_none() {
+                if let Some((adjusted, value)) = grid_dual_bound(model, bounds, prices)? {
+                    let value = oriented(model, value);
+                    if self.record(node, value, &adjusted, "dyadic_grid", &mut best) {
+                        let prepared = prepare(&adjusted)?;
+                        self.remember(node.depth, &adjusted, prepared);
+                    }
+                    if near(best.0) {
+                        return Ok(self.finish(node.depth, best));
+                    }
+                }
             }
             if self.first_failure.is_none() && budget.settings.mip_diagnostics {
                 let residual = if current.status == SafeBoundStatus::UnboundedVariable {
@@ -441,6 +453,46 @@ fn shifted_prices(
         .map(|_| lp.duals(node.model).row_duals)
         .filter(|y| y.iter().all(|p| p.is_finite()));
     Ok(prices)
+}
+
+/// Round a numerical price proposal to a fine dyadic grid. Only the original
+/// strict verifier can accept it. Keep supplied free-column stationarity
+/// exact, so the repair cannot mask a wrong multiplier on an open equality.
+pub(crate) fn grid_dual_bound(
+    model: &Model,
+    bounds: &Bounds,
+    prices: &[f64],
+) -> Result<Option<(Vec<f64>, f64)>> {
+    const GRID: f64 = (1u64 << 44) as f64;
+    if model.nnz() > 100_000 || prices.iter().any(|p| !p.is_finite()) {
+        return Ok(None);
+    }
+    let free_columns =
+        (0..model.n()).filter(|&j| !bounds.lower[j].is_finite() && !bounds.upper[j].is_finite());
+    for (k, j) in free_columns.enumerate() {
+        if k >= 4 || exact_residual(model, prices, j).is_none_or(|r| !r.is_zero()) {
+            return Ok(None);
+        }
+    }
+    let repaired: Vec<_> = prices
+        .iter()
+        .map(|&p| {
+            // Above this range a binary64 value is already on the grid.
+            if p.abs() >= 512. {
+                p
+            } else {
+                (p * GRID).round() / GRID
+            }
+        })
+        .collect();
+    if repaired == prices {
+        return Ok(None);
+    }
+    let verified = safe_dual_bound_with_bounds(model, bounds, &repaired)?;
+    Ok(verified
+        .bound
+        .filter(|b| b.is_finite())
+        .map(|b| (repaired, b)))
 }
 
 fn exact_residual(model: &Model, prices: &[f64], j: usize) -> Option<Dy> {
@@ -688,6 +740,37 @@ mod tests {
             .unwrap()
             .expect("the row price cancels the open column's reduced cost");
         assert!(bound <= -10. && bound > -10.000001);
+    }
+
+    #[test]
+    fn rounded_dual_proposal_must_retain_free_column_stationarity() {
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![0., 0.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![f64::NEG_INFINITY, 0.], vec![f64::INFINITY; 2]),
+            kinds: vec![VariableKind::Continuous; 2],
+            matrix: CsrMatrix::from_dense(3, 2, &[0., 1., 0., 1., 1., 0.]).unwrap(),
+            rows: Bounds::new(
+                vec![4., f64::NEG_INFINITY, 0.],
+                vec![f64::INFINITY, 4., f64::INFINITY],
+            ),
+        })
+        .unwrap();
+        let price = 1. + f64::EPSILON;
+        let prices = [price, -1., 0.];
+        let bounds = model.variables();
+        assert_eq!(
+            safe_dual_bound_with_bounds(&model, bounds, &prices)
+                .unwrap()
+                .status,
+            SafeBoundStatus::UnboundedVariable
+        );
+        let (adjusted, bound) = grid_dual_bound(&model, bounds, &prices).unwrap().unwrap();
+        assert_eq!(adjusted, [1., -1., 0.]);
+        assert!(bound <= 0. && bound > -1e-10);
+        let altered = [price, -1., 2f64.powi(-40)];
+        assert_eq!(grid_dual_bound(&model, bounds, &altered).unwrap(), None);
     }
 
     #[test]

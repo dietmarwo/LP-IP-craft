@@ -3,18 +3,22 @@
 //! if their bound contribution has already been moved to the right side.
 use crate::{
     Budget,
-    certified_cuts::{Cut, efficacy, enclose},
+    certified_cuts::{Cut, Yield, efficacy},
     dyadic::Dy,
     rational,
-    transform::{Accumulator, SimpleBound},
+    transform::{Accumulator, SimpleBound, Substitution},
 };
 use lp_ip_craft::Model;
 use std::cmp::Ordering;
 
+mod aggregation;
+pub(crate) use aggregation::{aggregate_eligible, separate_aggregation};
+
 struct Item {
     column: usize,
     anchor: SimpleBound,
-    weight: f64,
+    weight: Dy,
+    weight_estimate: f64,
     width: u64,
     point: f64,
 }
@@ -75,7 +79,8 @@ fn transform_row(
                 items.push(Item {
                     column: j,
                     anchor,
-                    weight: value.abs(),
+                    weight: Dy::from_f64(value.abs())?,
+                    weight_estimate: value.abs(),
                     width: width as u64,
                     point: z,
                 });
@@ -100,8 +105,99 @@ fn transform_row(
     })
 }
 
+/// Use the exact output of affine bound substitution. Discrete coordinates
+/// have positive weights. Negative nonnegative-coordinate terms can provide
+/// capacity and must survive in the final inequality.
+fn transformed_cover_row(
+    model: &Model,
+    point: &[f64],
+    image: &Substitution,
+    project: bool,
+    bound_margin: Option<f64>,
+) -> Option<Row> {
+    let mut row = Row {
+        items: Vec::new(),
+        available: image.side.clone(),
+        slack: Vec::new(),
+    };
+    let bounds = model.variables();
+    for (j, c) in &image.columns {
+        if c.is_zero() {
+            continue;
+        }
+        let j = *j;
+        let (mut lo, mut hi) = (bounds.lower[j], bounds.upper[j]);
+        if let Some(margin) = bound_margin {
+            lo = crate::root::down(lo - margin);
+            hi = crate::root::up(hi + margin);
+        }
+        if model.kinds()[j].is_integral() && lo.is_finite() && hi.is_finite() {
+            let (lo, hi) = (lo.ceil(), hi.floor());
+            if lo.abs().max(hi.abs()) > (1u64 << 52) as f64 || lo > hi {
+                return None;
+            }
+            let width = hi - lo;
+            if width > (1u64 << 52) as f64 {
+                return None;
+            }
+            let (anchor, z) = if c.is_positive() {
+                (SimpleBound::lower(lo)?, point[j] - lo)
+            } else {
+                (SimpleBound::upper(hi)?, hi - point[j])
+            };
+            let (weight, offset) = anchor.substitute(c.clone())?;
+            row.available = row.available.sub(&offset)?;
+            if width > 0. {
+                let weight_estimate = weight.upper()?;
+                row.items.push(Item {
+                    column: j,
+                    anchor,
+                    weight,
+                    weight_estimate,
+                    width: width as u64,
+                    point: z,
+                });
+            }
+        } else {
+            let coordinate = if project && c.is_positive() && lo.is_finite() {
+                SimpleBound::lower(lo)?
+            } else if project && c.is_negative() && hi.is_finite() {
+                SimpleBound::upper(hi)?
+            } else if let Some(margin) = bound_margin {
+                let from_lower = point[j] - bounds.lower[j];
+                let from_upper = bounds.upper[j] - point[j];
+                if lo.is_finite()
+                    && (!hi.is_finite()
+                        || from_lower < from_upper - margin
+                        || (from_lower <= from_upper + margin && c.is_positive()))
+                {
+                    SimpleBound::lower(lo)?
+                } else {
+                    SimpleBound::upper(hi)?
+                }
+            } else {
+                SimpleBound::closest(lo, hi, point[j], false)?.0
+            };
+            let (coefficient, offset) = coordinate.substitute(c.clone())?;
+            row.available = row.available.sub(&offset)?;
+            if lo != hi && coefficient.is_negative() {
+                let (value, constant) = coordinate.expand(coefficient)?;
+                row.slack.push((j, value, constant));
+            }
+        }
+    }
+    for (coefficient, slack) in &image.slacks {
+        if coefficient.is_negative() {
+            let (column, binary, offset) = slack.expand(coefficient)?;
+            row.slack.push((slack.column, column, offset));
+            row.slack.push((slack.binary, binary, Dy::zero()));
+        }
+    }
+    (!row.items.is_empty()).then_some(row)
+}
+
 fn contribution(item: &Item, units: u64) -> Option<Dy> {
-    Dy::from_f64(item.weight)?.mul(&Dy::from_f64(units as f64)?)
+    item.weight.mul(&Dy::from_f64(units as f64)?)
 }
 
 fn thresholds(row: &Row, upper_only: bool) -> Vec<Threshold> {
@@ -121,7 +217,7 @@ fn thresholds(row: &Row, upper_only: bool) -> Vec<Threshold> {
             Threshold {
                 item: index,
                 units,
-                deficit_per_weight: deficit / (item.weight * units as f64),
+                deficit_per_weight: deficit / (item.weight_estimate * units as f64),
             }
         })
         .collect();
@@ -161,11 +257,7 @@ fn lift_binary(row: &Row, cover: &[(usize, u64)], excess: &Dy) -> Option<(usize,
     if cover.iter().any(|&(i, units)| units != row.items[i].width) {
         return None;
     }
-    let largest = cover
-        .iter()
-        .map(|&(i, _)| row.items[i].weight)
-        .reduce(f64::max)?;
-    let largest = Dy::from_f64(largest)?;
+    let largest = largest_weight(row, cover)?;
     let mut member = vec![false; row.items.len()];
     for &(i, _) in cover {
         member[i] = true;
@@ -176,16 +268,16 @@ fn lift_binary(row: &Row, cover: &[(usize, u64)], excess: &Dy) -> Option<(usize,
         if member[i] || item.width != 1 || item.point <= 0. {
             continue;
         }
-        let weight = Dy::from_f64(item.weight)?;
+        let weight = &item.weight;
         // For an active outside binary, zero missing units in the cover
         // require lambda + weight of slack. One missing unit can save at
         // most the largest cover weight. Two units already pay 2 lambda.
-        let margin = excess.add(&weight)?.sub(&largest)?;
+        let margin = excess.add(weight)?.sub(largest)?;
         if !margin.is_positive() {
             continue;
         }
         let mut lifting = margin;
-        for cap in [excess, &weight] {
+        for cap in [excess, weight] {
             if cap.cmp(&lifting)? == Ordering::Less {
                 lifting = cap.clone();
             }
@@ -199,12 +291,174 @@ fn lift_binary(row: &Row, cover: &[(usize, u64)], excess: &Dy) -> Option<(usize,
     best
 }
 
+fn largest_weight<'a>(row: &'a Row, cover: &[(usize, u64)]) -> Option<&'a Dy> {
+    let (first, rest) = cover.split_first()?;
+    let mut largest = &row.items[first.0].weight;
+    for &(i, _) in rest {
+        let weight = &row.items[i].weight;
+        if weight.cmp(largest)? == Ordering::Greater {
+            largest = weight;
+        }
+    }
+    Some(largest)
+}
+
+/// Lift one outside binary with its exact residual knapsack capacity. With
+/// unit profits, the cheapest cover members maximize the number retained.
+fn lift_knapsack(row: &Row, cover: &[(usize, u64)], excess: &Dy) -> Option<(usize, Dy)> {
+    let mut weights: Vec<_> = cover.iter().map(|&(i, _)| &row.items[i]).collect();
+    weights.sort_by(|a, b| a.weight_estimate.total_cmp(&b.weight_estimate));
+    if weights.windows(2).any(|p| {
+        !matches!(
+            p[0].weight.cmp(&p[1].weight),
+            Some(Ordering::Less | Ordering::Equal)
+        )
+    }) {
+        return None;
+    }
+    let mut best = None;
+    let mut best_gain = 0.;
+    for (i, extra) in row.items.iter().enumerate() {
+        if extra.point <= 0. || cover.iter().any(|&(j, _)| i == j) {
+            continue;
+        }
+        let mut room = row.available.sub(&extra.weight)?;
+        if room.is_negative() {
+            continue; // An outside binary fixed by this row is handled elsewhere.
+        }
+        let mut count = 0;
+        for item in &weights {
+            room = room.sub(&item.weight)?;
+            if room.is_negative() {
+                break;
+            }
+            count += 1;
+        }
+        let units = cover.len().saturating_sub(count + 1);
+        let gain = units as f64 * extra.point;
+        if gain > best_gain {
+            best_gain = gain;
+            best = Some((i, excess.mul(&Dy::from_f64(units as f64)?)?));
+        }
+    }
+    best
+}
+
+/// Lift one bounded outside integer. If the normalized cover deficit is
+/// exactly one with a missed threshold, only one member misses by one.
+/// Otherwise its excess over one is at least the smallest reciprocal
+/// threshold width. The rounded-down power-of-two bound covers that case.
+fn lift_general(row: &Row, cover: &[(usize, u64)], excess: &Dy) -> Option<(usize, Dy)> {
+    let largest = largest_weight(row, cover)?;
+    let span = cover
+        .iter()
+        .map(|&(i, t)| row.items[i].width - t + 1)
+        .max()?;
+    let span_shift = i64::from(span.next_power_of_two().ilog2());
+    let mut best = None;
+    let mut best_gain = 0.;
+    for (i, item) in row.items.iter().enumerate() {
+        if item.point <= 0. || cover.iter().any(|&(member, _)| i == member) {
+            continue;
+        }
+        let unit_shift = i64::from(item.width.next_power_of_two().ilog2());
+        let surplus = excess.scale2(-span_shift - unit_shift);
+        let mut coefficient = excess.add(&item.weight)?.sub(largest)?;
+        for limit in [&item.weight, &surplus] {
+            if coefficient.cmp(limit)? == Ordering::Greater {
+                coefficient = limit.clone();
+            }
+        }
+        let gain = coefficient.upper()? * item.point;
+        if coefficient.is_positive() && gain > best_gain {
+            best_gain = gain;
+            best = Some((i, coefficient));
+        }
+    }
+    best
+}
+
+/// Superadditive lifting for a binary cover with continuous capacity slack.
+mod source_binary;
+pub(crate) use source_binary::source_binary_cover;
+
+pub(crate) fn transformed_cover(
+    model: &Model,
+    point: &[f64],
+    substitution: &Substitution,
+    project: bool,
+    acc: &mut Accumulator,
+    measured: &mut Yield,
+) -> Option<Cut> {
+    let row = transformed_cover_row(model, point, substitution, project, None)?;
+    let general = row.items.iter().any(|item| item.width > 1);
+    let mut best = None::<(Cut, f64)>;
+    for upper_only in [true, false] {
+        if !upper_only && !general {
+            break;
+        }
+        let order = thresholds(&row, upper_only);
+        let Some((cover, excess)) = minimum_cover(&row, &order) else {
+            continue;
+        };
+        measured.attempts += 1;
+        let lifted = if general {
+            lift_general(&row, &cover, &excess)
+        } else if row.slack.is_empty() {
+            lift_knapsack(&row, &cover, &excess)
+        } else {
+            lift_binary(&row, &cover, &excess)
+        };
+        if let Some(cut) = derive_cut(
+            model,
+            &row,
+            &cover,
+            &excess,
+            acc,
+            measured,
+            "single_row_cover",
+            lifted,
+        ) {
+            let score = efficacy(&cut, point);
+            if score > 1e-6 && best.as_ref().is_none_or(|(_, old)| score > *old) {
+                best = Some((cut, score));
+            }
+        }
+    }
+    best.map(|(cut, _)| cut)
+}
+
 fn derive(
     model: &Model,
     row: &Row,
     cover: &[(usize, u64)],
     excess: &Dy,
     acc: &mut Accumulator,
+    measured: &mut Yield,
+) -> Option<Cut> {
+    let lifted = lift_binary(row, cover, excess);
+    derive_cut(
+        model,
+        row,
+        cover,
+        excess,
+        acc,
+        measured,
+        "mixed_cover",
+        lifted,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn derive_cut(
+    model: &Model,
+    row: &Row,
+    cover: &[(usize, u64)],
+    excess: &Dy,
+    acc: &mut Accumulator,
+    measured: &mut Yield,
+    family: &'static str,
+    lifted: Option<(usize, Dy)>,
 ) -> Option<Cut> {
     // All thresholds met require at least lambda units of slack. If one
     // threshold is missed, U_i - z_i >= U_i - t_i + 1 for that integer.
@@ -233,13 +487,13 @@ fn derive(
         acc.add(*j, coefficient)?;
         rhs = rhs.sub(constant)?;
     }
-    if let Some((i, lifting)) = lift_binary(row, cover, excess) {
+    if let Some((i, lifting)) = lifted {
         let item = &row.items[i];
         let (coefficient, constant) = item.anchor.expand(lifting)?;
         acc.add(item.column, &coefficient)?;
         rhs = rhs.sub(&constant)?;
     }
-    enclose(model, acc.drain(), &rhs, "mixed_cover")
+    measured.enclose(model, acc.drain(), &rhs, family)
 }
 
 pub(crate) fn separate(
@@ -249,6 +503,7 @@ pub(crate) fn separate(
     feasibility: f64,
     cap: u64,
     acc: &mut Accumulator,
+    measured: &mut Yield,
 ) -> Vec<Cut> {
     let mut output = Vec::new();
     let a = model.matrix();
@@ -274,7 +529,8 @@ pub(crate) fn separate(
                 }
                 let order = thresholds(&row, upper_only);
                 if let Some((cover, excess)) = minimum_cover(&row, &order) {
-                    if let Some(cut) = derive(model, &row, &cover, &excess, acc) {
+                    measured.attempts += 1;
+                    if let Some(cut) = derive(model, &row, &cover, &excess, acc, measured) {
                         if efficacy(&cut, point) > 1e-6 {
                             output.push(cut);
                         }
@@ -290,6 +546,106 @@ pub(crate) fn separate(
 mod tests {
     use super::*;
     use lp_ip_craft::{Bounds, CsrMatrix, ModelData, Sense, VariableKind};
+
+    #[test]
+    fn exact_knapsack_lift_preserves_every_binary_assignment() {
+        let m = model(
+            &[6., 5., 7.],
+            vec![0.; 3],
+            vec![1.; 3],
+            vec![VariableKind::Binary; 3],
+            9.,
+        );
+        let point = [0.7, 0.6, 0.2];
+        let image = Substitution {
+            columns: [6., 5., 7.]
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| (i, Dy::from_f64(v).unwrap()))
+                .collect(),
+            slacks: vec![],
+            side: Dy::from_f64(9.).unwrap(),
+            scale: crate::dyadic::Int::from_u64(1),
+            binary_scales: vec![],
+        };
+        let row = transformed_cover_row(&m, &point, &image, false, None).unwrap();
+        let cover = [(0, 1), (1, 1)];
+        let excess = Dy::from_f64(2.).unwrap();
+        let lifted = lift_knapsack(&row, &cover, &excess);
+        assert!(lifted.is_some());
+        let cut = derive_cut(
+            &m,
+            &row,
+            &cover,
+            &excess,
+            &mut Accumulator::new(3),
+            &mut Yield::default(),
+            "test",
+            lifted,
+        )
+        .unwrap();
+        for mask in 0..8 {
+            let p = [
+                f64::from(mask & 1),
+                f64::from((mask >> 1) & 1),
+                f64::from((mask >> 2) & 1),
+            ];
+            if 6. * p[0] + 5. * p[1] + 7. * p[2] <= 9. {
+                assert!(satisfied(&cut, &p));
+            }
+        }
+    }
+
+    #[test]
+    fn exact_general_lift_preserves_the_upper_face_and_fractional_slack() {
+        let m = model(
+            &[5., 5., 4., -1.],
+            vec![0.; 4],
+            vec![3., 1., 4., f64::INFINITY],
+            vec![
+                VariableKind::Integer,
+                VariableKind::Binary,
+                VariableKind::Integer,
+                VariableKind::Continuous,
+            ],
+            13.,
+        );
+        let point = [1.95, 0.98, 0.3, 0.];
+        let row = transform_row(&m, 0, 1., 13., &point, 0.).unwrap();
+        let cover = [(0, 2), (1, 1)];
+        let excess = Dy::from_f64(2.).unwrap();
+        let lifted = lift_general(&row, &cover, &excess);
+        assert!(lifted.is_some());
+        let cut = derive_cut(
+            &m,
+            &row,
+            &cover,
+            &excess,
+            &mut Accumulator::new(4),
+            &mut Yield::default(),
+            "test",
+            lifted,
+        )
+        .unwrap();
+        for x in 0..=3 {
+            for y in 0..=1 {
+                for z in 0..=4 {
+                    let slack = (5 * x + 5 * y + 4 * z - 13).max(0);
+                    for extra in [0., 0.125, 5.] {
+                        assert!(satisfied(
+                            &cut,
+                            &[
+                                f64::from(x),
+                                f64::from(y),
+                                f64::from(z),
+                                f64::from(slack) + extra
+                            ]
+                        ));
+                    }
+                }
+            }
+        }
+    }
 
     fn model(
         contributions: &[f64],
@@ -333,7 +689,15 @@ mod tests {
         let row = transform_row(&m, 0, 1., 6., &point, 1e-7).unwrap();
         let (cover, excess) = minimum_cover(&row, &thresholds(&row, true)).unwrap();
         assert_eq!(cover, [(0, 1), (1, 1)]);
-        let cut = derive(&m, &row, &cover, &excess, &mut Accumulator::new(4)).unwrap();
+        let cut = derive(
+            &m,
+            &row,
+            &cover,
+            &excess,
+            &mut Accumulator::new(4),
+            &mut Yield::default(),
+        )
+        .unwrap();
         assert!(!satisfied(&cut, &point));
         assert!(cut.terms.iter().any(|&(j, a)| j == 2 && a > 0.));
         assert!(cut.terms.iter().any(|&(j, a)| j == 3 && a < 0.));
@@ -370,7 +734,15 @@ mod tests {
                         .unwrap()
                 });
             assert!(sum.is_positive());
-            let cut = derive(&m, &row, &cover, &sum, &mut Accumulator::new(4)).unwrap();
+            let cut = derive(
+                &m,
+                &row,
+                &cover,
+                &sum,
+                &mut Accumulator::new(4),
+                &mut Yield::default(),
+            )
+            .unwrap();
             for x in 0..=3 {
                 for y in -2..=2 {
                     for z in 0..=1 {
@@ -400,7 +772,15 @@ mod tests {
         );
         let row = transform_row(&m, 0, 1., m.rows().upper[0], &[1., 0.], feasibility).unwrap();
         let (cover, excess) = minimum_cover(&row, &thresholds(&row, true)).unwrap();
-        let cut = derive(&m, &row, &cover, &excess, &mut Accumulator::new(2)).unwrap();
+        let cut = derive(
+            &m,
+            &row,
+            &cover,
+            &excess,
+            &mut Accumulator::new(2),
+            &mut Yield::default(),
+        )
+        .unwrap();
         assert!(satisfied(&cut, &[1., 0.]));
     }
 
@@ -421,7 +801,15 @@ mod tests {
         let row = transform_row(&m, 0, 1., 6., &point, 1e-7).unwrap();
         let (cover, excess) = minimum_cover(&row, &thresholds(&row, false)).unwrap();
         assert_eq!(cover.len(), 2);
-        let cut = derive(&m, &row, &cover, &excess, &mut Accumulator::new(3)).unwrap();
+        let cut = derive(
+            &m,
+            &row,
+            &cover,
+            &excess,
+            &mut Accumulator::new(3),
+            &mut Yield::default(),
+        )
+        .unwrap();
         assert!(!satisfied(&cut, &point));
         for x in 0..=3 {
             for y in 0..=1 {

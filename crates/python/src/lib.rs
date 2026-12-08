@@ -15,6 +15,8 @@ use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyTypeError, PyVal
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyString, PyTuple};
 mod rcpsp;
+#[cfg(feature = "simplex-ab")]
+mod simplex_ab;
 
 create_exception!(
     lp_ip_craft,
@@ -370,25 +372,57 @@ fn native_settings(
             )
         })
     }
-    let mut settings = lp_ip_craft_native::NativeOptions::default();
+    use lp_ip_craft_native::{IncumbentPolicy, NativeOptions};
+
     let Some(options) = options else {
-        return Ok(settings);
+        return Ok(NativeOptions::default());
+    };
+    let mut settings = match options.get_item("profile")? {
+        Some(value) => {
+            let profile: String = field(&value, "profile")?;
+            match profile.as_str() {
+                "foundation" => NativeOptions::foundation(),
+                _ => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown native profile {profile:?}"
+                    )));
+                }
+            }
+        }
+        None => NativeOptions::default(),
     };
     for (key, value) in options.iter() {
         let key: String = key.extract()?;
         match key.as_str() {
+            "profile" => continue,
             "time_limit_seconds" => settings.time_limit_seconds = field(&value, &key)?,
             "node_limit" => settings.node_limit = field(&value, &key)?,
+            "root_only" => settings.root_only = field(&value, &key)?,
             "mip_relative_gap" => settings.mip_relative_gap = field(&value, &key)?,
             "mip_absolute_gap" => settings.mip_absolute_gap = field(&value, &key)?,
+            "incumbent_policy" => {
+                settings.incumbent_policy = match field::<String>(&value, &key)?.as_str() {
+                    "certified" => IncumbentPolicy::Certified,
+                    "numerical" => IncumbentPolicy::Numerical,
+                    _ => {
+                        return Err(PyValueError::new_err(
+                            "backend_options.incumbent_policy must be certified or numerical",
+                        ));
+                    }
+                };
+            }
             "mip_plateau_tolerance" => settings.mip_plateau_tolerance = field(&value, &key)?,
             "iteration_limit" => settings.iteration_limit = field(&value, &key)?,
             "dual_tolerance" => settings.dual_tolerance = field(&value, &key)?,
             "pivot_tolerance" => settings.pivot_tolerance = field(&value, &key)?,
             "incumbent_heuristic" => settings.incumbent_heuristic = field(&value, &key)?,
             "rational_certification" => settings.rational_certification = field(&value, &key)?,
+            "certified_active_face_repair" => {
+                settings.certified_active_face_repair = field(&value, &key)?
+            }
             "large_rational_witness" => settings.large_rational_witness = field(&value, &key)?,
             "feasibility_jump" => settings.feasibility_jump = field(&value, &key)?,
+            "feasibility_jump_sweep" => settings.feasibility_jump_sweep = field(&value, &key)?,
             "packing_root" => settings.packing_root = field(&value, &key)?,
             "packing_root_iterations" => settings.packing_root_iterations = field(&value, &key)?,
             "packing_root_work" => settings.packing_root_work = field(&value, &key)?,
@@ -423,11 +457,28 @@ fn native_settings(
             "tree_threads" => settings.tree_threads = field(&value, &key)?,
             "tree_split_depth" => settings.tree_split_depth = field(&value, &key)?,
             "feasibility_jump_steps" => settings.feasibility_jump_steps = field(&value, &key)?,
+            "preroot_jump_effort" => settings.preroot_jump_effort = field(&value, &key)?,
+            "preroot_trivial_points" => settings.preroot_trivial_points = field(&value, &key)?,
+            "root_random_rounds" => settings.root_random_rounds = field(&value, &key)?,
+            "sweep_neighborhood_repair" => {
+                settings.sweep_neighborhood_repair = field(&value, &key)?
+            }
+            "root_incumbent_improvement" => {
+                settings.root_incumbent_improvement = field(&value, &key)?
+            }
+            "fix_propagate_effort" => settings.fix_propagate_effort = field(&value, &key)?,
+            "fix_propagate_backtracks" => settings.fix_propagate_backtracks = field(&value, &key)?,
+            "local_mip_effort" => settings.local_mip_effort = field(&value, &key)?,
             "mixed_lattice_pruning" => settings.mixed_lattice_pruning = field(&value, &key)?,
             "objective_lattice" => settings.objective_lattice = field(&value, &key)?,
             "node_reoptimization" => settings.node_reoptimization = field(&value, &key)?,
             "strong_branching" => settings.strong_branching = field(&value, &key)?,
             "reliability_branching" => settings.reliability_branching = field(&value, &key)?,
+            "stage5_branching" => settings.stage5_branching = field(&value, &key)?,
+            "stage6_primal_portfolio" => settings.stage6_primal_portfolio = field(&value, &key)?,
+            "early_mip_feasibility" => settings.early_mip_feasibility = field(&value, &key)?,
+            "boolean_feasibility" => settings.boolean_feasibility = field(&value, &key)?,
+            "stage6_endpoint_learning" => settings.stage6_endpoint_learning = field(&value, &key)?,
             "adaptive_branching" => settings.adaptive_branching = field(&value, &key)?,
             "root_solution_diving" => settings.root_solution_diving = field(&value, &key)?,
             "reliability_threshold" => settings.reliability_threshold = field(&value, &key)?,
@@ -450,6 +501,8 @@ fn native_settings(
             "root_cut_delay" => settings.root_cut_delay = field(&value, &key)?,
             "root_cut_gap" => settings.root_cut_gap = field(&value, &key)?,
             "root_cut_progress" => settings.root_cut_progress = field(&value, &key)?,
+            "root_cut_time_share" => settings.root_cut_time_share = field(&value, &key)?,
+            "root_cut_smooth_progress" => settings.root_cut_smooth_progress = field(&value, &key)?,
             "cutoff_pseudocosts" => settings.cutoff_pseudocosts = field(&value, &key)?,
             "branch_probe_pivot_share" => settings.branch_probe_pivot_share = field(&value, &key)?,
             "branch_probe_actual_work" => settings.branch_probe_actual_work = field(&value, &key)?,
@@ -457,6 +510,17 @@ fn native_settings(
             "mixed_root_rounds" => settings.mixed_root_rounds = field(&value, &key)?,
             "root_refit_sweeps" => settings.root_refit_sweeps = field(&value, &key)?,
             "retained_root_fixing" => settings.retained_root_fixing = field(&value, &key)?,
+            "root_incumbent_rounds" => settings.root_incumbent_rounds = field(&value, &key)?,
+            "root_incumbent_fixing" => settings.root_incumbent_fixing = field(&value, &key)?,
+            "root_incumbent_restart" => settings.root_incumbent_restart = field(&value, &key)?,
+            "checked_start_root_proof" => settings.checked_start_root_proof = field(&value, &key)?,
+            "root_incumbent_presolve_rule" => {
+                settings.root_incumbent_presolve_rule = field(&value, &key)?
+            }
+            "root_reduced_cost_conflicts" => {
+                settings.root_reduced_cost_conflicts = field(&value, &key)?
+            }
+            "one_sided_root_fixing" => settings.one_sided_root_fixing = field(&value, &key)?,
             "tree_restart_fixing_rate" => settings.tree_restart_fixing_rate = field(&value, &key)?,
             "tree_restart_min_nodes" => settings.tree_restart_min_nodes = field(&value, &key)?,
             "tree_restart_progress" => settings.tree_restart_progress = field(&value, &key)?,
@@ -486,6 +550,10 @@ fn native_settings(
             "mixed_propagation" => settings.mixed_propagation = field(&value, &key)?,
             "root_cuts" => settings.root_cuts = field(&value, &key)?,
             "root_separation" => settings.root_separation = field(&value, &key)?,
+            "stage3_presolve" => {
+                settings.stage3_presolve =
+                    field::<String>(&value, &key)?.parse().map_err(to_py_err)?;
+            }
             "mip_presolve" => settings.mip_presolve = field(&value, &key)?,
             "coefficient_tightening" => settings.coefficient_tightening = field(&value, &key)?,
             "dual_presolve" => settings.dual_presolve = field(&value, &key)?,
@@ -502,8 +570,20 @@ fn native_settings(
             "scaled_parallel_columns" => settings.scaled_parallel_columns = field(&value, &key)?,
             "implied_integer_presolve" => settings.implied_integer_presolve = field(&value, &key)?,
             "small_binary_enumeration" => settings.small_binary_enumeration = field(&value, &key)?,
+            "propagated_row_enumeration" => {
+                settings.propagated_row_enumeration = field(&value, &key)?
+            }
+            "fixed_column_row_folding" => settings.fixed_column_row_folding = field(&value, &key)?,
             "monotone_dual_fixing" => settings.monotone_dual_fixing = field(&value, &key)?,
             "mip_presolve_rounds" => settings.mip_presolve_rounds = field(&value, &key)?,
+            "mip_probe_patience" => settings.mip_probe_patience = field(&value, &key)?,
+            "mip_probe_terms" => settings.mip_probe_terms = field(&value, &key)?,
+            "mip_probe_time_share" => settings.mip_probe_time_share = field(&value, &key)?,
+            "mip_probe_cliques" => settings.mip_probe_cliques = field(&value, &key)?,
+            "mip_compact_free_rows" => settings.mip_compact_free_rows = field(&value, &key)?,
+            "mip_fold_fixed_singletons" => {
+                settings.mip_fold_fixed_singletons = field(&value, &key)?
+            }
             "gmi_cuts" => settings.gmi_cuts = field(&value, &key)?,
             "gmi_affine_bounds" => settings.gmi_affine_bounds = field(&value, &key)?,
             "probing_affine_bounds" => settings.probing_affine_bounds = field(&value, &key)?,
@@ -511,6 +591,7 @@ fn native_settings(
             "adaptive_root" => settings.adaptive_root = field(&value, &key)?,
             "objective_cutoff_bounds" => settings.objective_cutoff_bounds = field(&value, &key)?,
             "one_sided_mip" => settings.one_sided_mip = field(&value, &key)?,
+            "one_sided_mip_fallback" => settings.one_sided_mip_fallback = field(&value, &key)?,
             "one_sided_shrink_first" => settings.one_sided_shrink_first = field(&value, &key)?,
             "one_sided_farkas_repair" => settings.one_sided_farkas_repair = field(&value, &key)?,
             "balance_chain_heuristic" => settings.balance_chain_heuristic = field(&value, &key)?,
@@ -534,9 +615,11 @@ fn native_settings(
             "mir_cuts" => settings.mir_cuts = field(&value, &key)?,
             "mir_integer_divisors" => settings.mir_integer_divisors = field(&value, &key)?,
             "flow_cover_cuts" => settings.flow_cover_cuts = field(&value, &key)?,
+            "source_binary_cover_cuts" => settings.source_binary_cover_cuts = field(&value, &key)?,
+            "aggregated_cover_cuts" => settings.aggregated_cover_cuts = field(&value, &key)?,
             "mixed_integer_cover_cuts" => settings.mixed_integer_cover_cuts = field(&value, &key)?,
+            "single_row_cover_cuts" => settings.single_row_cover_cuts = field(&value, &key)?,
             "root_cut_family_quota" => settings.root_cut_family_quota = field(&value, &key)?,
-            "adaptive_cut_effort" => settings.adaptive_cut_effort = field(&value, &key)?,
             "root_cut_reoptimize" => settings.root_cut_reoptimize = field(&value, &key)?,
             "root_cut_propagation" => settings.root_cut_propagation = field(&value, &key)?,
             "block_symmetry_bits" => settings.block_symmetry_bits = field(&value, &key)?,
@@ -548,7 +631,11 @@ fn native_settings(
             "mip_cut_rounds" => settings.mip_cut_rounds = field(&value, &key)?,
             "mip_cut_limit" => settings.mip_cut_limit = field(&value, &key)?,
             "cut_exact_work" => settings.cut_exact_work = field(&value, &key)?,
+            "path_cut_range_recovery" => settings.path_cut_range_recovery = field(&value, &key)?,
+            "path_cover_cuts" => settings.path_cover_cuts = field(&value, &key)?,
+            "gmi_support_recovery" => settings.gmi_support_recovery = field(&value, &key)?,
             "root_heuristics" => settings.root_heuristics = field(&value, &key)?,
+            "root_binary_pump" => settings.root_binary_pump = field(&value, &key)?,
             "root_reduced_cost_submip" => settings.root_reduced_cost_submip = field(&value, &key)?,
             "root_reduced_cost_submip_nodes" => {
                 settings.root_reduced_cost_submip_nodes = field(&value, &key)?
@@ -567,6 +654,7 @@ fn native_settings(
             }
             "branching_score" => settings.branching_score = field(&value, &key)?,
             "clique_cuts" => settings.clique_cuts = field(&value, &key)?,
+            "zero_half_cuts" => settings.zero_half_cuts = field(&value, &key)?,
             "node_separation" => settings.node_separation = field(&value, &key)?,
             "node_cut_source" => settings.node_cut_source = field(&value, &key)?,
             "node_cut_aging" => settings.node_cut_aging = field(&value, &key)?,
@@ -578,7 +666,10 @@ fn native_settings(
             "path_cut_strategy" => settings.path_cut_strategy = field(&value, &key)?,
             "restart_fixing_rate" => settings.restart_fixing_rate = field(&value, &key)?,
             "rins_interval" => settings.rins_interval = field(&value, &key)?,
+            "full_heuristic_submip" => settings.full_heuristic_submip = field(&value, &key)?,
             "heuristic_effort" => settings.heuristic_effort = field(&value, &key)?,
+            "heuristic_shared_work" => settings.heuristic_shared_work = field(&value, &key)?,
+            "submip_backoff" => settings.submip_backoff = field(&value, &key)?,
             "node_selection" => settings.node_selection = field(&value, &key)?,
             "plunge_limit" => settings.plunge_limit = field(&value, &key)?,
             "pseudocost_min_step" => settings.pseudocost_min_step = field(&value, &key)?,
@@ -602,6 +693,7 @@ fn native_settings(
                 settings.component_parallel_min_entries = field(&value, &key)?
             }
             "decompose" => settings.decompose = field(&value, &key)?,
+            "component_root_loop" => settings.component_root_loop = field(&value, &key)?,
             "decomposition_min_variables" => {
                 settings.decomposition_min_variables = field(&value, &key)?
             }
@@ -609,6 +701,9 @@ fn native_settings(
             "max_factor_entries" => settings.max_factor_entries = field(&value, &key)?,
             "adaptive_refactor" => settings.adaptive_refactor = field(&value, &key)?,
             "refactor_interval" => settings.refactor_interval = field(&value, &key)?,
+            "basis_restore_update_limit" => {
+                settings.basis_restore_update_limit = field(&value, &key)?
+            }
             "factor_pivot_search" => settings.factor_pivot_search = field(&value, &key)?,
             "factor_ordering" => {
                 settings.factor_ordering = match field::<String>(&value, &key)?.as_str() {
@@ -706,8 +801,28 @@ fn solve_native<'py>(
         "native" => {
             let mut solver =
                 lp_ip_craft_native::NativeSolver::new(native_settings(backend_options)?);
-            py.detach(|| solver.solve(inner, &options, start.as_ref(), &token))
-                .map_err(to_py_err)?
+            py.detach(|| {
+                #[cfg(feature = "simplex-ab")]
+                if let Ok(mode) = std::env::var("LPIP_SIMPLEX_AB") {
+                    let factory = match mode.as_str() {
+                        "native" => None,
+                        "highs" => {
+                            Some(simplex_ab::factory as lp_ip_craft_native::simplex_ab::Factory)
+                        }
+                        _ => return Err(Error::Backend("unknown LPIP_SIMPLEX_AB value".into())),
+                    };
+                    return lp_ip_craft_native::simplex_ab::solve(
+                        &mut solver,
+                        inner,
+                        &options,
+                        start.as_ref(),
+                        &token,
+                        factory,
+                    );
+                }
+                solver.solve(inner, &options, start.as_ref(), &token)
+            })
+            .map_err(to_py_err)?
         }
         _ => {
             return Err(PyValueError::new_err(format!(

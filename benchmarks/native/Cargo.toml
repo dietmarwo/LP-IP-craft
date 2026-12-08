@@ -6,6 +6,7 @@ publish=false
 [features]
 default=["backend_native","evolved","search-diagnostics"]
 search-diagnostics=[]
+serial-proof=["lp-ip-craft-native/decision-capture"]
 evolved=[]
 backend_native=[]
 backend_highs=[]
@@ -15,7 +16,7 @@ local-mip-pilot=["lp-ip-craft-native/local-mip-bench"]
 [dependencies]
 lp-ip-craft={path="../../crates/core"}
 lp-ip-craft-native={path="../../crates/native"}
-serde_json="1"
+serde_json={version="1", features=["float_roundtrip"]}
 [[bin]]
 name="performance-native"
 path="../shared/main.rs"
@@ -28,3 +29,12 @@ required-features=["basis-replay"]
 [[bin]]
 name="local-mip-pilot"
 path="../local-mip/driver.rs"
+
+[[bin]]
+name="stage2-deduction-replay"
+path="../highs-port/stage2_deduction_replay.rs"
+
+[[bin]]
+name="serial-proof-replay"
+path="../highs-port/serial_proof_replay.rs"
+required-features=["serial-proof"]

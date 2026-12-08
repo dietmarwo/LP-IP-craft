@@ -331,6 +331,8 @@ pub(crate) fn improve(
             break;
         }
         stats.attempts += 1;
+        #[cfg(feature = "work-budget")]
+        let _scope = crate::work_budget::heuristic_scope();
         let Ok(out) = NativeSolver::new(child).solve(&sub, options, start.as_ref(), budget.cancel)
         else {
             continue;

@@ -32,6 +32,7 @@ pub(crate) enum Outcome {
     Dense,
     Sparse,
     SparseActive,
+    ActiveFaceCorrection,
     Integer,
     ModelSize,
     WorkLimit,
@@ -50,6 +51,7 @@ impl Outcome {
             Self::Dense => "dense",
             Self::Sparse => "sparse",
             Self::SparseActive => "sparse_active",
+            Self::ActiveFaceCorrection => "active_face_correction",
             Self::Integer => "integer",
             Self::ModelSize => "model_size",
             Self::WorkLimit => "work_limit",
@@ -106,6 +108,143 @@ pub(crate) fn upper(
     };
     let witness = reconstruct(model, x, &mut work);
     (witness, rational::work(), work.outcome)
+}
+
+/// Reconstruct a nearby original-model point with the integer assignment fixed.
+/// An active row only guides elimination. The full original box and every
+/// original row are checked exactly before publishing a witness.
+pub(crate) const BOUND_MOVE_AXES: usize = DENSE_COMPONENT;
+
+pub(crate) fn correct_active_face(
+    model: &Model,
+    x: &[f64],
+    budget: &Budget<'_>,
+    limit: u64,
+    allow_bound_move: bool,
+) -> (Option<Witness>, u64, Outcome) {
+    rational::reset_work();
+    let mut work = ExactWork {
+        budget,
+        limit,
+        outcome: Outcome::Arithmetic,
+    };
+    let witness = correct_face(model, x, &mut work, allow_bound_move);
+    (witness, rational::work(), work.outcome)
+}
+
+fn correct_face(
+    model: &Model,
+    x: &[f64],
+    work: &mut ExactWork<'_, '_>,
+    allow_bound_move: bool,
+) -> Option<Witness> {
+    if model.n().saturating_add(model.m()) > MAX_INPUT_AXES || model.nnz() > MAX_INPUT_NONZEROS {
+        return work.fail(Outcome::ModelSize);
+    }
+    if x.len() != model.n() || work.stopped() {
+        return None;
+    }
+    let mut point = Vec::with_capacity(x.len());
+    let mut room = Vec::with_capacity(x.len());
+    let bounds = model.variables();
+    for (j, &value) in x.iter().enumerate() {
+        if j % 64 == 0 && work.stopped() {
+            return None;
+        }
+        let (lower, upper) = (bounds.lower[j], bounds.upper[j]);
+        let integral = model.kinds()[j].is_integral();
+        let value = if integral {
+            let rounded = value.round();
+            if rounded < lower || rounded > upper {
+                return work.fail(Outcome::Bound);
+            }
+            rounded
+        } else {
+            value.clamp(lower, upper)
+        };
+        point.push(Rat::from(value)?);
+        room.push(if integral {
+            0.
+        } else if allow_bound_move {
+            // The selected exact side may pull a continuous variable
+            // inward from its current bound. Verification checks all sides.
+            (value - lower).max(upper - value)
+        } else {
+            (value - lower).min(upper - value)
+        });
+    }
+
+    // Use the original dyadic activity to choose an exact target row side.
+    // Proximity is solely a sparse-basis heuristic; verify() decides whether
+    // the reconstruction actually satisfies the original problem.
+    let matrix = model.matrix();
+    let rows = model.rows();
+    let proximity = Rat::from(1e-10)?;
+    let mut incidence = vec![0; model.n()];
+    let mut active = Vec::new();
+    for i in 0..model.m() {
+        if i % 16 == 0 && work.stopped() {
+            return None;
+        }
+        let mut activity = Rat::zero();
+        let entries = matrix.pattern.indptr[i]..matrix.pattern.indptr[i + 1];
+        for entry in entries.clone() {
+            if entry % 64 == 0 && work.stopped() {
+                return None;
+            }
+            let j = matrix.pattern.indices[entry];
+            activity = activity.add(&Rat::from(matrix.values[entry])?.mul(&point[j])?)?;
+        }
+        let (lo, hi) = (rows.lower[i], rows.upper[i]);
+        let lower_gap = if lo.is_finite() {
+            Some(activity.sub(&Rat::from(lo)?)?)
+        } else {
+            None
+        };
+        let upper_gap = if hi.is_finite() {
+            Some(Rat::from(hi)?.sub(&activity)?)
+        } else {
+            None
+        };
+        let target = match (lower_gap, upper_gap) {
+            (Some(a), Some(b)) if a.cmp(&b)? != Ordering::Greater => Some((a, lo)),
+            (_, Some(b)) => Some((b, hi)),
+            (Some(a), None) => Some((a, lo)),
+            (None, None) => None,
+        };
+        if let Some((gap, side)) = target {
+            if gap.cmp(&proximity)? == Ordering::Greater {
+                continue;
+            }
+            let mut degree = 0;
+            for k in entries {
+                let j = matrix.pattern.indices[k];
+                if room[j] > 0. && matrix.values[k] != 0. {
+                    incidence[j] += 1;
+                    degree += 1;
+                }
+            }
+            if degree > 0 {
+                active.push((lo != hi, degree, i, side));
+            }
+        }
+    }
+    active.sort_unstable_by_key(|&(inequality, degree, row, _)| (inequality, degree, row));
+    let mut free: Vec<_> = (0..model.n()).filter(|&j| incidence[j] > 0).collect();
+    free.sort_unstable_by(|&a, &b| {
+        (incidence[a], model.objective()[a] != 0.)
+            .cmp(&(incidence[b], model.objective()[b] != 0.))
+            .then_with(|| room[b].total_cmp(&room[a]))
+            .then(a.cmp(&b))
+    });
+    solve_sparse_face(
+        model,
+        &free,
+        point,
+        active.into_iter().map(|(_, _, row, side)| (row, side)),
+        work,
+        Outcome::ActiveFaceCorrection,
+    )
 }
 
 fn reconstruct(model: &Model, x: &[f64], work: &mut ExactWork<'_, '_>) -> Option<Witness> {
@@ -414,8 +553,27 @@ fn sparse_active(
     model: &Model,
     x: &[f64],
     free: &[usize],
-    mut point: Vec<Rat>,
+    point: Vec<Rat>,
     work: &mut ExactWork<'_, '_>,
+) -> Option<Witness> {
+    let equations = active_equations(model, x, 0..model.m(), 1e-7, work)?;
+    solve_sparse_face(
+        model,
+        free,
+        point,
+        equations.into_iter().map(|(_, row, side)| (row, side)),
+        work,
+        Outcome::SparseActive,
+    )
+}
+
+fn solve_sparse_face(
+    model: &Model,
+    free: &[usize],
+    mut point: Vec<Rat>,
+    equations: impl IntoIterator<Item = (usize, f64)>,
+    work: &mut ExactWork<'_, '_>,
+    outcome: Outcome,
 ) -> Option<Witness> {
     let mut positions = vec![None; model.n()];
     for (position, &column) in free.iter().enumerate() {
@@ -424,12 +582,11 @@ fn sparse_active(
         }
         positions[column] = Some(position);
     }
-    let equations = active_equations(model, x, 0..model.m(), 1e-7, work)?;
     let matrix = model.matrix();
     let mut basis: Vec<Option<BasisRow>> = (0..free.len()).map(|_| None).collect();
     let mut entries = 0;
     let mut rank = 0;
-    for (_, i, target) in equations {
+    for (i, target) in equations {
         if rank == free.len() {
             break;
         }
@@ -508,7 +665,7 @@ fn sparse_active(
             point[free[p]] = value;
         }
     }
-    verify(model, &point, work, Outcome::SparseActive)
+    verify(model, &point, work, outcome)
 }
 
 fn eliminate(
@@ -664,6 +821,128 @@ mod tests {
     use super::*;
     use crate::NativeOptions;
     use lp_ip_craft::*;
+    #[test]
+    fn verified_correction_can_move_continuous_column_inward_from_bound() {
+        let model = Model::new(ModelData {
+            sense: Sense::Maximize,
+            objective: vec![1.0, 0.0],
+            objective_offset: 0.0,
+            variables: Bounds::new(vec![0.0, 0.0], vec![1.0, 1.0]),
+            kinds: vec![VariableKind::Continuous, VariableKind::Binary],
+            matrix: CsrMatrix::from_dense(1, 2, &[1.0, 1.0]).unwrap(),
+            rows: Bounds::new(vec![f64::NEG_INFINITY], vec![2.0 - 2.0_f64.powi(-32)]),
+        })
+        .unwrap();
+        let original = [1.0, 1.0];
+        let settings = NativeOptions::default();
+        let cancel = CancellationToken::default();
+        let budget = Budget {
+            start: std::time::Instant::now(),
+            settings: &settings,
+            cancel: &cancel,
+            pivots: 0,
+        };
+        assert!(
+            correct_active_face(&model, &original, &budget, ATTEMPT_WORK, false)
+                .0
+                .is_none()
+        );
+        let verified = correct_active_face(&model, &original, &budget, ATTEMPT_WORK, true)
+            .0
+            .unwrap();
+        assert_eq!(verified.point, vec![1.0 - 2.0_f64.powi(-32), 1.0]);
+        assert_eq!(verified.upper, -(1.0 - 2.0_f64.powi(-32)));
+    }
+
+    #[test]
+    fn active_face_correction_certifies_fractional_completion_with_original_offset() {
+        let model = Model::new(ModelData {
+            sense: Sense::Maximize,
+            objective: vec![1., 1., 0.],
+            objective_offset: 16.,
+            variables: Bounds::new(vec![0.; 3], vec![1.; 3]),
+            kinds: vec![
+                VariableKind::Binary,
+                VariableKind::Continuous,
+                VariableKind::Continuous,
+            ],
+            matrix: CsrMatrix::from_dense(2, 3, &[0., 3., 0., 0., 3., 1.]).unwrap(),
+            rows: Bounds::new(vec![1., 1.], vec![1., 1.]),
+        })
+        .unwrap();
+        let settings = NativeOptions::default();
+        let cancel = CancellationToken::default();
+        let budget = Budget {
+            start: std::time::Instant::now(),
+            settings: &settings,
+            cancel: &cancel,
+            pivots: 0,
+        };
+        let point = [1., 1. / 3. + 1e-12, -1e-12];
+        let (witness, work, outcome) =
+            correct_active_face(&model, &point, &budget, ATTEMPT_WORK, false);
+        assert_eq!(outcome, Outcome::ActiveFaceCorrection);
+        assert!(work < ATTEMPT_WORK);
+        let witness = witness.unwrap();
+        assert_eq!(witness.point[0], point[0]);
+        assert!((witness.point[1] - 1. / 3.).abs() <= f64::EPSILON);
+        assert_eq!(witness.point[2], 0.);
+        let exact = Rat::from(-52.)
+            .unwrap()
+            .div(&Rat::from(3.).unwrap())
+            .unwrap();
+        let certified = Rat::from(witness.upper).unwrap();
+        assert_ne!(certified.cmp(&exact).unwrap(), Ordering::Less);
+        assert!((witness.upper + 52. / 3.).abs() < 1e-13);
+    }
+
+    #[test]
+    fn active_face_correction_checks_near_dependent_rows_and_respects_limits() {
+        let epsilon = 2.0_f64.powi(-47);
+        let model = Model::new(ModelData {
+            sense: Sense::Maximize,
+            objective: vec![0., 1., 0.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; 3], vec![1.; 3]),
+            kinds: vec![
+                VariableKind::Continuous,
+                VariableKind::Continuous,
+                VariableKind::Binary,
+            ],
+            matrix: CsrMatrix::from_dense(2, 3, &[1., 1., 0., 1., 1. + epsilon, 0.]).unwrap(),
+            rows: Bounds::new(vec![1., 1.], vec![1., 1.]),
+        })
+        .unwrap();
+        let settings = NativeOptions::default();
+        let cancel = CancellationToken::default();
+        let budget = Budget {
+            start: std::time::Instant::now(),
+            settings: &settings,
+            cancel: &cancel,
+            pivots: 0,
+        };
+        let false_candidate = [0., 1., 0.];
+        assert!(
+            check::evaluate(&model, &false_candidate, &Tolerances::default())
+                .unwrap()
+                .feasible_candidate
+        );
+        let (witness, _, outcome) =
+            correct_active_face(&model, &false_candidate, &budget, ATTEMPT_WORK, false);
+        assert!(witness.is_none());
+        assert_eq!(outcome, Outcome::Row);
+
+        let point = [1., 0., 0.];
+        let (witness, _, outcome) = correct_active_face(&model, &point, &budget, 1, false);
+        assert!(witness.is_none());
+        assert_eq!(outcome, Outcome::WorkLimit);
+        cancel.cancel();
+        let (witness, _, outcome) =
+            correct_active_face(&model, &point, &budget, ATTEMPT_WORK, false);
+        assert!(witness.is_none());
+        assert_eq!(outcome, Outcome::Interrupted);
+    }
+
     fn large_fixture(second_upper: f64) -> (Model, Vec<f64>) {
         let n = MAX_INPUT_AXES;
         let mut upper = vec![0.; n];

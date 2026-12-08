@@ -288,11 +288,21 @@ pub(crate) fn substitute_columns(
     divisor_point: Option<&[f64]>,
     acc: &mut Accumulator,
 ) -> Option<Substitution> {
+    substitute_columns_by(row, side, |j, _| links[j], divisor_point, acc)
+}
+
+pub(crate) fn substitute_columns_by(
+    row: &[(usize, Dy)],
+    side: Dy,
+    link_for: impl Fn(usize, &Dy) -> Option<VariableBound>,
+    divisor_point: Option<&[f64]>,
+    acc: &mut Accumulator,
+) -> Option<Substitution> {
     acc.clear();
     let mut scale = Int::from_u64(1);
     let mut use_links = Vec::with_capacity(row.len());
-    for &(j, _) in row {
-        let selected = if let Some(link) = links[j] {
+    for (j, coefficient) in row {
+        let selected = if let Some(link) = link_for(*j, coefficient) {
             let odd = odd_part(link.coefficient);
             let (_, r) = scale.div_rem_euclid(&Int::from_u64(odd))?;
             let factor = odd / gcd(r.to_u64()?, odd);
@@ -431,6 +441,188 @@ pub(crate) fn closest_bounds(
     Some(closest.choices)
 }
 
+pub(crate) struct BoundChoices {
+    pub closest: Vec<Option<VariableBound>>,
+    pub lower: Vec<Option<VariableBound>>,
+    pub upper: Vec<Option<VariableBound>>,
+}
+
+impl BoundChoices {
+    /// On an LP-distance tie, prefer the side that leaves a nonnegative
+    /// residual in this oriented row. A tied affine side transfers weight
+    /// to its controlling binary, while a tied simple side drops the term.
+    pub(crate) fn source_link(
+        &self,
+        model: &Model,
+        point: &[f64],
+        j: usize,
+        coefficient: &Dy,
+        feasibility: f64,
+    ) -> Option<VariableBound> {
+        let vars = model.variables();
+        let x = point[j];
+        let lower_distance = |bound: f64| (x - bound).max(0.);
+        let upper_distance = |bound: f64| (bound - x).max(0.);
+        let affine_bound = |link: VariableBound| {
+            (link.slope * point[link.binary] + link.offset) / link.coefficient
+        };
+        let lower = self.lower[j];
+        let upper = self.upper[j];
+        let from_lower = lower_distance(lower.map_or(vars.lower[j], affine_bound));
+        let from_upper = upper_distance(upper.map_or(vars.upper[j], affine_bound));
+        if from_lower < from_upper - feasibility {
+            lower
+        } else if from_upper < from_lower - feasibility {
+            upper
+        } else if coefficient.is_positive() {
+            lower
+        } else {
+            upper
+        }
+    }
+}
+
+/// The projected cover also considers the nearest bound on the side that
+/// leaves a nonnegative residual in the oriented row. A tied affine side
+/// retains the binary contribution of an otherwise discarded continuous term.
+pub(crate) fn closest_bound_sides(
+    model: &Model,
+    x: &[f64],
+    budget: &Budget<'_>,
+    cap: u64,
+    probe_bounds: &[(usize, VariableBound)],
+) -> Option<BoundChoices> {
+    collect_bound_sides(model, x, budget, cap, &[], probe_bounds)
+}
+
+/// Imply a new affine side from a direct gate and a conflict between its
+/// permissive literal and another binary. The conflict table is extracted
+/// over the expanded root box. The caller relaxes the direct gate's row side
+/// before substitution, just as for an explicit link.
+pub(crate) fn source_bound_sides(
+    model: &Model,
+    x: &[f64],
+    budget: &Budget<'_>,
+    cap: u64,
+    feasibility: f64,
+) -> Option<BoundChoices> {
+    if feasibility >= crate::cut_effort::STAGE4_FEASIBILITY_LIMIT {
+        return None;
+    }
+    let table = crate::cliques::Table::extract_for_cover(model, x, feasibility, budget, cap);
+    let fractional = |j: usize| x[j] > feasibility && x[j] < 1. - feasibility;
+    let mut derived = Vec::new();
+    for (column, gate) in row_bounds(model) {
+        if budget.stop().is_some() || rational::work() >= cap {
+            break;
+        }
+        rational::charge(1);
+        if !fractional(gate.binary) {
+            continue;
+        }
+        let permissive = 2 * gate.binary + usize::from(gate.slope < 0.);
+        for other in table.incident_literals(permissive) {
+            if budget.stop().is_some() || rational::work() >= cap {
+                break;
+            }
+            rational::charge(1);
+            let binary = other / 2;
+            if binary == gate.binary || !fractional(binary) {
+                continue;
+            }
+            // k is the conflicting literal, and h the permissive one.
+            // Since h <= 1 - k, replace |slope| h by |slope| (1 - k).
+            let slope = gate.slope.abs();
+            let offset = if gate.slope > 0. && other % 2 == 0 {
+                let Some(offset) = Dy::from_f64(gate.offset)
+                    .and_then(|value| value.add(&Dy::from_f64(slope)?))
+                    .and_then(|value| value.upper())
+                else {
+                    continue;
+                };
+                offset
+            } else if gate.slope < 0. && other % 2 != 0 {
+                let Some(offset) = Dy::from_f64(gate.offset)
+                    .and_then(|value| value.sub(&Dy::from_f64(slope)?))
+                    .and_then(|value| value.upper())
+                else {
+                    continue;
+                };
+                offset
+            } else {
+                gate.offset
+            };
+            let slope = if other % 2 == 0 { -slope } else { slope };
+            derived.push((
+                column,
+                VariableBound {
+                    binary,
+                    slope,
+                    offset,
+                    ..gate
+                },
+            ));
+        }
+    }
+    collect_bound_sides(model, x, budget, cap, &derived, &[])
+}
+
+fn collect_bound_sides(
+    model: &Model,
+    x: &[f64],
+    budget: &Budget<'_>,
+    cap: u64,
+    preferred: &[(usize, VariableBound)],
+    probe_bounds: &[(usize, VariableBound)],
+) -> Option<BoundChoices> {
+    let work = model.m().saturating_add(model.n().saturating_mul(3));
+    if budget.stop().is_some() || rational::work().saturating_add(work as u64) >= cap {
+        return None;
+    }
+    rational::charge(work);
+    let vars = model.variables();
+    let mut closest = ClosestBounds::new(vars, x);
+    let mut lower = ClosestBounds {
+        distances: x
+            .iter()
+            .zip(&vars.lower)
+            .map(|(&x, &l)| (x - l).max(0.))
+            .collect(),
+        choices: vec![None; x.len()],
+    };
+    let mut upper = ClosestBounds {
+        distances: x
+            .iter()
+            .zip(&vars.upper)
+            .map(|(&x, &u)| (u - x).max(0.))
+            .collect(),
+        choices: vec![None; x.len()],
+    };
+    for (column, side) in preferred
+        .iter()
+        .copied()
+        .chain(row_bounds(model))
+        .chain(probe_bounds.iter().copied())
+    {
+        if budget.stop().is_some() || rational::work() >= cap {
+            return None;
+        }
+        rational::charge(1);
+        closest.offer(vars, x, column, side);
+        let selected = if side.coefficient > 0. {
+            &mut upper
+        } else {
+            &mut lower
+        };
+        selected.offer(vars, x, column, side);
+    }
+    Some(BoundChoices {
+        closest: closest.choices,
+        lower: lower.choices,
+        upper: upper.choices,
+    })
+}
+
 /// Candidate binary-controlled bounds come directly from finite two-term
 /// model row sides. The caller decides which candidates to retain.
 pub(crate) fn row_bounds(model: &Model) -> impl Iterator<Item = (usize, VariableBound)> + '_ {
@@ -481,6 +673,51 @@ mod tests {
     use super::*;
     use lp_ip_craft::{Bounds, CsrMatrix, ModelData, Sense, Tolerances, VariableKind, check};
     use std::cmp::Ordering;
+
+    #[test]
+    fn source_gate_composition_checks_clique_in_the_expanded_box() {
+        use crate::{NativeOptions, rational};
+        use lp_ip_craft::CancellationToken;
+        use std::time::Instant;
+
+        let settings = NativeOptions::default();
+        let cancel = CancellationToken::default();
+        let budget = Budget {
+            settings: &settings,
+            cancel: &cancel,
+            start: Instant::now(),
+            pivots: 0,
+        };
+        let feasibility = 2f64.powi(-20);
+        let point = [5., 0.5, 0.5, 0.];
+        for (activity, binary, slope, offset) in [(1., 2, -10., 10.), (1_048_576., 1, 10., 0.)] {
+            let model = Model::new(ModelData {
+                sense: Sense::Minimize,
+                objective: vec![0.; 4],
+                objective_offset: 0.,
+                variables: Bounds::new(vec![0.; 4], vec![10., 1., 1., 1.]),
+                kinds: vec![
+                    VariableKind::Continuous,
+                    VariableKind::Binary,
+                    VariableKind::Binary,
+                    VariableKind::Continuous,
+                ],
+                matrix: CsrMatrix::from_dense(2, 4, &[1., -10., 0., 0., 0., 1., 1., activity])
+                    .unwrap(),
+                rows: Bounds::new(vec![f64::NEG_INFINITY; 2], vec![0., 1.]),
+            })
+            .unwrap();
+            rational::reset_work();
+            let links = source_bound_sides(&model, &point, &budget, 10_000, feasibility).unwrap();
+            let link = links
+                .source_link(&model, &point, 0, &Dy::from_f64(-1.).unwrap(), feasibility)
+                .unwrap();
+            assert_eq!(
+                (link.binary, link.slope, link.offset),
+                (binary, slope, offset)
+            );
+        }
+    }
 
     #[test]
     fn simple_bound_substitution_and_complement_round_trip_exactly() {

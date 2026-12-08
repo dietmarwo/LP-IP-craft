@@ -18,6 +18,7 @@ import math
 import sys
 
 TIMING = ("seconds", "time", "elapsed", "wall", "duration")
+RETIRED_OPTIONS = {"adaptive_cut_effort", "affine_flow_covers"}
 
 
 def is_native(entry):
@@ -39,6 +40,9 @@ def differences(recorded, new, path="", out=None):
     if isinstance(recorded, dict) and isinstance(new, dict):
         for key in sorted(set(recorded) | set(new)):
             if any(t in key.lower() for t in TIMING):
+                continue
+            if (path.endswith("/effective_options") and key in RETIRED_OPTIONS
+                    and recorded.get(key) == "false" and key not in new):
                 continue
             if key not in recorded or key not in new:
                 out.append(f"{path}/{key}: present in only one summary")

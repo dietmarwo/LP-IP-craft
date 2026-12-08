@@ -144,7 +144,16 @@ fn rejects_free_continuous_and_infinite_discrete_domains() {
     let base = setup(Sense::Minimize, false);
     let options = Options::default();
     let cancel = CancellationToken::default();
-    let r = NativeSolver::default().solve(&base, &options, None, &cancel);
+    let admitted = NativeSolver::default()
+        .solve(&base, &options, None, &cancel)
+        .unwrap();
+    assert_eq!(admitted.status, Status::Optimal);
+    assert_eq!(diagnostic(&admitted, "admission_fallback"), "true");
+    let mut strict = NativeSolver::new(NativeOptions {
+        one_sided_mip_fallback: false,
+        ..NativeOptions::default()
+    });
+    let r = strict.solve(&base, &options, None, &cancel);
     assert!(matches!(r, Err(Error::Unsupported(_))));
     let mut data = base.data().clone();
     data.variables.lower[1] = f64::NEG_INFINITY;

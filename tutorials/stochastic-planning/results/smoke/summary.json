@@ -295,7 +295,10 @@
           "diagnostics.rational_witness_work": "0",
           "diagnostics.certified_incumbents": "0",
           "diagnostics.objective_lattice": "false",
-          "numeric_threads": "1"
+          "numeric_threads": "1",
+          "affine_flow_covers": "false",
+          "basis_restore_update_limit": "16",
+          "diagnostics.warm_basis_restores": "0"
         },
         "total_seconds": 0.000210619,
         "conversion_seconds": 1.4050000000000001e-05,
@@ -715,7 +718,10 @@
               "diagnostics.rational_witness_work": "0",
               "diagnostics.certified_incumbents": "0",
               "diagnostics.objective_lattice": "false",
-              "numeric_threads": "1"
+              "numeric_threads": "1",
+              "affine_flow_covers": "false",
+              "basis_restore_update_limit": "16",
+              "diagnostics.warm_basis_restores": "0"
             },
             "total_seconds": 0.000172301,
             "conversion_seconds": 1.241e-05,

@@ -317,7 +317,10 @@
           "diagnostics.rational_witness_work": "0",
           "diagnostics.certified_incumbents": "0",
           "diagnostics.objective_lattice": "false",
-          "numeric_threads": "1"
+          "numeric_threads": "1",
+          "affine_flow_covers": "false",
+          "basis_restore_update_limit": "16",
+          "diagnostics.warm_basis_restores": "0"
         },
         "total_seconds": 0.000220141,
         "conversion_seconds": 1.609e-05,
@@ -637,7 +640,10 @@
           "diagnostics.rational_witness_work": "0",
           "diagnostics.certified_incumbents": "0",
           "diagnostics.objective_lattice": "false",
-          "numeric_threads": "1"
+          "numeric_threads": "1",
+          "affine_flow_covers": "false",
+          "basis_restore_update_limit": "16",
+          "diagnostics.warm_basis_restores": "0"
         },
         "total_seconds": 0.000117518,
         "conversion_seconds": 8.57e-06,
@@ -994,7 +1000,14 @@
           "root_cover_cuts": "0",
           "root_inferred_bounds": "0",
           "singleton_removed_rows": "0",
-          "numeric_threads": "1"
+          "numeric_threads": "1",
+          "affine_flow_covers": "false",
+          "basis_restore_update_limit": "16",
+          "diagnostics.mip_presolve_probe_no_fixing_limit": "0",
+          "diagnostics.mip_presolve_probe_term_limit": "0",
+          "diagnostics.mip_presolve_probe_terms": "0",
+          "diagnostics.warm_basis_restores": "1",
+          "one_sided_mip_fallback": "true"
         },
         "total_seconds": 0.000219533,
         "conversion_seconds": 6.3013e-05,
@@ -1316,7 +1329,10 @@
               "diagnostics.rational_witness_work": "0",
               "diagnostics.certified_incumbents": "0",
               "diagnostics.objective_lattice": "false",
-              "numeric_threads": "1"
+              "numeric_threads": "1",
+              "affine_flow_covers": "false",
+              "basis_restore_update_limit": "16",
+              "diagnostics.warm_basis_restores": "0"
             },
             "total_seconds": 0.000113793,
             "conversion_seconds": 7.547e-06,
@@ -1637,7 +1653,10 @@
               "diagnostics.rational_witness_work": "0",
               "diagnostics.certified_incumbents": "0",
               "diagnostics.objective_lattice": "false",
-              "numeric_threads": "1"
+              "numeric_threads": "1",
+              "affine_flow_covers": "false",
+              "basis_restore_update_limit": "16",
+              "diagnostics.warm_basis_restores": "0"
             },
             "total_seconds": 0.000111252,
             "conversion_seconds": 7.709e-06,
@@ -1958,7 +1977,10 @@
               "diagnostics.rational_witness_work": "0",
               "diagnostics.certified_incumbents": "0",
               "diagnostics.objective_lattice": "false",
-              "numeric_threads": "1"
+              "numeric_threads": "1",
+              "affine_flow_covers": "false",
+              "basis_restore_update_limit": "16",
+              "diagnostics.warm_basis_restores": "0"
             },
             "total_seconds": 0.000150363,
             "conversion_seconds": 7.1440000000000005e-06,
@@ -2279,7 +2301,10 @@
               "diagnostics.rational_witness_work": "0",
               "diagnostics.certified_incumbents": "0",
               "diagnostics.objective_lattice": "false",
-              "numeric_threads": "1"
+              "numeric_threads": "1",
+              "affine_flow_covers": "false",
+              "basis_restore_update_limit": "16",
+              "diagnostics.warm_basis_restores": "0"
             },
             "total_seconds": 0.000105741,
             "conversion_seconds": 6.5510000000000005e-06,
@@ -2610,7 +2635,10 @@
           "diagnostics.rational_witness_work": "0",
           "diagnostics.certified_incumbents": "0",
           "diagnostics.objective_lattice": "false",
-          "numeric_threads": "1"
+          "numeric_threads": "1",
+          "affine_flow_covers": "false",
+          "basis_restore_update_limit": "16",
+          "diagnostics.warm_basis_restores": "0"
         },
         "total_seconds": 9.8511e-05,
         "conversion_seconds": 6.953e-06,

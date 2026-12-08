@@ -399,13 +399,21 @@ mod tests {
         }
     }
     #[test]
-    fn scalable_probes_activate_above_the_old_gate_and_obey_work_limits() {
+    fn reliability_probes_activate_above_the_old_gate_and_obey_work_limits() {
         let mut data = cycle(3, 1030).into_data();
         data.objective.fill(10.);
+        // A unit objective lattice leaves a fractional LP gap for probing.
+        data.objective[3] = 11.;
         let m = Model::new(data).unwrap();
-        for (scalable, work) in [(false, 2_000_000), (true, 2_000_000), (true, 0)] {
+        for (reliable, scalable, work) in [
+            (false, false, 2_000_000),
+            (true, false, 2_000_000),
+            (true, false, 0),
+            (false, true, 2_000_000),
+            (false, true, 0),
+        ] {
             let s = NativeOptions {
-                reliability_branching: true,
+                reliability_branching: reliable,
                 scalable_branching: scalable,
                 branch_probe_work: work,
                 decompose: false,
@@ -415,13 +423,13 @@ mod tests {
                 .solve(&m, &Options::default(), None, &CancellationToken::default())
                 .unwrap();
             assert_eq!(r.status, Status::Optimal);
-            assert_eq!(r.evaluation.unwrap().objective, 10310.);
+            assert_eq!(r.evaluation.unwrap().objective, 10311.);
             let meta: std::collections::BTreeMap<_, _> =
                 r.backend.effective_options.into_iter().collect();
             let probes: u64 = meta["diagnostics.strong_branch_probes"].parse().unwrap();
             let reserved: u64 = meta["diagnostics.strong_branch_work"].parse().unwrap();
             assert!(reserved <= work);
-            if scalable && work > 0 {
+            if (reliable || scalable) && work > 0 {
                 assert!(probes > 0);
             } else {
                 assert_eq!(probes, 0);

@@ -9,8 +9,6 @@
   "reliability_branching": true,
   "reliability_threshold": 8,
   "cutoff_pseudocosts": true,
-  "estimated_diving": true,
-  "dive_node_limit": 100,
   "branching_score": "highs",
   "node_selection": "hybrid",
   "plunge_limit": 100,

@@ -101,3 +101,22 @@ def test_helpful_open_integer_uses_a_checked_dominance_cap():
         assert result.candidate == [4., 0.]
         assert evaluate(model, result.candidate).feasible_candidate
         assert result.best_bound == 4.
+
+
+def test_automatic_admission_uses_one_sided_only_after_finite_box_rejection():
+    open_model, sign, optimum = fixture(7)
+    result = solve(open_model, backend="native", backend_options=NativeOptions(
+        presolve=False))
+    assert result.status == "optimal"
+    assert result.backend.effective_options["diagnostics.one_sided_admission_fallback"] == "true"
+    assert evaluate(open_model, result.candidate).feasible_candidate
+    assert abs(sign * result.evaluation.objective - float(optimum)) <= 1e-7
+
+    finite = Model(objective=[-1., 1.], kinds=["binary", "binary"],
+                   lower=[0., 0.], upper=[1., 1.], row_lower=[0.5], row_upper=[inf],
+                   indptr=[0, 2], indices=[0, 1], values=[1., 1.])
+    baseline = solve(finite, backend="native", backend_options=NativeOptions(one_sided_mip_fallback=False))
+    retried = solve(finite, backend="native")
+    assert "diagnostics.one_sided_admission_fallback" not in retried.backend.effective_options
+    assert (retried.status, retried.nodes, retried.iterations, retried.candidate, retried.best_bound) == (
+        baseline.status, baseline.nodes, baseline.iterations, baseline.candidate, baseline.best_bound)

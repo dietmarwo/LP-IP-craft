@@ -172,6 +172,10 @@ impl Domain {
             let i = self.rows[r];
             self.stats.visits += 1;
             let range = a.pattern.indptr[i]..a.pattern.indptr[i + 1];
+            #[cfg(feature = "work-budget")]
+            if !crate::work_budget::charge(crate::WorkKind::Propagation, 1 + range.len() as u64) {
+                break;
+            }
             entries.clear();
             entries.extend(
                 range
@@ -244,6 +248,10 @@ impl Domain {
             for (k, &(j, c)) in entries.iter().enumerate() {
                 if work >= cap || (k % POLL == POLL - 1 && budget.stop().is_some()) {
                     self.stats.limits += u64::from(work >= cap);
+                    return true;
+                }
+                #[cfg(feature = "work-budget")]
+                if !crate::work_budget::charge(crate::WorkKind::Propagation, 1) {
                     return true;
                 }
                 work += 1;

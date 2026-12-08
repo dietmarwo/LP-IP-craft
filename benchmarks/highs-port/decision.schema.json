@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LP-IP-craft / HiGHS frozen decision, version 1",
+  "type": "object",
+  "required": [
+    "schema", "case", "sequence", "kind", "decision", "sense", "offset",
+    "model_sha256", "start_sha256", "objective", "bound", "cutoff", "cutoff_scope"
+  ],
+  "$defs": {
+    "bits": {"type": "string", "pattern": "^[0-9a-f]{16}$"},
+    "quantity": {"anyOf": [{"$ref": "#/$defs/bits"}, {"type": "null"}]},
+    "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "vector": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/bits"}}
+  },
+  "properties": {
+    "schema": {"const": "lpip-highs-decision/1"},
+    "case": {"type": "string", "minLength": 1},
+    "sequence": {"type": "integer", "minimum": 0},
+    "kind": {"enum": ["candidate", "prune"]},
+    "decision": {"enum": ["accepted", "rejected", "pruned", "kept"]},
+    "sense": {"enum": ["minimize", "maximize"]},
+    "offset": {"$ref": "#/$defs/bits"},
+    "model_sha256": {"$ref": "#/$defs/hash"},
+    "start_sha256": {"anyOf": [{"$ref": "#/$defs/hash"}, {"type": "null"}]},
+    "objective": {"$ref": "#/$defs/quantity"},
+    "bound": {"$ref": "#/$defs/quantity"},
+    "cutoff": {"$ref": "#/$defs/quantity"},
+    "cutoff_scope": {"enum": ["exact", "numerical", "none"]},
+    "candidate": {"$ref": "#/$defs/vector"},
+    "node_domain": {
+      "type": "object",
+      "required": ["lower", "upper"],
+      "additionalProperties": false,
+      "properties": {
+        "lower": {"$ref": "#/$defs/vector"},
+        "upper": {"$ref": "#/$defs/vector"}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"kind": {"const": "candidate"}}},
+      "then": {
+        "required": ["candidate"],
+        "properties": {"decision": {"enum": ["accepted", "rejected"]}},
+        "not": {"required": ["node_domain"]}
+      },
+      "else": {
+        "required": ["node_domain"],
+        "properties": {"decision": {"enum": ["pruned", "kept"]}},
+        "not": {"required": ["candidate"]}
+      }
+    },
+    {
+      "if": {"properties": {"cutoff_scope": {"const": "none"}}},
+      "then": {"properties": {"cutoff": {"type": "null"}}},
+      "else": {"properties": {"cutoff": {"$ref": "#/$defs/bits"}}}
+    },
+    {
+      "if": {"properties": {"decision": {"const": "accepted"}}},
+      "then": {"properties": {"objective": {"$ref": "#/$defs/bits"}}}
+    },
+    {
+      "if": {"properties": {"decision": {"const": "pruned"}}},
+      "then": {"properties": {"bound": {"$ref": "#/$defs/bits"}, "cutoff": {"$ref": "#/$defs/bits"}}}
+    }
+  ]
+}

@@ -19,6 +19,9 @@ doctest = false
 [features]
 # Development only: writes search decisions to LPIP_DECISION_FILE.
 decision-capture = ["lp-ip-craft-native/decision-capture"]
+highs-layers = ["lp-ip-craft-native/highs-layers"]
+# Development only: links a locally built pinned HiGHS library.
+simplex-ab = ["lp-ip-craft-native/simplex-ab"]
 
 [dependencies]
 lp-ip-craft = { path = "../core" }

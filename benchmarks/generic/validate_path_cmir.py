@@ -26,6 +26,8 @@ ARMS = {
     "combined_affine": dict(TRANSFORMED, gmi_cuts=True, gmi_affine_bounds=True,
                             mir_cuts=True, flow_cover_cuts=True),
     "probed_path": dict(TRANSFORMED, probing_affine_bounds=True),
+    "path_covers": dict(TRANSFORMED, probing_affine_bounds=True,
+                        path_cover_cuts=True, path_cut_range_recovery=True),
     "probed": dict(TRANSFORMED, gmi_cuts=True, gmi_affine_bounds=True,
                    probing_affine_bounds=True),
 }
@@ -89,7 +91,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", type=int, default=300)
     parser.add_argument("--seed", type=int, default=86795)
-    parser.add_argument("--arms", nargs="+", choices=ARMS, default=list(ARMS))
+    arms = ARMS
+    parser.add_argument("--arms", nargs="+", choices=arms, default=list(ARMS))
     parser.add_argument("--indirect-bounds", action="store_true", help="add links that need mixed probing")
     args = parser.parse_args()
     banner_to_stderr()
@@ -106,14 +109,14 @@ def main():
         if conflict:
             conflicts.append(dict(case=case, highs=conflict, reference=[reference, optimum]))
         for arm in args.arms:
-            settings = NativeOptions(**dict(ARMS[arm], decompose=False, component_threads=1,
+            settings = NativeOptions(**dict(arms[arm], decompose=False, component_threads=1,
                                              mip_presolve=False,
                                              node_limit=25_000, mip_diagnostics=True))
             result = solve(model, backend="native", options=Options(threads=1),
                            backend_options=settings)
             statuses[f"{arm}:{reference}->{result.status}"] += 1
             for key, value in dict(result.backend.effective_options).items():
-                if key.startswith(("diagnostics.path_", "diagnostics.gmi_affine_", "diagnostics.probe_affine_")):
+                if key.startswith(("diagnostics.path_", "diagnostics.gmi_affine_", "diagnostics.probe_affine_")) and value.isdigit():
                     activity[f"{arm}:{key.removeprefix('diagnostics.')}"] += int(value)
             issue = problem(sense, reference, optimum, result)
             if result.candidate is not None and not evaluate(model, result.candidate).feasible_candidate:

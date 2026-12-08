@@ -77,6 +77,23 @@ shows.
 
 `lp-ip.solve/1` accepts optional nonnegative `mip_relative_gap` and `mip_absolute_gap`. Absent/null leaves each off; zero preserves complete search. The resolved payload retains supplied values. `gap_limit` maps to claim `feasible`, never `numerical_optimum`, and reports the incumbent's `details.gap`. LPs ignore MIP-only stops. See [native gap semantics](api.md#mip-gap-stopping-since-0300).
 
+The optional `incumbent_policy` field accepts `"certified"` (the default) or
+`"numerical"`. The experimental numerical policy requires original-model
+verification after snapping or a verified rational incumbent before using
+a numerical improvement threshold. Outcome `details.effective_options`
+reports the effective policy, any fallback and the cutoff and closure
+diagnostics. A numerical closure reports claim `numerical_optimum` and
+`exact_certificate: false`. The checked point and original-model bound
+remain separately available. See
+[the native incumbent policy](api.md#mip-incumbent-cutoff-policy).
+
+The optional `stage3_presolve` string selects the additional bounded MIP
+presolve. It accepts `"off"` (the default), `"full"`, `"enumeration"`,
+`"fold"`, `"probe"` and `"fold_probe"`. Set `presolve: true` to enable the
+selected profile. The worker returns checked candidates and objective bounds
+in original model coordinates and units.
+[Native presolve profiles](api.md#additional-mip-presolve-profiles).
+
 The optional Boolean fields `adaptive_root`, `integer_equality_presolve`
 and `integral_slack_reduction` default to false. Set `presolve: true` to use
 them. The common-slack reduction runs on cold single-thread tasks and falls
@@ -85,10 +102,11 @@ The separate `objective_cutoff_bounds` field also defaults to false and uses
 the same master switch. It can admit additional MIPs under a checked
 incumbent cutoff. [Objective-implied MIP bounds](api.md#objective-implied-mip-bounds-since-0320). See the [native option details](api.md#optional-root-cut-selection-and-integer-equalities-since-0310).
 
-`one_sided_mip` opts into serial MIP search with finite discrete domains
-and one-sided continuous bounds. The payload can use it with either
-setting of `presolve`. Missing sides in the model artifact still use JSON
-`null`. [One-sided continuous bounds](api.md#one-sided-continuous-mip-bounds).
+The worker retries checked one-sided admission after a finite-box rejection.
+Set `one_sided_mip_fallback` to false for strict finite-box admission or set
+`one_sided_mip` to true to use the one-sided path directly. Both controls
+work with either setting of `presolve`. Missing model bounds use JSON `null`.
+[One-sided continuous bounds](api.md#one-sided-continuous-mip-bounds).
 
 `large_rational_witness` (default false) allows bounded sparse rational
 incumbent reconstruction on larger MIPs. It applies with either setting of
