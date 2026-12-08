@@ -41,12 +41,26 @@ def test_gmi_root_strengthens_both_senses_and_preserves_user_start():
     for sense,sign in [('maximize',1),('minimize',-1)]:
         m=model([sign,sign],[[2.,2.]],[0.,0.],[2.,2.],[-math.inf],[3.],['integer']*2,sense)
         # GMI on the unreduced model: presolve would tighten 2x+2y<=3 first.
-        r=solve(m,backend='native',start=[1.,0.],backend_options=NativeOptions(gmi_cuts=True,mip_cut_rounds=4,decompose=False,mip_presolve=False,coefficient_tightening=False))
+        # Without the objective lattice the checked start cannot close the
+        # root at the LP bound, so the cut round runs.
+        r=solve(m,backend='native',start=[1.,0.],backend_options=NativeOptions(gmi_cuts=True,mip_cut_rounds=4,decompose=False,mip_presolve=False,coefficient_tightening=False,objective_lattice=False))
         assert r.status=='optimal' and abs(r.evaluation.objective-sign)<1e-7
         d=r.backend.effective_options;stages=json.loads(d['diagnostics.root_stages'])
         assert int(d['diagnostics.gmi_cuts'])>0 and int(d['diagnostics.root_basis_reuses'])>0
         assert abs(stages[0]['objective']-1.5*sign)<1e-7
         assert abs(stages[-1]['objective']-sign)<1e-7
+
+def test_checked_start_closes_an_integer_objective_at_the_root_lp_bound():
+    # The LP bound 1.5 rounds to the checked start's objective 1 on the
+    # objective lattice, so the root closes without a cut round or branching.
+    for sense,sign in [('maximize',1),('minimize',-1)]:
+        m=model([sign,sign],[[2.,2.]],[0.,0.],[2.,2.],[-math.inf],[3.],['integer']*2,sense)
+        r=solve(m,backend='native',start=[1.,0.],backend_options=NativeOptions(gmi_cuts=True,mip_cut_rounds=4,decompose=False,mip_presolve=False,coefficient_tightening=False,mip_diagnostics=True))
+        d=r.backend.effective_options
+        assert r.status=='optimal' and r.nodes==1 and r.evaluation.objective==sign
+        assert r.best_bound==pytest.approx(sign)
+        assert d['diagnostics.certified_gap_at_root']=='true' and d['diagnostics.gmi_cuts']=='0'
+        assert len(json.loads(d['diagnostics.root_stages']))==1
 
 def test_combined_mode_shared_limits_keep_safe_bounds_and_checked_start():
     m=model([1.,1.],[[2.,2.]],[0.,0.],[2.,2.],[-math.inf],[3.],['integer']*2)
@@ -126,7 +140,8 @@ def test_default_presolve_keeps_the_feasible_set_and_matches_rust():
 def test_root_only_reoptimizes_added_cuts():
     m = model([1., 1.], [[2., 2.]], [0., 0.], [2., 2.], [-math.inf], [3.], ["integer"] * 2)
     controls = dict(decompose=False, mip_presolve=False, coefficient_tightening=False,
-                    mip_diagnostics=True, gmi_cuts=True, root_only=True)
+                    mip_diagnostics=True, gmi_cuts=True, root_only=True,
+                    objective_lattice=False)
     limited = solve(m, backend="native", start=[1., 0.],
                     backend_options=NativeOptions(node_limit=1, **controls))
     root = solve(m, backend="native", start=[1., 0.], backend_options=NativeOptions(**controls))
@@ -212,7 +227,8 @@ def test_root_only_visits_each_fractional_component():
 def test_plateau_uses_a_checked_incumbent_after_root_reoptimization():
     m = model([1., 1.], [[2., 2.]], [0., 0.], [2., 2.], [-math.inf], [3.], ["integer"] * 2)
     result = solve(m, backend="native", start=[1., 0.], backend_options=NativeOptions(
-        gmi_cuts=True, mip_presolve=False, mip_plateau_tolerance=1e-7, mip_diagnostics=True))
+        gmi_cuts=True, mip_presolve=False, mip_plateau_tolerance=1e-7, mip_diagnostics=True,
+        objective_lattice=False))
     counters = result.backend.effective_options
     stages = json.loads(counters["diagnostics.root_stages"])
     assert counters["diagnostics.certified_gap_at_root"] == "true"
