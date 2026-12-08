@@ -39,6 +39,7 @@ fn split(
     start: Option<&WarmStart>,
     cancel: &CancellationToken,
     avoid_dominant: bool,
+    group_fixed_singletons: bool,
 ) -> Result<Option<Vec<Part>>> {
     let mut parent: Vec<_> = (0..model.n()).collect();
     let mut ranks = vec![0; model.n()];
@@ -86,13 +87,28 @@ fn split(
     let mut columns: Vec<Vec<usize>> = Vec::new();
     let mut owner = vec![0; model.n()];
     let mut local = vec![0; model.n()];
+    let mut fixed_part = None;
     for j in 0..model.n() {
         let r = root(&mut parent, j);
-        if index[r] == usize::MAX {
-            index[r] = columns.len();
+        let mut new_part = || {
+            let part = columns.len();
             columns.push(Vec::new());
-        }
-        let p = index[r];
+            part
+        };
+        // Folding can leave many isolated fixed columns. Their values and
+        // objective contributions are independent, so one component can
+        // hold all of them without one backend report per column.
+        let p = if group_fixed_singletons
+            && ranks[r] == 0
+            && model.variables().lower[j] == model.variables().upper[j]
+        {
+            *fixed_part.get_or_insert_with(new_part)
+        } else {
+            if index[r] == usize::MAX {
+                index[r] = new_part();
+            }
+            index[r]
+        };
         owner[j] = p;
         local[j] = columns[p].len();
         columns[p].push(j);
@@ -174,11 +190,16 @@ fn quota(limit: Option<u64>, index: usize, count: usize) -> Option<u64> {
 }
 fn controls(settings: &NativeOptions, started: Instant) -> NativeOptions {
     let mut c = settings.clone();
-    // A child trace is not a global tree trace. The aggregate reports its
-    // explicit scope instead of computing and silently discarding events.
-    c.mip_diagnostics = false;
+    crate::primal_points::disable_in_child(&mut c);
+    // Component root stages are attached individually to root-only results.
+    c.mip_diagnostics =
+        (settings.root_only || settings.component_root_loop) && settings.mip_diagnostics;
+    c.mip_trace_limit = c.mip_trace_limit.min(8);
     c.local_mip_effort = 0;
     c.decompose = false;
+    // Component points are checked in the original model only after the
+    // workers return and cannot justify each worker's numerical cutoff.
+    c.incumbent_policy = crate::IncumbentPolicy::Certified;
     c.packing_workers = 1;
     c.tree_threads = 1;
     c.time_limit_seconds = settings
@@ -196,6 +217,10 @@ fn worker_count(parts: &[Part], settings: &NativeOptions) -> usize {
     } else {
         settings.component_threads.min(parts.len())
     }
+}
+fn component_can_continue(settings: &NativeOptions, status: Status) -> bool {
+    matches!(status, Status::Optimal | Status::Unbounded)
+        || (settings.root_only && status == Status::NodeLimit)
 }
 fn run_parts(
     parts: &[Part],
@@ -225,7 +250,9 @@ fn run_parts(
             pivots += r.iterations;
             let status = r.status;
             slots[i] = Some(r);
-            if !matches!(status, Status::Optimal | Status::Unbounded) {
+            if !component_can_continue(settings, status)
+                || (settings.root_only && settings.node_limit.is_some_and(|limit| nodes >= limit))
+            {
                 break;
             }
         }
@@ -274,7 +301,7 @@ fn run_parts(
                         );
                         if !r
                             .as_ref()
-                            .is_ok_and(|r| matches!(r.status, Status::Optimal | Status::Unbounded))
+                            .is_ok_and(|r| component_can_continue(settings, r.status))
                         {
                             stop.store(true, Ordering::Relaxed);
                         }
@@ -454,8 +481,15 @@ fn describe(parts: &[Part], slots: &[Option<SolveResult>], settings: &NativeOpti
         let paid = o.iter().zip(p.model.kinds()).filter(|&(c,k)| *c!=0. && k.is_integral()).count();
         let active = o.iter().enumerate().filter(|&(j,c)| *c!=0. && p.model.kinds()[j].is_integral() && b.lower[j]<b.upper[j]).count();
         let number = |v: Option<f64>| v.filter(|v| v.is_finite()).map_or("null".to_owned(),|v| v.to_string());
+        let stages = if settings.root_only || settings.component_root_loop {
+            let stages = s.as_ref().and_then(|result| result.backend.effective_options.iter().find(|(key, _)| key == "diagnostics.root_stages"))
+                .map_or("[]", |(_, value)| value.as_str());
+            format!(",\"root_stages\":{stages}")
+        } else {
+            String::new()
+        };
         format!(
-            "{{\"part\":{i},\"visit_rank\":{rank},\"rows\":{},\"columns\":{},\"nnz\":{},\"fixed\":{fixed},\"paid_integer\":{paid},\"active_paid_integer\":{active},\"status\":\"{}\",\"bound\":{},\"objective\":{},\"seconds\":{},\"nodes\":{},\"pivots\":{}}}",
+            "{{\"part\":{i},\"visit_rank\":{rank},\"rows\":{},\"columns\":{},\"nnz\":{},\"fixed\":{fixed},\"paid_integer\":{paid},\"active_paid_integer\":{active},\"status\":\"{}\",\"bound\":{},\"objective\":{},\"seconds\":{},\"nodes\":{},\"pivots\":{}{stages}}}",
             p.model.m(), p.model.n(), p.model.nnz(),
             s.as_ref().map_or("unvisited", |r| r.status.as_str()),
             number(s.as_ref().and_then(|r| r.best_bound)),
@@ -477,7 +511,14 @@ pub(crate) fn solve_if_separable(
     cancel: &CancellationToken,
     started: Instant,
 ) -> Result<Option<SolveResult>> {
-    let Some(parts) = split(model, start, cancel, settings.avoid_dominant_components)? else {
+    let Some(parts) = split(
+        model,
+        start,
+        cancel,
+        settings.avoid_dominant_components,
+        settings.fixed_column_row_folding,
+    )?
+    else {
         return Ok(None);
     };
     if settings.component_progress == ComponentProgress::Dominant
@@ -531,6 +572,22 @@ pub(crate) fn solve_if_separable(
             .filter(|(k, _)| !k.starts_with("diagnostics."))
             .cloned()
             .collect();
+    }
+    if model.is_mip() && settings.incumbent_policy == crate::IncumbentPolicy::Numerical {
+        report
+            .effective_options
+            .retain(|(key, _)| key != "incumbent_policy");
+        report.effective_options.extend([
+            ("incumbent_policy".into(), "certified".into()),
+            (
+                "diagnostics.incumbent.requested_policy".into(),
+                "numerical".into(),
+            ),
+            (
+                "diagnostics.incumbent.policy_fallback".into(),
+                "component_decomposition".into(),
+            ),
+        ]);
     }
     for (k, v) in &mut report.effective_options {
         if k == "decompose" {
@@ -611,6 +668,17 @@ pub(crate) fn solve_if_separable(
             "diagnostics.components".into(),
             describe(&parts, &slots, settings),
         ));
+        if settings.root_only {
+            let root_complete = complete
+                && results.iter().all(|r| {
+                    r.status == Status::Optimal
+                        || (r.status == Status::NodeLimit && r.nodes > 0 && r.best_bound.is_some())
+                });
+            report.effective_options.push((
+                "diagnostics.component_roots_complete".into(),
+                root_complete.to_string(),
+            ));
+        }
     }
     let mut out = SolveResult::empty(status, "", report);
     out.nodes = nodes;
@@ -721,6 +789,15 @@ pub(crate) fn solve_if_separable(
             }
         }
     }
+    if settings.root_only && status == Status::NodeLimit && complete {
+        // Separately bounded component roots can already prove the composed
+        // feasible point. The sum and incumbent are independently enclosed.
+        if let Some((bound, point)) = out.best_bound.zip(out.candidate.as_deref()) {
+            if incumbent::upper(original, point).is_some_and(|u| u == oriented(model, bound)) {
+                status = Status::Optimal;
+            }
+        }
+    }
     out.status = status;
     out.message = format!(
         "Native {}-component numerical solve: {} (not an exact certificate)",
@@ -744,6 +821,29 @@ pub(crate) fn solve_if_separable(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn folded_fixed_singletons_share_a_component_without_losing_their_rows() {
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![1.; 5],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0., 0., 1., 2., 3.], vec![1., 1., 1., 2., 3.]),
+            kinds: vec![VariableKind::Integer; 5],
+            matrix: CsrMatrix::from_dense(2, 5, &[1., 1., 0., 0., 0., 0., 0., 0., 1., 0.]).unwrap(),
+            rows: Bounds::new(vec![1., 2.], vec![1., 2.]),
+        })
+        .unwrap();
+        let cancel = CancellationToken::default();
+        let separated = split(&model, None, &cancel, false, false).unwrap().unwrap();
+        let grouped = split(&model, None, &cancel, false, true).unwrap().unwrap();
+        assert_eq!(separated.len(), 4);
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(grouped[0].columns, [0, 1]);
+        assert_eq!(grouped[1].columns, [2, 3, 4]);
+        assert_eq!(grouped[1].rows, [1]);
+        assert_eq!(grouped[1].model.variables().lower, [1., 2., 3.]);
+    }
+
     use super::*;
     #[test]
     fn component_solves_do_not_start_the_root_local_search() {

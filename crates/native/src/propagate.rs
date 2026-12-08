@@ -266,7 +266,18 @@ impl Domain {
         changed: &mut Vec<usize>,
         budget: &Budget<'_>,
     ) -> bool {
-        self.apply_recording(bounds, changed, budget, None)
+        self.apply_recording(bounds, changed, budget, None, false)
+    }
+
+    /// The caller already rounded the box and only made integral changes
+    /// to its integer columns, so another full integer scan is unnecessary.
+    pub(crate) fn apply_integral_box(
+        &mut self,
+        bounds: &mut Bounds,
+        changed: &mut Vec<usize>,
+        budget: &Budget<'_>,
+    ) -> bool {
+        self.apply_recording(bounds, changed, budget, None, true)
     }
 
     pub fn apply_explained(
@@ -276,7 +287,7 @@ impl Domain {
         budget: &Budget<'_>,
         reasons: &mut Reasons,
     ) -> bool {
-        self.apply_recording(bounds, changed, budget, Some(reasons))
+        self.apply_recording(bounds, changed, budget, Some(reasons), false)
     }
 
     fn apply_recording(
@@ -285,8 +296,18 @@ impl Domain {
         changed: &mut Vec<usize>,
         budget: &Budget<'_>,
         mut reasons: Option<&mut Reasons>,
+        integral_box: bool,
     ) -> bool {
-        for &j in &self.integers {
+        let integers = if integral_box {
+            &[][..]
+        } else {
+            &self.integers
+        };
+        for &j in integers {
+            #[cfg(feature = "work-budget")]
+            if !crate::work_budget::charge(crate::WorkKind::Propagation, 1) {
+                return true;
+            }
             let (l, u) = (bounds.lower[j].ceil(), bounds.upper[j].floor());
             if l > u {
                 if let Some(reason) = &mut reasons {
@@ -341,6 +362,10 @@ impl Domain {
                 }
                 return true;
             }
+            #[cfg(feature = "work-budget")]
+            if !crate::work_budget::charge(crate::WorkKind::Propagation, 1) {
+                return true;
+            }
             if let Some(stats) = &mut self.statistics {
                 stats.rows_dequeued += 1;
             }
@@ -375,6 +400,10 @@ impl Domain {
                     if let Some(stats) = &mut self.statistics {
                         stats.work_limit_exits += u64::from(work >= self.work_limit);
                     }
+                    return true;
+                }
+                #[cfg(feature = "work-budget")]
+                if !crate::work_budget::charge(crate::WorkKind::Propagation, 1) {
                     return true;
                 }
                 let row = &self.rows[i];

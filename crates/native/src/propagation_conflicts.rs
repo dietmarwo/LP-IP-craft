@@ -82,6 +82,35 @@ impl Replay {
         self.replay(root, clause, budget, false).0
     }
 
+    /// A one-value probe for a heuristic neighborhood. Both equalities
+    /// are tested against the model box, independent of the current dive.
+    pub(crate) fn incompatible_values(
+        &mut self,
+        model: &Model,
+        first: (usize, f64),
+        second: (usize, f64),
+        budget: &Budget<'_>,
+    ) -> bool {
+        if [first.1, second.1]
+            .iter()
+            .any(|x| x.abs() > EXACT_INTEGER || *x != x.round())
+        {
+            return false;
+        }
+        let (j, value) = first;
+        let (k, other) = second;
+        self.infeasible(
+            model.variables(),
+            &[
+                Literal::Lower(j, value as i64),
+                Literal::Upper(j, value as i64),
+                Literal::Lower(k, other as i64),
+                Literal::Upper(k, other as i64),
+            ],
+            budget,
+        )
+    }
+
     pub fn learn(
         &mut self,
         model: &Model,

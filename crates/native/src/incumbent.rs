@@ -143,6 +143,21 @@ pub(crate) fn upper_with_bounds(
 pub(crate) fn lattice_ceil(bound: f64) -> f64 {
     (bound - 1e-6).ceil()
 }
+/// Round a verified lower endpoint on a coarser, zero-offset integer lattice.
+/// Within this range both neighboring integer multiples are represented exactly.
+pub(crate) fn coarse_lattice_ceil(bound: f64, step: f64) -> f64 {
+    const SAFE_MAGNITUDE: f64 = (1_u64 << 49) as f64;
+    if !bound.is_finite() || bound.abs() + step >= SAFE_MAGNITUDE {
+        return bound;
+    }
+    let screened = down(bound - 1e-6);
+    let next = (screened / step).ceil() * step;
+    if next - step < screened {
+        bound.max(next)
+    } else {
+        bound
+    }
+}
 /// The smallest unrounded lower bound worth verifying for cutoff pruning.
 pub(crate) fn cutoff_screen(upper: f64, lattice: bool) -> f64 {
     if lattice {
@@ -191,7 +206,17 @@ mod tests {
 
 #[cfg(test)]
 mod lattice_tests {
-    use super::lattice_ceil;
+    use super::{coarse_lattice_ceil, lattice_ceil};
+
+    #[test]
+    fn coarse_lattice_rounds_verified_gaps_and_respects_old_endpoints() {
+        assert_eq!(coarse_lattice_ceil(11., 5.), 15.);
+        assert_eq!(coarse_lattice_ceil(-11., 5.), -10.);
+        assert_eq!(coarse_lattice_ceil(-10., 5.), -10.);
+        assert_eq!(coarse_lattice_ceil(10. + 1e-10, 5.), 10. + 1e-10);
+        assert_eq!(coarse_lattice_ceil(1e16, 5.), 1e16);
+    }
+
     #[test]
     fn bounds_a_hair_above_an_integer_stay_at_it() {
         for (bound, rounded) in [

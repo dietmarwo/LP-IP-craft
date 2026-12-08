@@ -37,7 +37,6 @@ struct Graph<'a> {
 }
 
 type Row = Vec<(usize, Dy)>;
-
 fn exceeded(budget: &Budget<'_>, cap: u64) -> bool {
     budget.stop().is_some() || rational::work() >= cap
 }
@@ -199,10 +198,11 @@ impl<'a> Graph<'a> {
                     return None;
                 }
                 rational::charge(1);
-                if !visited.contains(&edge.side.row)
-                    && aggregate.len() + edge.length <= MAX_TERMS + 2
-                    && best.is_none_or(|other| edge_order(&edge, &other).is_lt())
+                if visited.contains(&edge.side.row) || aggregate.len() + edge.length > MAX_TERMS + 2
                 {
+                    continue;
+                }
+                if best.is_none_or(|other| edge_order(&edge, &other).is_lt()) {
                     best = Some(edge);
                 }
             }
@@ -259,42 +259,53 @@ pub(crate) fn visit(
     links: &[Option<VariableBound>],
     budget: &Budget<'_>,
     cap: u64,
+    margin: Option<&Dy>,
     mut inspect: impl FnMut(&[(usize, Dy)], &Dy, usize),
 ) {
     let Some(graph) = Graph::build(model, x, links, budget, cap) else {
         return;
     };
+    let row_side = |value| {
+        let side = Dy::from_f64(value)?;
+        match margin {
+            Some(margin) => side.add(margin),
+            None => Some(side),
+        }
+    };
     for edge in &graph.seeds {
         if exceeded(budget, cap) {
             break;
         }
-        let Some(mut terms) = graph.terms(edge.side) else {
+        let Some(seed) = graph.terms(edge.side) else {
             continue;
         };
-        let Some(mut rhs) = Dy::from_f64(edge.side.bound) else {
+        let Some(seed_rhs) = row_side(edge.side.bound) else {
             continue;
         };
+        inspect(&seed, &seed_rhs, 1);
+        if exceeded(budget, cap) {
+            break;
+        }
         let mut visited = vec![edge.side.row];
-        inspect(&terms, &rhs, visited.len());
+        let mut aggregate = (seed, seed_rhs);
         while visited.len() < MAX_PATH_ROWS && !exceeded(budget, cap) {
-            let Some((index, edge)) = graph.next(&terms, &visited, budget, cap) else {
+            let (terms, rhs) = &aggregate;
+            let Some((index, arc)) = graph.next(terms, &visited, budget, cap) else {
                 break;
             };
-            let Some(row) = graph.terms(edge.side) else {
+            let Some(row) = graph.terms(arc.side) else {
                 break;
             };
-            let Some(side) = Dy::from_f64(edge.side.bound) else {
+            let Some(side) = row_side(arc.side.bound) else {
                 break;
             };
-            let Some((next_terms, next_rhs)) =
-                combine(&terms, &rhs, &row, &side, (index, edge.coefficient))
+            let Some((terms, rhs)) = combine(terms, rhs, &row, &side, (index, arc.coefficient))
             else {
                 break;
             };
-            terms = next_terms;
-            rhs = next_rhs;
-            visited.push(edge.side.row);
+            visited.push(arc.side.row);
             inspect(&terms, &rhs, visited.len());
+            aggregate = (terms, rhs);
         }
     }
 }
@@ -302,6 +313,8 @@ pub(crate) fn visit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{CancellationToken, Instant, NativeOptions};
+    use lp_ip_craft::{Bounds, CsrMatrix, ModelData, Sense, VariableKind};
 
     #[test]
     fn path_cancels_the_shared_column_and_carries_both_row_sides() {
@@ -320,5 +333,52 @@ mod tests {
         assert_eq!(rhs.upper(), Some(26.));
         // Same coefficient sign must never be accepted as a cancelling step.
         assert!(combine(&left, &dy(7.), &[(0, dy(2.))], &dy(4.), (0, 2.)).is_none());
+    }
+
+    #[test]
+    fn path_keeps_the_margin_from_both_rows_after_cancelling_an_arc() {
+        let margin = 2_f64.powi(-20);
+        let allowed_residual = 0.75 * margin;
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![0.; 2],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0., 0.], vec![1., 3.]),
+            kinds: vec![VariableKind::Binary, VariableKind::Continuous],
+            matrix: CsrMatrix::from_dense(2, 2, &[1., 3., 1., -2.]).unwrap(),
+            rows: Bounds::new(
+                vec![f64::NEG_INFINITY; 2],
+                vec![4. - allowed_residual, -1. - allowed_residual],
+            ),
+        })
+        .unwrap();
+        let budget = Budget {
+            start: Instant::now(),
+            settings: &NativeOptions::default(),
+            cancel: &CancellationToken::default(),
+            pivots: 0,
+        };
+        // The point (1, 1) is feasible within tolerance in both source rows.
+        // Cancelling x leaves 5y <= 5 + 5(margin - allowed_residual).
+        let mut aggregates = 0;
+        rational::reset_work();
+        visit(
+            &model,
+            &[0.6, 1.2],
+            &[None; 2],
+            &budget,
+            100_000,
+            Dy::from_f64(margin).as_ref(),
+            |terms, side, depth| {
+                if depth == 2 {
+                    assert_eq!(terms.len(), 1);
+                    assert_eq!(terms[0].0, 0);
+                    assert_eq!(terms[0].1.upper(), Some(5.));
+                    assert_eq!(side.upper(), Some(5. + 1.25 * margin));
+                    aggregates += 1;
+                }
+            },
+        );
+        assert_eq!(aggregates, 2);
     }
 }

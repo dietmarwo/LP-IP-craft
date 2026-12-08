@@ -135,7 +135,12 @@ Prefer another tool when:
   on some wide LPs, and proved more of the public MIPs
   ([0.21](docs/robustness-wide-cert/RESULTS.md#remaining-deficiencies),
   [0.27](docs/ripsolve-027/RESULTS.md#timings-and-limits)); it varies by
-  model, so measure on the user's models;
+  model, so measure on the user's models. On general MIPs the gap is large:
+  on a 59-model MIPLIB 2017 panel at 60 seconds, HiGHS 1.16.0 proved 53
+  models and the native solver 16, even with the experimental general-MIP
+  options of the unreleased tree
+  ([qualification](docs/miplib2017-cold-primal/README.md)). Those options are
+  frozen; further general-MIP work is planned from an exact Rust port of HiGHS;
 - the application needs exact rational optimality or infeasibility
   certificates: statuses are numerical, and the bounded rational witness
   covers only incumbent feasibility;
@@ -251,11 +256,17 @@ that matter most:
 | `time_limit_seconds` | `None` | Cooperative whole-call budget |
 | `node_limit` | 100000 | MIP relaxations; `None` removes it |
 | `iteration_limit` | 1000000 | Simplex iterations across all nodes, phase 1, certification LPs and retries |
-| `presolve` | true | Master switch: with false, the whole root stage is skipped (reductions, bound inference, cuts and separation, root heuristics) and nodes skip domain propagation; a MIP then needs finite bounds as given |
+| `presolve` | true | Master switch: with false, the whole root stage is skipped (reductions, bound inference, cuts and separation, root heuristics) and nodes skip domain propagation; a MIP then needs finite bounds as given. The optional Stage 6 dive still propagates its own local bounds. |
 | `mip_presolve`, `coefficient_tightening` | true | Default since the change after 0.27; MIP presolve keeps every feasible point, coefficient tightening every integer-feasible point. Set both false for the earlier behaviour |
 | `reduced_cost_fixing`, `incumbent_heuristic`, `rational_certification`, `objective_lattice` | true | Each keeps the acceptance checks; disable only for matched ablations |
 | `decompose`, `component_threads` | true, 16 | Independent components may run on up to 16 workers when `threads=1` |
+| `root_only`, `component_root_loop` | false, false | Stop at each checked root, or opt into running the full root stage separately for independent components |
+| `preroot_jump_effort`, `fix_propagate_effort`, `full_heuristic_submip` | 0, 0, false | Bounded primal experiments with original-model acceptance |
+| `mip_probe_patience`, `mip_probe_terms`, `mip_probe_time_share` | 0, 0, 0 | Limits for presolve binary probes |
 | `strong_branching`, `reliability_branching`, `root_cuts`, `root_separation`, `gmi_cuts`, `mir_cuts`, `root_heuristics`, `feasibility_jump`, `dual_presolve` | false | Opt-in; effects vary by model |
+| `stage5_branching` | false | Opt-in directional reliability and live probe scores in the general MIP tree |
+| `stage6_primal_portfolio` | false | Opt in to a bounded propagation-guided relaxation neighborhood for a first incumbent in the general finite, two-sided MIP tree |
+| `certified_active_face_repair` | false | Bounded exact original-model repair after a rational witness rejects an improving candidate on a row or bound |
 | `one_sided_mip`, `flow_cover_cuts`, `root_cut_family_quota` | false | Serial search with one-sided continuous bounds, exact single-node flow covers and reserved GMI/MIR cut slots. See [API](docs/api.md#one-sided-continuous-mip-bounds). |
 | `packing_root`, `packing_neighborhoods`, `packing_cuts`, `scalable_branching`, `tree_threads` | off (false, 0 or 1) | Experimental packing and parallel-search modes |
 | Exactly-one and proof-search options (`choice_*`, `mixed_fix_*`, `mixed_root_rounds`, `root_refit_*`, `safe_node_pruning`, `branch_probe_*`, `dual_cutoff_interval`, `root_probe_limit`, `root_cut_*`, `proof_conflict_limit`, `estimated_diving`, `dive_node_limit`) | off | Opt-in; see [docs/api.md](docs/api.md#exactly-one-models-and-proof-search-since-0340) and the measured profile `benchmarks/gtoc12/profiles/suggestions.json` |
@@ -815,7 +826,26 @@ optimization-jobs' CI does that with all three workers.
 
 ## Optional root cuts and integer equalities (since 0.31.0)
 
+Use `stage3_presolve="full"` to try additional bounded MIP presolve.
+The `enumeration`, `fold`, `probe` and `fold_probe` values isolate specific
+reductions. The default is `off`. Both native presolve switches must be on;
+the job worker's `presolve` field controls both. The returned candidate,
+objective and bound use the original model.
+[Presolve profiles](docs/api.md#additional-mip-presolve-profiles).
+
 `NativeOptions` and `lp-ip.solve/1` accept `adaptive_root` and `integer_equality_presolve`, both off by default and both under the master `presolve` switch. `adaptive_root` picks bounded GMI or GMI/MIR root separation from the row structure; it helped on lot sizing (binary capacity rows with short continuous balances) and generalized assignment and was neutral or slightly slower elsewhere. `integer_equality_presolve` propagates residues on short equalities over bounded integers; chains of such equalities that defaults cannot finish in ten seconds solve in well under a second. Try them when the model has that structure; do not expect a general speed-up. Defaults do the same work as 0.30.0. Presolve rounds integer bounds with the feasibility tolerance, so decimal data such as `15x + 0.1y = 29.8` keeps its intended integer point (up to 0.32.0 the default presolve read the stored doubles exactly and reported such a model `infeasible`). A MIP whose continuous columns all have zero cost now gets the integral-objective bound; a run that stops at a limit can then report a bound equal to its incumbent. See [the API](docs/api.md#optional-root-cut-selection-and-integer-equalities-since-0310) and [the measurements](docs/gurobi-gap/REVIEW.md).
+
+Both `source_binary_cover_cuts` and `aggregated_cover_cuts` are opt-in
+root separators available through Rust, Python and `lp-ip.solve/1`.
+The master `presolve` switch must be on and the feasibility tolerance
+must be below 0.5. The first lifts covers on binary columns after affine bound substitution.
+The second eliminates a shared continuous column before separating a
+mixed-integer cover. Exact work is budgeted with the other root separators.
+With `mip_diagnostics`, read the attempts, offered and selected counts under
+`diagnostics.root_cut_yield.<family>.*`, where the families are
+`source_binary_cover` and `aggregated_cover`. The serial node cut pool can
+reuse rows dropped from the final root LP when `node_separation` permits
+root-pool cuts in the native settings.
 
 ## Optional MIP gap stops (since 0.30.0)
 

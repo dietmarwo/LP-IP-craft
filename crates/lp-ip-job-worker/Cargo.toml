@@ -6,6 +6,9 @@ edition = "2024"
 rust-version = "1.88"
 license = "MIT"
 publish = false
+[features]
+highs-layers = ["lp-ip-craft-native/highs-layers"]
+
 [dependencies]
 optimization-job-api.workspace = true
 # Not used by the worker: it puts the runner in the build graph, so that

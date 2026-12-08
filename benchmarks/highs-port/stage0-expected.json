@@ -1,0 +1,16 @@
+[
+  {
+    "case": "accepted-start",
+    "sequence": 0,
+    "field": "cutoff_scope",
+    "left": "exact",
+    "right": "numerical"
+  },
+  {
+    "case": "accepted-start",
+    "sequence": 0,
+    "field": "cutoff",
+    "left": "4039000000000000",
+    "right": "4038fffffe5280d6"
+  }
+]

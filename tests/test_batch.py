@@ -24,3 +24,20 @@ def test_empty_invalid_and_cancelled_batch():
         with pytest.raises(TypeError): lp.solve_batch([],workers=n)
     token=lp.Cancellation();token.cancel()
     assert all(r.status=='cancelled' for r in lp.solve_batch([box()]*20,workers=4,cancellation=token))
+
+
+def test_foundation_profile_matches_serial_and_batch_and_applies_overrides():
+    model = box(integral=True)
+    plain = lp.solve(model, backend="native")
+    named = lp.solve(model, backend="native", backend_options="foundation")
+    limited, = lp.solve_batch(
+        [model], backend_options={"gmi_cuts": False, "profile": "foundation"}
+    )
+    assert plain.status == named.status == limited.status == "optimal"
+    assert plain.evaluation.objective == named.evaluation.objective == limited.evaluation.objective
+    assert plain.backend.effective_options["gmi_cuts"] == "false"
+    assert named.backend.effective_options["gmi_cuts"] == "true"
+    assert limited.backend.effective_options["gmi_cuts"] == "false"
+    assert limited.backend.effective_options["path_cut_strategy"] == "transformed"
+    with pytest.raises(ValueError, match="unknown native profile"):
+        lp.solve(model, backend="native", backend_options="unrecognized")

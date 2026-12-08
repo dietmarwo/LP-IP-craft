@@ -357,7 +357,8 @@ def test_certified_start_for_missing_mip_bounds(sense, sign, cost, offset, expec
                  sense=sense, offset=offset)
     start = [2. * sign, 1.]
     with pytest.raises(NotImplementedError):
-        solve(model, backend="native", start=start)
+        solve(model, backend="native", start=start,
+              backend_options=NativeOptions(one_sided_mip_fallback=False))
     settings = NativeOptions(objective_cutoff_bounds=True)
     result = solve(model, backend="native", backend_options=settings, start=start)
     assert result.status == "optimal"
@@ -372,7 +373,8 @@ def test_missing_mip_bounds_require_certification_and_keep_limited_incumbent():
     model = make(c=[1., 1.], a=[[1., -1.]], up=[math.inf, 1.],
                  rl=[1.], ru=[math.inf], kinds=["continuous", "binary"],
                  sense="minimize")
-    settings = NativeOptions(objective_cutoff_bounds=True, node_limit=1)
+    settings = NativeOptions(objective_cutoff_bounds=True, node_limit=1,
+                             one_sided_mip_fallback=False)
     # The point is within feasibility tolerance of the original lower row.
     # The exact stored row rules out using it to cap the improving search, so
     # the fixed-setup LP supplies the cap, as it does without a start. The
@@ -431,5 +433,6 @@ def test_missing_zero_cost_mip_domain_cannot_be_capped():
                  rl=[1.], ru=[math.inf], kinds=["continuous", "binary"],
                  sense="minimize")
     with pytest.raises(NotImplementedError):
-        solve(model, backend="native", backend_options=NativeOptions(objective_cutoff_bounds=True),
+        solve(model, backend="native", backend_options=NativeOptions(objective_cutoff_bounds=True,
+                                                                     one_sided_mip_fallback=False),
               start=[1., 0.])

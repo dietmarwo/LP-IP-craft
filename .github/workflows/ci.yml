@@ -135,6 +135,12 @@ jobs:
       - run: python benchmarks/milpbench/validate_structural.py slack --cases 300 --seed 1 > integral-slack-oracle.json
       # The HiGHS-derived search options against HiGHS on random MIPs.
       - run: python benchmarks/generic/validate_search.py --cases 1000 --seed 1 > search-options-oracle.json
+      # Exercise the interacting foundation rules, including the tolerated
+      # mixed-row regression at seed 817, case 353.
+      - run: >-
+          python benchmarks/generic/validate_search.py --cases 500 --seed 817
+          --arms stock foundation_profile foundation_root foundation_primal foundation_combined foundation_experimental
+          > foundation-options-oracle.json
       # Proportional columns and near-integer rows exercise tolerance-aware cuts.
       - run: python benchmarks/generic/validate_search.py --cases 1000 --seed 1 --scaled-columns --arms stock all path_cmir scaled_columns > cut-row-tolerance-oracle.json
       # Transformed path c-MIR, affine GMI and probing-derived affine bounds

@@ -19,6 +19,7 @@ with ``A`` given in canonical zero-based CSR form (``indptr``, ``indices``,
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Iterable, Literal, Optional
 
@@ -102,14 +103,18 @@ class NativeOptions:
     Field meanings and units are documented in ``docs/api.md``."""
     time_limit_seconds: Optional[float] = None
     node_limit: Optional[int] = 100_000
+    root_only: bool = False
     mip_relative_gap: Optional[float] = None
     mip_absolute_gap: Optional[float] = None
+    incumbent_policy: Literal["certified", "numerical"] = "certified"
+    """How the native MIP search admits incumbent improvement cutoffs."""
     mip_plateau_tolerance: Optional[float] = None
     iteration_limit: Optional[int] = 1_000_000
     pivot_tolerance: float = 1e-9
     dual_tolerance: float = 1e-7
     max_factor_entries: int = 4_000_000
     refactor_interval: int = 256
+    basis_restore_update_limit: int = 16
     adaptive_refactor: bool = True
     basis_update: Literal["auto", "eta", "forrest_tomlin"] = "auto"
     factor_pivot_search: int = 4
@@ -130,6 +135,10 @@ class NativeOptions:
     root_cuts: bool = False
     root_separation: bool = False
     mip_presolve: bool = True
+    stage3_presolve: Literal[
+        "off", "full", "enumeration", "fold", "probe", "fold_probe"
+    ] = "off"
+    """Opt-in extra MIP presolve. Requires presolve and mip_presolve."""
     coefficient_tightening: bool = True
     dual_presolve: bool = False
     dominated_column_presolve: bool = False
@@ -141,8 +150,16 @@ class NativeOptions:
     scaled_parallel_columns: bool = False
     implied_integer_presolve: bool = False
     small_binary_enumeration: bool = False
+    propagated_row_enumeration: bool = False
+    fixed_column_row_folding: bool = False
     monotone_dual_fixing: bool = False
     mip_presolve_rounds: int = 8
+    mip_probe_patience: int = 0
+    mip_probe_terms: int = 0
+    mip_probe_time_share: float = 0.0
+    mip_probe_cliques: bool = False
+    mip_compact_free_rows: bool = False
+    mip_fold_fixed_singletons: bool = False
     gmi_cuts: bool = False
     gmi_affine_bounds: bool = False
     probing_affine_bounds: bool = False
@@ -151,8 +168,10 @@ class NativeOptions:
     mir_integer_divisors: bool = False
     flow_cover_cuts: bool = False
     mixed_integer_cover_cuts: bool = False
+    single_row_cover_cuts: bool = False
+    source_binary_cover_cuts: bool = False
+    aggregated_cover_cuts: bool = False
     root_cut_family_quota: bool = False
-    adaptive_cut_effort: bool = False
     root_cut_reoptimize: bool = False
     root_cut_propagation: bool = False
     lot_sizing_cut_rounds: int = 0
@@ -167,14 +186,20 @@ class NativeOptions:
     weighted_stock_search: bool = False
     objective_cutoff_bounds: bool = False
     one_sided_mip: bool = False
+    one_sided_mip_fallback: bool = True
     one_sided_shrink_first: bool = False
     one_sided_farkas_repair: bool = False
     mip_cut_rounds: int = 8
     mip_cut_limit: int = 16
     cut_exact_work: int = 4_000_000
+    path_cut_range_recovery: bool = False
+    path_cover_cuts: bool = False
+    gmi_support_recovery: bool = False
     root_heuristics: bool = False
+    root_binary_pump: bool = False
     root_reduced_cost_submip: bool = False
     root_reduced_cost_submip_nodes: int = 64
+    root_reduced_cost_conflicts: bool = False
     grouped_heuristics: bool = False
     ordered_group_cuts: bool = False
     group_conflict_cuts: bool = False
@@ -187,6 +212,7 @@ class NativeOptions:
     root_heuristic_pivot_limit: int | None = None
     branching_score: str = "weighted_sum"
     clique_cuts: bool = False
+    zero_half_cuts: bool = False
     node_separation: bool = False
     node_cut_source: str = "both"
     node_cut_aging: bool = False
@@ -198,7 +224,10 @@ class NativeOptions:
     path_cut_strategy: str = "classic"
     restart_fixing_rate: float = 0.0
     rins_interval: int = 0
+    full_heuristic_submip: bool = False
     heuristic_effort: float = 0.0
+    heuristic_shared_work: bool = False
+    submip_backoff: bool = False
     node_selection: Literal["best_bound", "hybrid"] = "best_bound"
     plunge_limit: int = 0
     pseudocost_min_step: float = 0.0
@@ -212,6 +241,9 @@ class NativeOptions:
     node_reoptimization: bool = True
     strong_branching: bool = False
     reliability_branching: bool = False
+    stage5_branching: bool = False
+    stage6_primal_portfolio: bool = False
+    stage6_endpoint_learning: bool = False
     adaptive_branching: bool = False
     root_solution_diving: bool = False
     reliability_threshold: int = 2
@@ -232,6 +264,8 @@ class NativeOptions:
     root_cut_delay: int = 0
     root_cut_gap: float = 0.0
     root_cut_progress: float = 0.001
+    root_cut_time_share: float = 0.0
+    root_cut_smooth_progress: bool = False
     cutoff_pseudocosts: bool = False
     branch_probe_pivot_share: int = 0
     branch_probe_actual_work: bool = False
@@ -239,6 +273,12 @@ class NativeOptions:
     mixed_root_rounds: int = 0
     root_refit_sweeps: int = 0
     retained_root_fixing: bool = True
+    root_incumbent_rounds: int = 0
+    root_incumbent_fixing: bool = True
+    root_incumbent_restart: bool = True
+    root_incumbent_presolve_rule: bool = True
+    checked_start_root_proof: bool = False
+    one_sided_root_fixing: bool = False
     tree_restart_fixing_rate: float = 0.0
     tree_restart_min_nodes: int = 32
     tree_restart_progress: bool = False
@@ -251,12 +291,23 @@ class NativeOptions:
     choice_order_presolve: bool = False
     incumbent_heuristic: bool = True
     rational_certification: bool = True
+    certified_active_face_repair: bool = False
     large_rational_witness: bool = False
     feasibility_jump: bool = False
+    feasibility_jump_sweep: bool = False
     feasibility_jump_steps: int = 2000
+    preroot_jump_effort: int = 0
+    preroot_trivial_points: bool = False
+    root_random_rounds: int = 0
+    sweep_neighborhood_repair: bool = False
+    root_incumbent_improvement: bool = False
+    fix_propagate_effort: int = 0
+    fix_propagate_backtracks: int = 128
+    local_mip_effort: int = 0
     objective_lattice: bool = True
     mixed_lattice_pruning: bool = False
     decompose: bool = True
+    component_root_loop: bool = False
     decomposition_min_variables: int = 32
     component_threads: int = 16
     component_progress: Literal["off", "small_first", "dominant"] = "off"
@@ -286,6 +337,8 @@ class NativeOptions:
     branch_probe_work: int = 2_000_000
     tree_threads: int = 1
     tree_split_depth: int = 2
+    early_mip_feasibility: bool = False
+    boolean_feasibility: bool = False
 
 
 @dataclass(frozen=True)
@@ -387,12 +440,25 @@ class SolveResult:
     """LP duals; never for a MIP."""
     best_bound: Optional[float]
     """A proven bound in the original sense (lower when minimizing, upper when
-    maximizing), including the offset. Never estimated."""
+    maximizing), including the offset. Valid for the original model and
+    independent of numerical incumbent cutoff decisions."""
     gap: Optional[Gap]
     """Present when there is a ``best_bound`` and a feasible candidate."""
     nodes: int
     iterations: int
     backend: BackendReport
+
+
+def _backend_settings(
+    options: NativeOptions | str | Mapping[str, object] | None,
+) -> dict[str, object] | None:
+    if options is None:
+        return None
+    if isinstance(options, str):
+        return {"profile": options}
+    if isinstance(options, Mapping):
+        return dict(options)
+    return asdict(options)
 
 
 def solve(
@@ -401,7 +467,7 @@ def solve(
     backend: Literal["dummy", "native"] = "dummy",
     start: Optional[Iterable[float]] = None,
     options: Optional[Options] = None,
-    backend_options: Optional[NativeOptions] = None,
+    backend_options: NativeOptions | str | Mapping[str, object] | None = None,
     cancellation: Optional[Cancellation] = None,
 ) -> SolveResult:
     """Solve ``model`` with ``backend``, optionally from a complete ``start``.
@@ -410,6 +476,8 @@ def solve(
     one candidate. The start is used as given: it need not be feasible or
     integral and is never rounded or repaired. The interpreter is released
     during the solve, so solves from several threads run in parallel.
+    Set ``backend_options="foundation"`` to select the generic MIP portfolio.
+    A mapping with ``"profile"`` applies explicit overrides after the preset.
 
     Raises ``ValueError`` for malformed input, ``TypeError`` for wrongly typed
     input, ``NotImplementedError`` for unsupported settings or a backend that
@@ -426,7 +494,7 @@ def solve(
         options.threads,
         cancellation if cancellation is not None else Cancellation(),
         backend,
-        None if backend_options is None else asdict(backend_options),
+        _backend_settings(backend_options),
     )
     return _result_from_raw(raw)
 
@@ -448,10 +516,11 @@ def _result_from_raw(raw: dict) -> SolveResult:
 
 
 def solve_batch(models: Iterable[Model], *, workers: int = 1, options: Optional[Options] = None,
-                backend_options: Optional[NativeOptions] = None,
+                backend_options: NativeOptions | str | Mapping[str, object] | None = None,
                 cancellation: Optional[Cancellation] = None) -> list[SolveResult | Exception]:
     """Solve independent native jobs in order with 1..16 Rust workers.
 
+    Backend options and named profiles have the same semantics as in ``solve``.
     Budgets apply per job. Nested component, residual and tree workers are disabled inside the pool.
     ``options.threads`` is each job's numerical width; above 1, ``workers * threads`` must not
     exceed 8.
@@ -468,7 +537,7 @@ def solve_batch(models: Iterable[Model], *, workers: int = 1, options: Optional[
     raw = _solve_batch_native(list(models), workers, options.feasibility_tolerance,
                              options.integrality_tolerance, options.threads,
                              cancellation if cancellation is not None else Cancellation(),
-                             None if backend_options is None else asdict(backend_options))
+                             _backend_settings(backend_options))
     return [r if isinstance(r, Exception) else _result_from_raw(r) for r in raw]
 
 

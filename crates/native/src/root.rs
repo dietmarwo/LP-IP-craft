@@ -132,10 +132,16 @@ fn singleton(model: &Model) -> Result<Option<Reduction>> {
     }))
 }
 
+pub(crate) fn singleton_model(model: &Model) -> Result<Option<Model>> {
+    Ok(singleton(model)?.map(|reduction| reduction.model))
+}
+
 fn restore(original: &Model, reduced: &Reduction, duals: &mut Duals) {
     let mut y = vec![0.; original.m()];
     for (&i, &v) in reduced.rows.iter().zip(&duals.row_duals) {
-        y[i] = v;
+        if let Some(slot) = y.get_mut(i) {
+            *slot = v;
+        }
     }
     let mut z = duals.reduced_costs.clone();
     for h in reduced.owners.iter().rev() {
@@ -212,6 +218,86 @@ struct ChainPass<'a> {
     seconds: f64,
     applied: usize,
     bound: Option<f64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OriginalObjectiveIssue {
+    Candidate,
+    BoundConflict,
+}
+
+/// Distinguish an ordinary tolerance-feasible point from one that can
+/// support a final objective conclusion after MIP root rewriting.
+fn original_objective_issue(
+    model: &Model,
+    options: &Options,
+    result: &SolveResult,
+) -> Result<Option<OriginalObjectiveIssue>> {
+    if !model.is_mip() || !matches!(result.status, Status::Optimal | Status::NumericalFailure) {
+        return Ok(None);
+    }
+    let Some(point) = &result.candidate else {
+        return Ok(None);
+    };
+    let evaluation = check::evaluate(model, point, &options.tolerances)?;
+    let margin = cutoff_policy::objective_margin(model, options);
+    let objective = oriented(model, evaluation.objective);
+    // Reported objectives can lose a representable step at a large offset.
+    // That step does not permit tolerance scaled by the size of the offset.
+    let rounding = up(objective) - objective;
+    let contradicted = result
+        .best_bound
+        .is_some_and(|bound| oriented(model, bound) - objective > margin + rounding);
+    if contradicted {
+        return Ok(Some(OriginalObjectiveIssue::BoundConflict));
+    }
+    Ok(
+        original_residual_issue(model, point, &evaluation, options, margin)
+            .then_some(OriginalObjectiveIssue::Candidate),
+    )
+}
+
+/// A tolerance-feasible point still needs a check for amplified residuals
+/// before it can be used for a final objective conclusion.
+pub(crate) fn original_residual_issue(
+    model: &Model,
+    point: &[f64],
+    evaluation: &lp_ip_craft::Evaluation,
+    options: &Options,
+    margin: f64,
+) -> bool {
+    if parallel_rows::weak_equality_residual(model, point, options.tolerances.feasibility) {
+        return true;
+    }
+    if evaluation.primal_violation == 0. {
+        return false;
+    }
+    // Keep the existing tolerance contract for ordinary row residuals. An
+    // ill-scaled violated row is a reason to check original coordinates
+    // more closely, including when its own columns carry no objective cost.
+    let scale = model
+        .objective()
+        .iter()
+        .fold(0.0_f64, |s, c| s.max(c.abs()));
+    let matrix = model.matrix();
+    let amplified = evaluation
+        .row_activity
+        .iter()
+        .enumerate()
+        .any(|(i, &activity)| {
+            let violation =
+                (model.rows().lower[i] - activity).max(activity - model.rows().upper[i]);
+            if violation <= 0. {
+                return false;
+            }
+            let smallest = matrix.values[matrix.pattern.indptr[i]..matrix.pattern.indptr[i + 1]]
+                .iter()
+                .map(|coefficient| coefficient.abs())
+                .filter(|&coefficient| coefficient > 0.)
+                .fold(f64::INFINITY, f64::min);
+            violation * (scale / smallest) > margin
+        });
+    amplified && cutoff_policy::guarded_rows(model, point, margin).is_none()
 }
 
 /// Mark a root answer as a numerical failure at `site`.
@@ -390,6 +476,24 @@ fn slack_optimum(
     Ok(Some(result))
 }
 
+fn jump_anchor(model: &Model) -> Vec<f64> {
+    let bounds = model.variables();
+    (0..model.n())
+        .map(|j| {
+            let prefer = if oriented(model, model.objective()[j]) < 0. {
+                bounds.upper[j]
+            } else {
+                bounds.lower[j]
+            };
+            if prefer.is_finite() {
+                prefer
+            } else {
+                0.0_f64.clamp(bounds.lower[j], bounds.upper[j])
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn solve(
     solver: &mut NativeSolver,
     model: &Model,
@@ -398,6 +502,21 @@ pub(crate) fn solve(
     cancel: &CancellationToken,
 ) -> Result<SolveResult> {
     solve_observed(solver, model, options, start, cancel, None)
+}
+
+pub(crate) fn cold_structural_solve(
+    model: &Model,
+    options: &Options,
+    budget: &Budget<'_>,
+    allow_portfolio: bool,
+    subset_bound: &mut Option<f64>,
+) -> Result<Option<SolveResult>> {
+    if allow_portfolio && budget.settings.stage6_primal_portfolio && options.threads == 1 {
+        if let Some(result) = edge_coloring::solve(model, options, budget)? {
+            return Ok(Some(result));
+        }
+    }
+    multiple_subset_sum::solve(model, options, budget, subset_bound)
 }
 
 pub(crate) fn solve_observed(
@@ -433,6 +552,8 @@ pub(crate) fn solve_observed(
             && !solver.settings.root_cuts
             && !solver.settings.root_separation
             && !solver.settings.mip_presolve
+            && !solver.settings.mip_compact_free_rows
+            && !solver.settings.mip_fold_fixed_singletons
             && !solver.settings.integer_equality_presolve
             && !solver.settings.integral_slack_reduction
             && solver.settings.balance_chain_cuts == crate::BalanceChainCuts::Off
@@ -446,15 +567,24 @@ pub(crate) fn solve_observed(
             && !solver.settings.mir_cuts
             && !solver.settings.flow_cover_cuts
             && !solver.settings.mixed_integer_cover_cuts
+            && !solver.settings.single_row_cover_cuts
+            && !solver.settings.source_binary_cover_cuts
+            && (!solver.settings.aggregated_cover_cuts
+                || !mixed_cover::aggregate_eligible(model, options.tolerances.feasibility))
             && !solver.settings.path_cuts
             && solver.settings.block_symmetry_bits == 0
             && solver.settings.lot_sizing_cut_rounds == 0
             && !solver.settings.root_heuristics
             && !solver.settings.root_reduced_cost_submip
+            && solver.settings.preroot_jump_effort == 0
+            && !solver.settings.preroot_trivial_points
+            && !solver.settings.stage6_primal_portfolio
+            && !(solver.settings.feasibility_jump && solver.settings.feasibility_jump_sweep)
             && !solver.settings.grouped_heuristics
             && !solver.settings.ordered_group_cuts
             && !solver.settings.group_conflict_cuts
             && !solver.settings.clique_cuts
+            && !solver.settings.zero_half_cuts
             && solver.settings.choice_mass_rounds == 0
             && !solver.settings.choice_order_presolve
             && solver.settings.choice_route_passes == 0
@@ -474,6 +604,35 @@ pub(crate) fn solve_observed(
         cancel,
         pivots: 0,
     };
+    if solver.settings.component_root_loop
+        && solver.settings.decompose
+        && model.is_mip()
+        && model.n() >= solver.settings.decomposition_min_variables
+        && model.nnz() > 0
+        && pilot.is_none()
+        && !solver.settings.has_gap_limit()
+        && !solver.settings.node_separation
+        && !solver.settings.implied_bound_cuts
+        && !postsolve::requires_original_layout(&solver.settings)
+        && !needs_finite_bounds(model)
+        && budget.stop().is_none()
+    {
+        if let Some(mut result) = components::solve_if_separable(
+            &solver.settings,
+            model,
+            model,
+            options,
+            start,
+            cancel,
+            began,
+        )? {
+            result
+                .backend
+                .effective_options
+                .push(("diagnostics.component_root_loop".into(), "true".into()));
+            return Ok(result);
+        }
+    }
     if solver.settings.integral_slack_reduction
         && options.threads == 1
         && start.is_none()
@@ -488,7 +647,7 @@ pub(crate) fn solve_observed(
     let mut subset_bound = None;
     if start.is_none() && pilot.is_none() {
         if let Some(result) =
-            multiple_subset_sum::solve(model, options, &budget, &mut subset_bound)?
+            cold_structural_solve(model, options, &budget, true, &mut subset_bound)?
         {
             return Ok(result);
         }
@@ -552,6 +711,7 @@ pub(crate) fn solve_observed(
         rows: (0..model.m()).collect(),
         owners: Vec::new(),
     });
+    let removed_rows = model.m() - reduced.model.m();
     let symmetry_rows =
         if solver.settings.block_symmetry_bits > 0 && model.is_mip() && start.is_none() {
             let cuts = crate::block_symmetry::order(
@@ -595,7 +755,7 @@ pub(crate) fn solve_observed(
     } else {
         None
     };
-    let admission_work = admission.as_ref().map_or((0, 0), |r| (1, r.iterations));
+    let mut admission_work = admission.as_ref().map_or((0, 0), |r| (1, r.iterations));
     let generated = admission
         .and_then(|r| r.candidate)
         .map(WarmStart::from_primal);
@@ -653,7 +813,7 @@ pub(crate) fn solve_observed(
                     pivots: admission_work.1,
                     ..budget
                 };
-                let retry = cap_monotone_integers(&reduced.model, &stopped)?.and_then(
+                let retry = cap_monotone_upper_bounds(&reduced.model, &stopped, false)?.and_then(
                     |(bounded, count)| {
                         let admitted = one_sided::admitted(&bounded, &solver.settings).ok()?;
                         Some((bounded, count, admitted))
@@ -687,16 +847,64 @@ pub(crate) fn solve_observed(
         false
     };
     start = saturated_start.as_ref().or(start);
+    let compact_pump = (start.is_none()
+        && solver.settings.root_heuristics
+        && solver.settings.root_binary_pump
+        && solver.settings.heuristic_lp_calls != 0
+        && !solver.settings.root_only
+        && model.is_mip()
+        && model
+            .kinds()
+            .iter()
+            .zip(&model.variables().lower)
+            .zip(&model.variables().upper)
+            .all(|((kind, &lo), &hi)| {
+                kind.is_integral() && matches!((lo, hi), (0., 0.) | (0., 1.) | (1., 1.))
+            })
+        && budget.stop().is_none())
+    .then(|| primal::compact_binary_pump(model, options, &budget));
+    let compact_pump_start = if let Some((point, _, nodes, pivots)) = &compact_pump {
+        admission_work.0 += nodes;
+        admission_work.1 += pivots;
+        point.as_ref().and_then(|point| {
+            (incumbent::upper(model, point).is_some()
+                && check::evaluate(model, point, &options.tolerances)
+                    .is_ok_and(|value| value.feasible_candidate))
+            .then(|| WarmStart::from_primal(point.clone()))
+        })
+    } else {
+        None
+    };
+    let compact_pump_pivots = compact_pump.as_ref().map_or(0, |(_, _, _, pivots)| *pivots);
+    start = start.or(compact_pump_start.as_ref());
     let capped = (cutoff_sides > 0 || dominance_caps > 0).then(|| reduced.model.clone());
+    let stage3 = solver.settings.effective_stage3_presolve();
+    let prelude_exhausted = stage3 != crate::Stage3Presolve::Off
+        && (solver
+            .settings
+            .node_limit
+            .is_some_and(|n| admission_work.0 >= n)
+            || solver
+                .settings
+                .iteration_limit
+                .is_some_and(|p| admission_work.1 >= p));
     let mut presolve_stats = if model.is_mip()
+        && !prelude_exhausted
         && (solver.settings.mip_presolve
             || solver.settings.coefficient_tightening
             || solver.settings.dual_presolve
             || solver.settings.parallel_row_presolve
             || solver.settings.implied_integer_presolve
-            || (solver.settings.monotone_dual_fixing && !one_sided))
+            || solver.settings.monotone_dual_fixing)
     {
-        mip_presolve::run(&mut reduced.model, &solver.settings, options, cancel, began)?
+        mip_presolve::run(
+            &mut reduced.model,
+            &reduced.rows,
+            &solver.settings,
+            options,
+            cancel,
+            began,
+        )?
     } else {
         mip_presolve::Stats::default()
     };
@@ -711,7 +919,6 @@ pub(crate) fn solve_observed(
         && solver.settings.dual_presolve
         && solver.settings.dominated_column_presolve
         && !postsolve::requires_original_layout(&solver.settings)
-        && !needs_finite_bounds(&reduced.model)
     {
         dominated::fix(
             &mut reduced.model,
@@ -728,11 +935,131 @@ pub(crate) fn solve_observed(
     presolve_stats
         .changes
         .record(domain::Reason::Dual, dominance.fixed);
-    let removed_rows = model.m() + symmetry_rows - reduced.model.m();
+    // Certified presolve rows and symmetry rows have no original row index.
+    reduced.rows.resize(reduced.model.m(), usize::MAX);
+    let mut folded_singletons = if model.is_mip()
+        && solver.settings.mip_fold_fixed_singletons
+        && !postsolve::requires_original_layout(&solver.settings)
+        && budget.stop().is_none()
+    {
+        mip_presolve::fold_fixed_singletons(&mut reduced.model, &budget)?
+    } else {
+        0
+    };
+    let mut compacted_rows = 0;
+    if model.is_mip()
+        && solver.settings.mip_compact_free_rows
+        && !postsolve::requires_original_layout(&solver.settings)
+        && budget.stop().is_none()
+    {
+        let rows = reduced.model.rows();
+        let keep: Vec<_> = rows
+            .lower
+            .iter()
+            .zip(&rows.upper)
+            .map(|(&l, &u)| l != f64::NEG_INFINITY || u != f64::INFINITY)
+            .collect();
+        compacted_rows = keep.iter().filter(|&&kept| !kept).count();
+        if compacted_rows > 0 {
+            reduced.model = rootcuts::retain_rows(&reduced.model, &keep)?;
+            let mut i = 0;
+            reduced.rows.retain(|_| {
+                let kept = keep[i];
+                i += 1;
+                kept
+            });
+        }
+    }
+    if !presolve_stats.probe_clique_cuts.is_empty() && budget.stop().is_none() {
+        certified_cuts::append(
+            &mut reduced.model,
+            &std::mem::take(&mut presolve_stats.probe_clique_cuts),
+        )?;
+    }
+    // A cut family may solve LPs before generic separation starts. Search on
+    // the presolved budget here so this attempt precedes those relaxations too.
+    let mut trivial_stats = None;
+    let trivial_start = if model.is_mip()
+        && start.is_none()
+        && solver.settings.preroot_trivial_points
+        && budget.stop().is_none()
+    {
+        let checked =
+            crate::primal_points::trivial(&reduced.model, model, &options.tolerances, &budget);
+        trivial_stats = Some((checked.attempts, checked.source, checked.first_checked_at));
+        checked.point.map(WarmStart::from_primal)
+    } else {
+        None
+    };
+    let mut preroot_sweep = None;
+    let mut preroot_near = None;
+    let sweep_start = if model.is_mip()
+        && start.is_none()
+        && solver.settings.feasibility_jump
+        && solver.settings.feasibility_jump_sweep
+        && budget.stop().is_none()
+    {
+        let target = &reduced.model;
+        let bounds = target.variables();
+        let mut meter = crate::jump_sweep::meter(&budget, target);
+        let anchor = jump_anchor(target);
+        let (candidate, stats) = crate::jump_sweep::search_near(
+            target,
+            bounds,
+            &anchor,
+            &options.tolerances,
+            solver.settings.feasibility_jump_steps,
+            &mut meter,
+            solver
+                .settings
+                .sweep_neighborhood_repair
+                .then_some(&mut preroot_near),
+        );
+        let point = candidate.and_then(|x| {
+            if meter.valid_point(target, model, &x, &options.tolerances)? {
+                Ok(x)
+            } else {
+                Err(heuristic_budget::Stop::Numerical)
+            }
+        });
+        let stop = point
+            .as_ref()
+            .err()
+            .copied()
+            .unwrap_or(heuristic_budget::Stop::Feasible);
+        preroot_sweep = Some((
+            meter.seconds(),
+            stats,
+            point.is_ok().then(|| began.elapsed().as_secs_f64()),
+            stop,
+            meter.violation_progress(),
+        ));
+        point.ok().map(WarmStart::from_primal)
+    } else {
+        None
+    };
+    let cut_phase = solver
+        .settings
+        .time_limit_seconds
+        .filter(|_| model.is_mip() && solver.settings.root_cut_time_share > 0.)
+        .map(|total| {
+            let start = began.elapsed().as_secs_f64();
+            (
+                start,
+                total.min(start + total * solver.settings.root_cut_time_share),
+            )
+        });
+    let root_deadline = cut_phase.map(|(_, end)| end);
+    let early_cut_settings = cut_phase.map(|(_, end)| {
+        let mut settings = solver.settings.clone();
+        settings.time_limit_seconds = Some(end);
+        settings
+    });
+    let early_cut_settings = early_cut_settings.as_ref().unwrap_or(&solver.settings);
     let ordered = if solver.settings.ordered_group_cuts && model.is_mip() {
         let budget = Budget {
             start: began,
-            settings: &solver.settings,
+            settings: early_cut_settings,
             cancel,
             pivots: 0,
         };
@@ -746,15 +1073,28 @@ pub(crate) fn solve_observed(
         (0, 0)
     };
     let conflicts = if solver.settings.group_conflict_cuts && model.is_mip() {
-        group_conflicts::run(&mut reduced.model, options, &solver.settings, cancel, began)?
+        group_conflicts::run(
+            &mut reduced.model,
+            options,
+            early_cut_settings,
+            cancel,
+            began,
+        )?
     } else {
         group_conflicts::Stats::default()
     };
     let clique_stats = if solver.settings.clique_cuts && model.is_mip() {
-        cliques::run(&mut reduced.model, options, &solver.settings, cancel, began)?
+        cliques::run(
+            &mut reduced.model,
+            options,
+            early_cut_settings,
+            cancel,
+            began,
+        )?
     } else {
         cliques::Stats::default()
     };
+    let early_cut_seconds = cut_phase.map(|(start, _)| began.elapsed().as_secs_f64() - start);
     if mode == BalanceChainCuts::Presolved {
         let pass = Instant::now();
         chain = balance_chain::analyze(&reduced.model, mode, false, &budget);
@@ -791,7 +1131,12 @@ pub(crate) fn solve_observed(
         || solver.settings.mir_cuts
         || solver.settings.flow_cover_cuts
         || solver.settings.mixed_integer_cover_cuts
+        || solver.settings.single_row_cover_cuts
+        || solver.settings.source_binary_cover_cuts
+        || (solver.settings.aggregated_cover_cuts
+            && mixed_cover::aggregate_eligible(&reduced.model, options.tolerances.feasibility))
         || solver.settings.path_cuts
+        || solver.settings.zero_half_cuts
         || solver.settings.root_heuristics
         || solver.settings.root_reduced_cost_submip
         || solver.settings.grouped_heuristics
@@ -815,6 +1160,48 @@ pub(crate) fn solve_observed(
                 .count(),
         ]
     });
+    let mut jump_seconds = None;
+    let mut jump_work = 0;
+    let jump = if model.is_mip()
+        && start.is_none()
+        && trivial_start.is_none()
+        && !(solver.settings.feasibility_jump && solver.settings.feasibility_jump_sweep)
+        && solver.settings.preroot_jump_effort > 0
+        && budget.stop().is_none()
+    {
+        let started = Instant::now();
+        let mut meter =
+            crate::heuristic_budget::Meter::new(&budget, solver.settings.preroot_jump_effort, 0);
+        let target = &reduced.model;
+        let bounds = target.variables();
+        let anchor = jump_anchor(target);
+        let (candidate, _) = crate::jump::search_metered(
+            target,
+            bounds,
+            &anchor,
+            &budget,
+            solver.settings.feasibility_jump_steps,
+            &mut meter,
+        );
+        let point = candidate.ok().filter(|x| {
+            meter
+                .valid_point(target, model, x, &options.tolerances)
+                .unwrap_or(false)
+        });
+        jump_seconds = Some(started.elapsed().as_secs_f64());
+        jump_work = meter.used();
+        point.map(WarmStart::from_primal)
+    } else {
+        None
+    };
+    let pre_root = trivial_start.iter().chain(&sweep_start).min_by(|a, b| {
+        let objective = |seed: &WarmStart| {
+            check::evaluate(model, &seed.primal, &options.tolerances)
+                .map_or(f64::INFINITY, |r| oriented(model, r.objective))
+        };
+        objective(a).total_cmp(&objective(b))
+    });
+    let advanced_start = start.or(pre_root).or(jump.as_ref());
     let cuts = if solver.settings.root_cuts && model.is_mip() {
         cover_cuts(&mut reduced.model)?
     } else {
@@ -838,7 +1225,7 @@ pub(crate) fn solve_observed(
             {
                 break;
             }
-            let mut controls = solver.settings.clone();
+            let mut controls = early_cut_settings.clone();
             controls.decompose = false;
             controls.root_separation = false;
             if let Some(t) = &mut controls.time_limit_seconds {
@@ -942,6 +1329,9 @@ pub(crate) fn solve_observed(
             controls.iteration_limit = controls
                 .iteration_limit
                 .map(|n| n.saturating_sub(admission_work.1));
+            controls.root_heuristic_pivot_limit = controls
+                .root_heuristic_pivot_limit
+                .map(|n| n.saturating_sub(compact_pump_pivots));
             remaining = controls;
             &remaining
         } else {
@@ -952,11 +1342,16 @@ pub(crate) fn solve_observed(
             model,
             options,
             cut_settings,
-            start,
+            advanced_start,
             cancel,
             began,
+            root_deadline,
             policy.as_ref(),
             lot_sizing,
+            submip::WorkCredit {
+                lp_pivots: 0,
+                heuristic_pivots: compact_pump_pivots,
+            },
             pilot.as_deref_mut(),
         )?;
         // Root restart (HiGHS `performRestart`): once the root stage has
@@ -965,12 +1360,48 @@ pub(crate) fn solve_observed(
         // root stage checks it), so the second stage starts from it.
         let newly = integer_fixed(&reduced.model).saturating_sub(fixed_before_root);
         if solver.settings.restart_fixing_rate > 0.
+            && !first.closed_by_incumbent
+            && !first.numerical_cutoff_ready
             && free_before_root > 0
             && newly as f64 >= solver.settings.restart_fixing_rate * free_before_root as f64
             && !cancel.is_cancelled()
+            && root_deadline.is_none_or(|end| began.elapsed().as_secs_f64() < end)
+            && (stage3 == crate::Stage3Presolve::Off
+                || (cut_settings.node_limit.is_none_or(|n| first.nodes < n)
+                    && cut_settings
+                        .iteration_limit
+                        .is_none_or(|n| first.pivots < n)))
         {
-            let presolved =
-                mip_presolve::run(&mut reduced.model, &solver.settings, options, cancel, began)?;
+            let mut restart_settings = solver.settings.clone();
+            if let Some(end) = root_deadline {
+                restart_settings.time_limit_seconds = Some(end);
+            }
+            let mut presolved = mip_presolve::run(
+                &mut reduced.model,
+                &reduced.rows,
+                &restart_settings,
+                options,
+                cancel,
+                began,
+            )?;
+            if restart_settings.mip_fold_fixed_singletons
+                && !postsolve::requires_original_layout(&restart_settings)
+            {
+                folded_singletons += mip_presolve::fold_fixed_singletons(
+                    &mut reduced.model,
+                    &Budget {
+                        settings: &restart_settings,
+                        pivots: first.pivots,
+                        ..budget
+                    },
+                )?;
+            }
+            if !presolved.probe_clique_cuts.is_empty() && budget.stop().is_none() {
+                certified_cuts::append(
+                    &mut reduced.model,
+                    &std::mem::take(&mut presolved.probe_clique_cuts),
+                )?;
+            }
             let seed = first.seed.clone().map(WarmStart::from_primal);
             let mut controls = cut_settings.clone();
             controls.node_limit = controls.node_limit.map(|n| n.saturating_sub(first.nodes));
@@ -988,8 +1419,10 @@ pub(crate) fn solve_observed(
                 seed.as_ref().or(start),
                 cancel,
                 began,
+                root_deadline,
                 policy.as_ref(),
                 None,
+                first.heuristic_work(first.pivots),
                 pilot.as_deref_mut(),
             )?;
             first.nodes += second.nodes;
@@ -1014,23 +1447,37 @@ pub(crate) fn solve_observed(
             first.mixed_cover_work += second.mixed_cover_work;
             first.path += second.path;
             first.path_work.add(&second.path_work);
-            first.adaptive_cut_rounds += second.adaptive_cut_rounds;
-            first.adaptive_cut_stopped += second.adaptive_cut_stopped;
             first.staged_cut_sweeps += second.staged_cut_sweeps;
             first.staged_cut_resolves += second.staged_cut_resolves;
             first.staged_propagation_calls += second.staged_propagation_calls;
             first.staged_propagated_bounds += second.staged_propagated_bounds;
             first.staged_propagated_fixings += second.staged_propagated_fixings;
             for i in 0..cut_effort::FAMILIES.len() {
-                first.adaptive_cut_allocated[i] += second.adaptive_cut_allocated[i];
-                first.adaptive_cut_work[i] += second.adaptive_cut_work[i];
+                first.family_yield[i].add(second.family_yield[i]);
+                first.family_selected[i] += second.family_selected[i];
+                first.family_checked[i] += second.family_checked[i];
+                first.family_tight[i] += second.family_tight[i];
+                first.family_priced[i] += second.family_priced[i];
             }
+            for (work, additional) in first.stage4_work.iter_mut().zip(second.stage4_work) {
+                *work += additional;
+            }
+            first.stage4_polish_attempts += second.stage4_polish_attempts;
+            first.stage4_polish_accepted += second.stage4_polish_accepted;
+            first.stage4_polish_pivots += second.stage4_polish_pivots;
             first.covers += second.covers;
             first.lifted += second.lifted;
+            first.added_generic_rows += second.added_generic_rows;
             first.pruned += second.pruned;
+            first.zero_half_cuts += second.zero_half_cuts;
+            first.zero_half_work += second.zero_half_work;
+            first.zero_half_attempts += second.zero_half_attempts;
+            first.zero_half_generated += second.zero_half_generated;
             let previous_pool = std::mem::replace(&mut first.cut_pool, second.cut_pool);
             first.cut_pool.carry_root_cuts(previous_pool);
             first.mixed_root.applied += second.mixed_root.applied;
+            first.closed_by_incumbent |= second.closed_by_incumbent;
+            first.numerical_cutoff_ready |= second.numerical_cutoff_ready;
             if let Some(b) = second.bound {
                 first.bound = Some(first.bound.map_or(b, |old| {
                     if model.sense() == Sense::Minimize {
@@ -1050,6 +1497,7 @@ pub(crate) fn solve_observed(
     } else {
         rootcuts::Stats::default()
     };
+    let cut_phase_seconds = cut_phase.map(|(start, _)| began.elapsed().as_secs_f64() - start);
     separation_nodes += advanced_stats.nodes;
     separation_pivots += advanced_stats.pivots;
     let heuristic_start = advanced_stats
@@ -1066,10 +1514,14 @@ pub(crate) fn solve_observed(
     let child_start = heuristic_start
         .as_ref()
         .filter(passes)
-        .or(start.filter(passes));
+        .or(advanced_start.filter(passes));
     if reduced.model == *model
         && separation_nodes == 0
         && !advanced
+        && jump.is_none()
+        && trivial_start.is_none()
+        && sweep_start.is_none()
+        && preroot_near.is_none()
         && !solver.settings.mip_presolve
         && !solver.settings.coefficient_tightening
         && !solver.settings.dual_presolve
@@ -1090,6 +1542,11 @@ pub(crate) fn solve_observed(
                 bound: chain_bound,
             },
         );
+    }
+
+    #[cfg(feature = "decision-capture")]
+    if let Some(s) = start.filter(|_| dropped_start) {
+        crate::decision_capture::rejected_start(model, &s.primal, options);
     }
 
     // An improving-domain reduction intentionally excludes a worse original
@@ -1114,6 +1571,7 @@ pub(crate) fn solve_observed(
             {
                 reduced.model = before;
                 advanced_stats.bound = None;
+                advanced_stats.numerical_cutoff_ready = false;
                 advanced_stats.stop = "preserve_start";
                 advanced_stats.cut_pool = cutpool::Pool::default();
             } else {
@@ -1154,10 +1612,14 @@ pub(crate) fn solve_observed(
     settings.mir_cuts = false;
     settings.flow_cover_cuts = false;
     settings.mixed_integer_cover_cuts = false;
+    settings.single_row_cover_cuts = false;
+    // The bounded tree uses these flags to identify and report root-pool
+    // reuse. It does not call the root cover separators.
     settings.path_cuts = false;
+    settings.zero_half_cuts = false;
     settings.lot_sizing_cut_rounds = 0;
     settings.root_heuristics = false;
-    settings.root_reduced_cost_submip = false;
+    settings.root_reduced_cost_submip &= settings.root_incumbent_rounds > 0;
     settings.grouped_heuristics = false;
     settings.ordered_group_cuts = false;
     settings.group_conflict_cuts = false;
@@ -1181,11 +1643,13 @@ pub(crate) fn solve_observed(
     }
     // The reductions keep the columns and the objective, so the structural
     // bound of the user model also bounds the reduced one.
-    let separated = if one_sided {
-        advanced_stats.bound.map(|b| oriented(model, b))
-    } else {
-        None
-    };
+    let separated =
+        if one_sided || advanced_stats.closed_by_incumbent || advanced_stats.numerical_cutoff_ready
+        {
+            advanced_stats.bound.map(|b| oriented(model, b))
+        } else {
+            None
+        };
     let known_bound = [
         chain_bound,
         separated,
@@ -1202,8 +1666,129 @@ pub(crate) fn solve_observed(
         model,
         pilot,
         known_bound,
+        preroot_near,
+        advanced_stats.heuristic_work(advanced_stats.pivots),
         std::mem::take(&mut advanced_stats.cut_pool),
     )?;
+    if let Some(issue) = original_objective_issue(model, options, &result)? {
+        let mut retry = solver.settings.clone();
+        retry.presolve = false;
+        retry.decompose = false;
+        retry.stage6_primal_portfolio = false;
+        retry.node_limit = retry
+            .node_limit
+            .map(|n| n.saturating_sub(separation_nodes.saturating_add(result.nodes)));
+        retry.iteration_limit = retry
+            .iteration_limit
+            .map(|n| n.saturating_sub(separation_pivots.saturating_add(result.iterations)));
+        retry.time_limit_seconds = retry
+            .time_limit_seconds
+            .map(|t| (t - began.elapsed().as_secs_f64()).max(0.));
+        let exhausted = Budget {
+            start: began,
+            settings: &solver.settings,
+            cancel,
+            pivots: separation_pivots.saturating_add(result.iterations),
+        }
+        .stop()
+        .or_else(|| (retry.node_limit == Some(0)).then_some(Status::NodeLimit));
+        let previous_bound = if issue == OriginalObjectiveIssue::Candidate {
+            result.best_bound
+        } else {
+            result.best_bound = None;
+            advanced_stats.bound = None;
+            None
+        };
+        let retried = !needs_finite_bounds(model) && exhausted.is_none();
+        if retried {
+            let checked_start = start.filter(|s| incumbent::upper(model, &s.primal).is_some());
+            let mut recovered = NativeSolver::new(retry).solve_internal(
+                model,
+                options,
+                checked_start,
+                cancel,
+                model,
+                None,
+            )?;
+            if !matches!(
+                recovered.status,
+                Status::Optimal | Status::Infeasible | Status::Unbounded
+            ) {
+                // Interrupted recovery still reports the best original-checked
+                // point. It does not adopt that point for any cutoff.
+                if let Some(point) = &result.candidate {
+                    let evaluation = check::evaluate(model, point, &options.tolerances)?;
+                    if evaluation.feasible_candidate
+                        && recovered.evaluation.as_ref().is_none_or(|old| {
+                            oriented(model, evaluation.objective) < oriented(model, old.objective)
+                        })
+                    {
+                        recovered.candidate = result.candidate.take();
+                        recovered.evaluation = Some(evaluation);
+                    }
+                }
+                recovered.best_bound = recovered
+                    .best_bound
+                    .into_iter()
+                    .chain(previous_bound)
+                    .reduce(|a, b| oriented(model, oriented(model, a).max(oriented(model, b))));
+            }
+            recovered.nodes += result.nodes;
+            recovered.iterations += result.iterations;
+            recovered.backend.conversion_seconds += result.backend.conversion_seconds;
+            recovered.backend.solve_seconds += result.backend.solve_seconds;
+            recovered.backend.check_seconds += result.backend.check_seconds;
+            recovered.backend.start_status = result.backend.start_status;
+            if solver.settings.stage6_primal_portfolio {
+                recovered
+                    .backend
+                    .effective_options
+                    .retain(|(key, _)| key != "stage6_primal_portfolio");
+                recovered.backend.effective_options.extend(
+                    result
+                        .backend
+                        .effective_options
+                        .drain(..)
+                        .filter(|(key, _)| {
+                            key == "stage6_primal_portfolio"
+                                || key.starts_with("diagnostics.stage6_rens.")
+                        }),
+                );
+            }
+            recovered.backend.effective_options.push((
+                "diagnostics.original_root_recovery".into(),
+                "unreduced_search".into(),
+            ));
+            result = recovered;
+            advanced_stats.bound = None;
+        }
+        advanced_stats.closed_by_incumbent = false;
+        advanced_stats.numerical_cutoff_ready = false;
+        let remaining_issue = original_objective_issue(model, options, &result)?;
+        if !retried || remaining_issue.is_some() {
+            if remaining_issue == Some(OriginalObjectiveIssue::BoundConflict) {
+                result.best_bound = None;
+            }
+            let status = exhausted.unwrap_or(Status::NumericalFailure);
+            result.status = status;
+            result.backend.raw_status = Some(status.as_str().into());
+            result.message = if exhausted.is_some() {
+                format!(
+                    "Original-model objective recovery stopped at {}",
+                    status.as_str()
+                )
+            } else {
+                "Original-model objective inconsistent with the root result".into()
+            };
+            result.backend.effective_options.retain(|(key, _)| {
+                key != "diagnostics.failure_site" && key != "diagnostics.incumbent.close_reason"
+            });
+            result.backend.effective_options.push((
+                "diagnostics.failure_site".into(),
+                "original_root_objective_check".into(),
+            ));
+        }
+    }
     for (key, value) in [
         (
             "lot_sizing_cut_rounds",
@@ -1262,6 +1847,193 @@ pub(crate) fn solve_observed(
     }
     result.nodes += separation_nodes;
     result.iterations += separation_pivots;
+    if let Some(seconds) = jump_seconds {
+        result.backend.effective_options.extend([
+            (
+                "diagnostics.preroot_jump_seconds".into(),
+                seconds.to_string(),
+            ),
+            (
+                "diagnostics.preroot_jump_work".into(),
+                jump_work.to_string(),
+            ),
+            (
+                "diagnostics.preroot_jump_found".into(),
+                u64::from(jump.is_some()).to_string(),
+            ),
+        ]);
+    }
+    if let Some((seconds, stats, found, stop, violations)) = preroot_sweep {
+        let metadata = &mut result.backend.effective_options;
+        metadata.extend([
+            (
+                "diagnostics.preroot_sweep_seconds".into(),
+                seconds.to_string(),
+            ),
+            (
+                "diagnostics.preroot_sweep_moves".into(),
+                stats.steps.to_string(),
+            ),
+            (
+                "diagnostics.preroot_sweep_work".into(),
+                stats.work.to_string(),
+            ),
+            (
+                "diagnostics.preroot_sweep_found".into(),
+                u64::from(found.is_some()).to_string(),
+            ),
+            ("diagnostics.preroot_sweep_stop".into(), stop.name().into()),
+        ]);
+        if let Some((initial, best)) = violations {
+            metadata.extend([
+                (
+                    "diagnostics.preroot_sweep_initial_violations".into(),
+                    initial.to_string(),
+                ),
+                (
+                    "diagnostics.preroot_sweep_best_violations".into(),
+                    best.to_string(),
+                ),
+            ]);
+        }
+        if let Some(seconds) = found {
+            metadata.push((
+                "diagnostics.preroot_sweep_found_at".into(),
+                seconds.to_string(),
+            ));
+        }
+    }
+    if let Some((attempts, source, found)) = trivial_stats {
+        let metadata = &mut result.backend.effective_options;
+        metadata.push((
+            "diagnostics.preroot_trivial_attempts".into(),
+            attempts.to_string(),
+        ));
+        if let Some(seconds) = found {
+            metadata.extend([
+                ("diagnostics.preroot_trivial_source".into(), source.into()),
+                (
+                    "diagnostics.preroot_trivial_found_at".into(),
+                    seconds.to_string(),
+                ),
+            ]);
+        }
+    }
+    if solver.settings.mip_diagnostics {
+        result.backend.effective_options.push((
+            "diagnostics.mip_presolve_probe_seconds".into(),
+            presolve_stats.probe_seconds.to_string(),
+        ));
+        if let Some(seconds) = cut_phase_seconds {
+            result.backend.effective_options.push((
+                "diagnostics.root_cut_phase_seconds".into(),
+                seconds.to_string(),
+            ));
+        }
+        if let Some(seconds) = early_cut_seconds {
+            result.backend.effective_options.push((
+                "diagnostics.root_cut_early_seconds".into(),
+                seconds.to_string(),
+            ));
+        }
+    }
+    if solver.settings.mip_compact_free_rows {
+        result.backend.effective_options.push((
+            "diagnostics.mip_presolve_compacted_free_rows".into(),
+            compacted_rows.to_string(),
+        ));
+    }
+    if solver.settings.mip_fold_fixed_singletons {
+        result.backend.effective_options.push((
+            "diagnostics.mip_presolve_folded_singletons".into(),
+            folded_singletons.to_string(),
+        ));
+    }
+    if solver.settings.fixed_column_row_folding || stage3.fold() {
+        result.backend.effective_options.push((
+            "diagnostics.mip_presolve_folded_fixed_rows".into(),
+            presolve_stats.folded_fixed_rows.to_string(),
+        ));
+    }
+    if solver.settings.root_binary_pump {
+        result.backend.effective_options.push((
+            "diagnostics.root_heuristic_binary_projections".into(),
+            advanced_stats.primal.binary_projections.to_string(),
+        ));
+    }
+    if let Some((_, stats, _, pivots)) = compact_pump {
+        if compact_pump_start.is_some() {
+            result.backend.start_status = lp_ip_craft::StartStatus::NotProvided;
+        }
+        for (key, value) in [
+            ("calls", stats.calls),
+            ("cycles", stats.cycles),
+            ("pivots", pivots),
+            ("accepted", u64::from(compact_pump_start.is_some())),
+        ] {
+            result.backend.effective_options.push((
+                format!("diagnostics.compact_binary_pump.{key}"),
+                value.to_string(),
+            ));
+        }
+        if let Some(repair) = stats.repair {
+            result.backend.effective_options.push((
+                "diagnostics.compact_binary_pump.repair".into(),
+                format!(
+                    "{} clauses={} decisions={} conflicts={} work={} seconds={}",
+                    repair.outcome,
+                    repair.clauses,
+                    repair.decisions,
+                    repair.conflicts,
+                    repair.work,
+                    repair.seconds
+                ),
+            ));
+        }
+    }
+    if solver.settings.propagated_row_enumeration || stage3.enumeration() {
+        for (name, value) in [
+            ("enumeration_monotone_caps", presolve_stats.monotone_capped),
+            ("enumerated_rows", presolve_stats.enumeration.rows),
+            (
+                "enumerated_assignments",
+                presolve_stats.enumeration.assignments,
+            ),
+            (
+                "enumeration_bounds",
+                presolve_stats.enumeration.bound_changes,
+            ),
+            (
+                "enumeration_relationships",
+                presolve_stats.enumeration.relationships,
+            ),
+            (
+                "enumeration_cardinality",
+                presolve_stats.enumeration.cardinality,
+            ),
+        ] {
+            result.backend.effective_options.push((
+                format!("diagnostics.mip_presolve_{name}"),
+                value.to_string(),
+            ));
+        }
+    }
+    if stage3.probe() {
+        let probe = &presolve_stats.probe_cliques;
+        for (key, value) in [
+            ("probe_clique_trials", probe.trials),
+            ("probe_clique_edges", probe.edges),
+            ("probe_clique_rows", probe.rows),
+            ("probe_clique_terms", probe.terms),
+            ("probe_linked_rows", probe.linked_rows),
+            ("row_clique_fixed", presolve_stats.row_clique_fixed),
+        ] {
+            result
+                .backend
+                .effective_options
+                .push((format!("diagnostics.mip_presolve_{key}"), value.to_string()));
+        }
+    }
     for (key, value) in [
         ("mip_presolve_rounds", presolve_stats.rounds),
         ("mip_presolve_bounds", presolve_stats.bounds),
@@ -1273,6 +2045,15 @@ pub(crate) fn solve_observed(
         ("mip_presolve_conflicts", presolve_stats.conflicts),
         ("mip_presolve_probed", presolve_stats.probed),
         ("mip_presolve_probe_fixed", presolve_stats.probe_fixed),
+        ("mip_presolve_probe_terms", presolve_stats.probe_terms),
+        (
+            "mip_presolve_probe_term_limit",
+            presolve_stats.probe_term_limit,
+        ),
+        (
+            "mip_presolve_probe_no_fixing_limit",
+            presolve_stats.probe_no_fixing_limit,
+        ),
         (
             "mip_presolve_probe_tightened",
             presolve_stats.probe_tightened,
@@ -1334,8 +2115,34 @@ pub(crate) fn solve_observed(
             .effective_options
             .push((format!("diagnostics.{key}"), value.to_string()));
     }
+    if solver.settings.zero_half_cuts {
+        for (name, value) in [
+            ("zero_half_cuts", advanced_stats.zero_half_cuts),
+            ("zero_half_work", advanced_stats.zero_half_work),
+            ("zero_half_attempts", advanced_stats.zero_half_attempts),
+            ("zero_half_generated", advanced_stats.zero_half_generated),
+        ] {
+            result
+                .backend
+                .effective_options
+                .push((format!("diagnostics.{name}"), value.to_string()));
+        }
+    }
+    if advanced_stats.closed_by_incumbent {
+        result
+            .backend
+            .effective_options
+            .push(("diagnostics.certified_gap_at_root".into(), "true".into()));
+    }
+    if advanced_stats.numerical_cutoff_ready {
+        result
+            .backend
+            .effective_options
+            .push(("diagnostics.numerical_cutoff_at_root".into(), "true".into()));
+    }
     let staged = solver.settings.root_cut_reoptimize;
-    let staged_propagation = staged && solver.settings.root_cut_propagation;
+    let staged_propagation = (staged || solver.settings.root_cut_smooth_progress)
+        && solver.settings.root_cut_propagation;
     let mixed_covers = solver.settings.mixed_integer_cover_cuts;
     let reduced_cost_search = solver.settings.root_reduced_cost_submip;
     for (key, value, enabled) in [
@@ -1451,7 +2258,58 @@ pub(crate) fn solve_observed(
             advanced_stats.stop.into(),
         ));
     }
+    if solver.settings.mip_diagnostics {
+        result.backend.effective_options.extend([
+            (
+                "diagnostics.root_cut_stop".into(),
+                advanced_stats.stop.into(),
+            ),
+            (
+                "diagnostics.root_cut_rows_added".into(),
+                advanced_stats.added_generic_rows.to_string(),
+            ),
+        ]);
+    }
     if let Some([rows, columns, nnz, fixed]) = presolved_dimensions.filter(|_| model.is_mip()) {
+        for (i, family) in cut_effort::FAMILIES.iter().enumerate() {
+            let counts = advanced_stats.family_yield[i];
+            for (name, value) in [
+                ("attempts", counts.attempts),
+                ("offered", counts.offered),
+                (
+                    "selected",
+                    if i < 6 {
+                        advanced_stats.family_selected[i]
+                    } else {
+                        0
+                    },
+                ),
+                ("enclosure_calls", counts.enclosure_calls),
+                ("enclosure_rejections", counts.enclosure_rejections),
+                ("work_limit_hits", counts.work_limit_hits),
+                ("conditioning_triggers", counts.conditioning_triggers),
+                ("conditioning_recoveries", counts.conditioning_recoveries),
+                ("support_compensations", counts.support_compensations),
+                ("checked", advanced_stats.family_checked[i]),
+                ("tight", advanced_stats.family_tight[i]),
+                ("priced", advanced_stats.family_priced[i]),
+            ] {
+                if value > 0 {
+                    result.backend.effective_options.push((
+                        format!("diagnostics.root_cut_yield.{family}.{name}"),
+                        value.to_string(),
+                    ));
+                }
+            }
+            for (reason, count) in counts.rejection_reasons() {
+                if count > 0 {
+                    result.backend.effective_options.push((
+                        format!("diagnostics.root_cut_yield.{family}.rejected_{reason}"),
+                        count.to_string(),
+                    ));
+                }
+            }
+        }
         result.backend.effective_options.extend([
             (
                 "diagnostics.root_cut_seconds".into(),
@@ -1497,7 +2355,7 @@ pub(crate) fn solve_observed(
         .backend
         .effective_options
         .push(("root_inferred_bounds".into(), inferred.to_string()));
-    if generated.is_some() && !caller_supplied_start {
+    if (generated.is_some() || jump.is_some()) && !caller_supplied_start {
         result.backend.start_status = StartStatus::NotProvided;
     }
     if replaced_start || dropped_start {
@@ -1648,6 +2506,49 @@ pub(crate) fn solve_observed(
             ),
         ]);
     }
+    if model.is_mip()
+        && (solver.settings.source_binary_cover_cuts || solver.settings.aggregated_cover_cuts)
+    {
+        for (name, value) in [
+            ("attempts", advanced_stats.stage4_polish_attempts),
+            ("accepted", advanced_stats.stage4_polish_accepted),
+            ("pivots", advanced_stats.stage4_polish_pivots),
+        ] {
+            result.backend.effective_options.push((
+                format!("diagnostics.stage4_polish.{name}"),
+                value.to_string(),
+            ));
+        }
+    }
+    if model.is_mip() {
+        for (index, enabled) in [
+            solver.settings.source_binary_cover_cuts,
+            solver.settings.aggregated_cover_cuts,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if enabled {
+                let family = cut_effort::STAGE4[index];
+                result.backend.effective_options.extend([
+                    (
+                        format!("diagnostics.root_cut_yield.{family}.exact_work"),
+                        advanced_stats.stage4_work[index].to_string(),
+                    ),
+                    (
+                        format!("diagnostics.root_cut_yield.{family}.selected"),
+                        advanced_stats.family_selected[6 + index].to_string(),
+                    ),
+                ]);
+            }
+        }
+    }
+    if solver.settings.single_row_cover_cuts && model.is_mip() {
+        result.backend.effective_options.push((
+            "diagnostics.single_row_cover_cuts".into(),
+            advanced_stats.family_selected[5].to_string(),
+        ));
+    }
     if solver.settings.path_cuts && model.is_mip() {
         result.backend.effective_options.push((
             "diagnostics.path_cuts".into(),
@@ -1658,6 +2559,10 @@ pub(crate) fn solve_observed(
                 ("path_aggregates", advanced_stats.path_work.aggregates),
                 ("path_affine_slacks", advanced_stats.path_work.affine_slacks),
                 ("path_complements", advanced_stats.path_work.complements),
+                (
+                    "path_cover_candidates",
+                    advanced_stats.path_work.cover_candidates,
+                ),
                 ("path_exact_work", advanced_stats.path_work.work),
             ] {
                 result
@@ -1665,40 +2570,6 @@ pub(crate) fn solve_observed(
                     .effective_options
                     .push((format!("diagnostics.{key}"), value.to_string()));
             }
-        }
-    }
-    if solver.settings.adaptive_cut_effort && model.is_mip() {
-        for (key, value) in [
-            ("adaptive_cut_rounds", advanced_stats.adaptive_cut_rounds),
-            ("adaptive_cut_stopped", advanced_stats.adaptive_cut_stopped),
-            (
-                "adaptive_gmi_allocated",
-                advanced_stats.adaptive_cut_allocated[0],
-            ),
-            (
-                "adaptive_mir_allocated",
-                advanced_stats.adaptive_cut_allocated[1],
-            ),
-            (
-                "adaptive_path_allocated",
-                advanced_stats.adaptive_cut_allocated[2],
-            ),
-            (
-                "adaptive_flow_cover_allocated",
-                advanced_stats.adaptive_cut_allocated[3],
-            ),
-            ("adaptive_gmi_work", advanced_stats.adaptive_cut_work[0]),
-            ("adaptive_mir_work", advanced_stats.adaptive_cut_work[1]),
-            ("adaptive_path_work", advanced_stats.adaptive_cut_work[2]),
-            (
-                "adaptive_flow_cover_work",
-                advanced_stats.adaptive_cut_work[3],
-            ),
-        ] {
-            result
-                .backend
-                .effective_options
-                .push((format!("diagnostics.{key}"), value.to_string()));
         }
     }
     if solver.settings.gmi_affine_bounds && model.is_mip() {
@@ -1752,6 +2623,7 @@ pub(crate) fn solve_observed(
             ("clique_separation_rounds", clique_stats.rounds),
             ("clique_cuts", clique_stats.added),
             ("clique_duplicates", clique_stats.duplicates),
+            ("clique_probe_pairs", clique_stats.probe_pairs),
             ("clique_pivots", clique_stats.pivots),
         ] {
             result
@@ -1761,6 +2633,9 @@ pub(crate) fn solve_observed(
         }
     }
     for (key, value) in effective_options(&solver.settings) {
+        if key == "incumbent_policy" {
+            continue;
+        }
         if let Some(v) = result
             .backend
             .effective_options
@@ -1795,6 +2670,91 @@ pub(crate) fn solve_observed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trivial_incumbent_does_not_suppress_a_better_preroot_sweep() {
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![-2., -1., 0.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; 3], vec![1.; 3]),
+            kinds: vec![
+                VariableKind::Binary,
+                VariableKind::Binary,
+                VariableKind::Continuous,
+            ],
+            matrix: CsrMatrix::from_dense(1, 3, &[1., 1., 0.5]).unwrap(),
+            rows: Bounds::new(vec![f64::NEG_INFINITY], vec![1.5]),
+        })
+        .unwrap();
+        let mut solver = NativeSolver::new(NativeOptions {
+            preroot_trivial_points: true,
+            feasibility_jump: true,
+            feasibility_jump_sweep: true,
+            mip_presolve: false,
+            root_propagation: false,
+            ..Default::default()
+        });
+        let out = solver
+            .solve(
+                &model,
+                &Options::default(),
+                None,
+                &CancellationToken::default(),
+            )
+            .unwrap();
+        assert_eq!(out.status, Status::Optimal);
+        assert_eq!(out.evaluation.unwrap().objective, -2.);
+        for key in [
+            "diagnostics.preroot_sweep_found",
+            "diagnostics.preroot_trivial_found_at",
+        ] {
+            assert!(
+                out.backend
+                    .effective_options
+                    .iter()
+                    .any(|(name, _)| name == key),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn checked_dual_presolve_keeps_open_continuous_columns_admitted() {
+        let m = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![1., 2., 3.],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; 3], vec![1., f64::INFINITY, f64::INFINITY]),
+            kinds: vec![
+                VariableKind::Binary,
+                VariableKind::Continuous,
+                VariableKind::Continuous,
+            ],
+            matrix: CsrMatrix::from_dense(1, 3, &[1., 1., 0.]).unwrap(),
+            rows: Bounds::new(vec![1.], vec![f64::INFINITY]),
+        })
+        .unwrap();
+        let settings = NativeOptions {
+            one_sided_mip: true,
+            dual_presolve: true,
+            mip_presolve: false,
+            ..Default::default()
+        };
+        let result = NativeSolver::new(settings)
+            .solve(&m, &Options::default(), None, &CancellationToken::default())
+            .unwrap();
+        assert_eq!(result.status, Status::Optimal);
+        let checked = check::evaluate(
+            &m,
+            result.candidate.as_ref().unwrap(),
+            &Options::default().tolerances,
+        )
+        .unwrap();
+        assert!(checked.feasible_candidate);
+        assert_eq!(checked.objective, 1.);
+        assert_eq!(result.candidate.unwrap()[2], 0.);
+    }
     use lp_ip_craft::{ModelData, VariableKind};
     #[test]
     fn product_proof_includes_subnormal_and_rejects_rounded_equality() {
@@ -1914,6 +2874,8 @@ fn original_after_preprocessing(
         model,
         pilot,
         chain.bound,
+        None,
+        submip::WorkCredit::default(),
         cutpool::Pool::default(),
     )?;
     if solver.settings.mip_diagnostics && model.is_mip() {
@@ -1927,7 +2889,7 @@ fn original_after_preprocessing(
             || (solver.settings.one_sided_mip && needs_finite_bounds(model)));
     for (k, v) in effective_options(&solver.settings) {
         if let Some(p) = r.backend.effective_options.iter_mut().find(|p| p.0 == k) {
-            if k != "decompose" || !serial {
+            if k != "incumbent_policy" && (k != "decompose" || !serial) {
                 p.1 = v;
             }
         }
@@ -2099,23 +3061,32 @@ fn cutoff_bounds(model: &mut Model, upper: f64) -> Result<usize> {
     Ok(sides)
 }
 
-/// For a nonnegative-cost integer that only helps row feasibility as it
+/// For a nonnegative-cost column that only helps row feasibility as it
 /// increases, cap it at a value that satisfies every incident row side
 /// even when all other variables are at their most adverse box endpoints.
 /// Clamping all such columns simultaneously preserves feasibility and
 /// cannot worsen the objective.
-fn cap_monotone_integers(model: &Model, budget: &Budget<'_>) -> Result<Option<(Model, usize)>> {
+pub(crate) fn cap_monotone_upper_bounds(
+    model: &Model,
+    budget: &Budget<'_>,
+    allow_continuous: bool,
+) -> Result<Option<(Model, usize)>> {
     if !presolve::supported_arithmetic() {
         return Ok(None);
     }
     let current = model.variables();
     let mut caps: Vec<_> = (0..model.n())
         .map(|j| {
-            (model.kinds()[j].is_integral()
+            let lower = if model.kinds()[j].is_integral() {
+                current.lower[j].ceil()
+            } else {
+                current.lower[j]
+            };
+            ((allow_continuous || model.kinds()[j].is_integral())
                 && !current.upper[j].is_finite()
-                && current.lower[j].ceil().abs() <= one_sided::MAX_FINITE_BOUND
+                && lower.abs() <= one_sided::MAX_FINITE_BOUND
                 && oriented(model, model.objective()[j]) >= 0.)
-                .then_some(current.lower[j].ceil())
+                .then_some(lower)
         })
         .collect();
     if caps.iter().all(Option::is_none) {
@@ -2173,7 +3144,12 @@ fn cap_monotone_integers(model: &Model, budget: &Budget<'_>) -> Result<Option<(M
                     let rest = incumbent::add(total_hi, -term_lo)?.1;
                     incumbent::add(hi, -rest)?.0
                 };
-                let necessary = quotient(coefficient, needed, false)?.ceil();
+                let necessary = quotient(coefficient, needed, false)?;
+                let necessary = if model.kinds()[j].is_integral() {
+                    necessary.ceil()
+                } else {
+                    necessary
+                };
                 let cap = caps[j]?.max(necessary);
                 (cap.abs() <= one_sided::MAX_FINITE_BOUND).then_some(cap)
             })();
@@ -2330,7 +3306,7 @@ fn infer_row(
     true
 }
 
-fn infer_bounds(
+pub(crate) fn infer_bounds(
     model: &mut Model,
     feasibility: f64,
     cancel: &CancellationToken,
@@ -2340,8 +3316,21 @@ fn infer_bounds(
     let mut bounds = model.variables().clone();
     let mut changed = 0usize;
     let mut terms = RowTerms::new();
-    let stopped =
-        || cancel.is_cancelled() || limit.is_some_and(|t| began.elapsed().as_secs_f64() >= t);
+    let stopped = || {
+        #[cfg(feature = "work-budget")]
+        if crate::work_budget::active() {
+            return cancel.is_cancelled() || crate::work_budget::stop().is_some();
+        }
+        cancel.is_cancelled() || limit.is_some_and(|t| began.elapsed().as_secs_f64() >= t)
+    };
+    #[cfg(feature = "work-budget")]
+    let row_allowed = |i: usize| {
+        let ptr = &model.matrix().pattern.indptr;
+        crate::work_budget::charge(
+            crate::WorkKind::Propagation,
+            1 + (ptr[i + 1] - ptr[i]) as u64,
+        )
+    };
     if bounds
         .lower
         .iter()
@@ -2369,6 +3358,10 @@ fn infer_bounds(
             let Some(i) = queue.pop_front() else {
                 break;
             };
+            #[cfg(feature = "work-budget")]
+            if !row_allowed(i) {
+                break;
+            }
             pending[i] = false;
             if !infer_row(model, i, feasibility, &mut bounds, &mut terms, |j| {
                 changed += 1;
@@ -2387,6 +3380,10 @@ fn infer_bounds(
             let before = changed;
             for i in 0..model.m() {
                 if i % 128 == 0 && stopped() {
+                    break 'sweeps;
+                }
+                #[cfg(feature = "work-budget")]
+                if !row_allowed(i) {
                     break 'sweeps;
                 }
                 if !infer_row(model, i, feasibility, &mut bounds, &mut terms, |_| {

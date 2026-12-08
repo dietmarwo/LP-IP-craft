@@ -1,0 +1,10 @@
+{
+  "one_sided_mip": true,
+  "gmi_cuts": true,
+  "mir_cuts": true,
+  "flow_cover_cuts": true,
+  "root_cut_family_quota": true,
+  "mip_cut_rounds": 32,
+  "mip_cut_limit": 48,
+  "root_cut_time_share": 0.15
+}

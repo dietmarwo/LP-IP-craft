@@ -70,7 +70,12 @@
     "one_sided_mip": {
       "type": "boolean",
       "default": false,
-      "description": "Opt in to serial MIP search with bounded discrete columns and one-sided continuous bounds."
+      "description": "Use serial one-sided MIP admission directly."
+    },
+    "one_sided_mip_fallback": {
+      "type": "boolean",
+      "default": true,
+      "description": "Retry checked one-sided MIP admission after a finite-box rejection."
     },
     "large_rational_witness": {
       "type": "boolean",
@@ -79,6 +84,43 @@
     },
     "adaptive_root": {
       "description": "Opt in to work-bounded root cut selection on eligible general MIPs. Requires presolve.",
+      "type": "boolean",
+      "default": false
+    },
+    "root_incumbent_rounds": {
+      "description": "Limit incumbent-driven root deduction rounds on an eligible serial MIP. Zero disables the phase. Requires presolve.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 16,
+      "default": 0
+    },
+    "root_incumbent_fixing": {
+      "description": "Apply certified cutoff-conditioned fixings during the incumbent-driven root phase.",
+      "type": "boolean",
+      "default": true
+    },
+    "root_incumbent_restart": {
+      "description": "Allow root restart after incumbent-driven root deductions.",
+      "type": "boolean",
+      "default": true
+    },
+    "checked_start_root_proof": {
+      "type": "boolean",
+      "description": "Try a bounded serial improving-region proof from a certified start.",
+      "default": false
+    },
+    "root_incumbent_presolve_rule": {
+      "description": "Apply the incumbent-driven presolve rule during root restart.",
+      "type": "boolean",
+      "default": true
+    },
+    "root_reduced_cost_conflicts": {
+      "description": "Allow checked domain contradictions among certified reduced-cost restrictions to strengthen the global bound during the incumbent-driven root phase.",
+      "type": "boolean",
+      "default": false
+    },
+    "root_reduced_cost_submip": {
+      "description": "Search a bounded reduced-cost neighborhood for an original-model incumbent.",
       "type": "boolean",
       "default": false
     },
@@ -111,6 +153,57 @@
       "type": ["number", "null"],
       "minimum": 0,
       "default": null
+    },
+    "source_binary_cover_cuts": {
+      "type": "boolean",
+      "default": false,
+      "description": "Separate exact lifted binary covers from transformed single root rows when presolve is on."
+    },
+    "aggregated_cover_cuts": {
+      "type": "boolean",
+      "default": false,
+      "description": "Separate exact mixed-integer covers from root row pairs when presolve is on."
+    },
+    "stage5_branching": {
+      "type": "boolean",
+      "default": false,
+      "description": "Use directional reliability and live probe scores for the general MIP branching decision."
+    },
+    "stage6_endpoint_learning": {
+      "type": "boolean",
+      "description": "Probe integer endpoints against fixed values within the Stage 6 heuristic.",
+      "default": false
+    },
+    "stage6_primal_portfolio": {
+      "type": "boolean",
+      "default": false,
+      "description": "Use a bounded propagation-guided relaxation neighborhood to find a first incumbent in the general finite, two-sided MIP tree. Candidates go through the original-model incumbent checks."
+    },
+    "early_mip_feasibility": {
+      "type": "boolean",
+      "default": false,
+      "description": "Try a private, independently certified solve for a cold, finite, constant-objective integer model. Requires the highs-layers build feature."
+    },
+    "boolean_feasibility": {
+      "type": "boolean",
+      "default": false,
+      "description": "Try bounded Boolean incumbent discovery on a serialized, cold binary MIP with short integral rows after presolve."
+    },
+    "stage3_presolve": {
+      "description": "Opt in to bounded additional MIP presolve. Requires presolve.",
+      "type": "string",
+      "enum": ["off", "full", "enumeration", "fold", "probe", "fold_probe"],
+      "default": "off"
+    },
+    "certified_active_face_repair": {
+      "type": "boolean",
+      "default": false,
+      "description": "Repair an improving original-model candidate after an exact row or box rejection under the certified incumbent policy."
+    },
+    "incumbent_policy": {
+      "description": "Select certified incumbent cutoffs or opt in to a numerical improvement threshold after exact original-model primal verification.",
+      "enum": ["certified", "numerical"],
+      "default": "certified"
     },
     "mip_absolute_gap": {
       "description": "Stop a MIP once |incumbent - bound| is at most this value, in objective units; ends with gap_limit and a feasible claim, never optimal. Null or 0 searches to completion; LPs ignore it.",

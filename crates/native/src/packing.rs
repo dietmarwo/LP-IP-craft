@@ -1060,6 +1060,7 @@ fn local_cliques(
 
 pub(crate) fn child_settings(settings: &NativeOptions, began: Instant) -> NativeOptions {
     let mut s = settings.clone();
+    crate::primal_points::disable_in_child(&mut s);
     s.packing_root = false;
     s.mip_presolve = false;
     s.adaptive_root = false;
@@ -1074,12 +1075,15 @@ pub(crate) fn child_settings(settings: &NativeOptions, began: Instant) -> Native
     s.gmi_cuts = false;
     s.mir_cuts = false;
     s.mixed_integer_cover_cuts = false;
+    s.single_row_cover_cuts = false;
     s.root_heuristics = false;
     s.root_reduced_cost_submip = false;
+    s.root_incumbent_rounds = 0;
     s.grouped_heuristics = false;
     s.ordered_group_cuts = false;
     s.group_conflict_cuts = false;
     s.clique_cuts = false;
+    s.zero_half_cuts = false;
     s.node_separation = false;
     s.mip_implications = false;
     s.implied_bound_cuts = false;
@@ -1087,6 +1091,7 @@ pub(crate) fn child_settings(settings: &NativeOptions, began: Instant) -> Native
     s.path_cuts = false;
     s.rins_interval = 0;
     s.heuristic_effort = 0.;
+    s.heuristic_shared_work = false;
     s.root_heuristic_pivot_limit = None;
     s.adaptive_branching = false;
     s.root_solution_diving = false;

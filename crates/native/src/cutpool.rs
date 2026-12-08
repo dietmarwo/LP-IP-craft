@@ -65,6 +65,7 @@ pub(crate) struct Pool {
     pub rounds: u64,
     pub added: u64,
     pub reused: u64,
+    pub stage4_reused: [u64; 2],
     pub expired: u64,
     pub exact_work: u64,
     pub extend_failures: u64,
@@ -259,6 +260,12 @@ impl Pool {
                 let mut entry = self.pending.remove(i);
                 entry.age = 0;
                 self.reused += u64::from(entry.from_root);
+                if let Some(index) = crate::cut_effort::STAGE4
+                    .iter()
+                    .position(|&family| family == entry.row.family)
+                {
+                    self.stage4_reused[index] += u64::from(entry.from_root);
+                }
                 self.active.push(Active {
                     cut: entry,
                     row: first_row + index,
@@ -399,7 +406,7 @@ mod tests {
         let cut = Cut {
             terms: vec![(0, 1.), (1, 1.)],
             rhs: 1.,
-            family: "mir",
+            family: "aggregated_cover",
         };
         let mut pool = Pool::default();
         pool.seed(vec![cut.clone(), cut.clone()]);
@@ -416,5 +423,6 @@ mod tests {
         pool.seed(selected);
         assert!(pool.pending.is_empty());
         assert_eq!((pool.added, pool.reused), (1, 1));
+        assert_eq!(pool.stage4_reused, [0, 1]);
     }
 }

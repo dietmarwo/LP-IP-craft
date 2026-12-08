@@ -49,6 +49,32 @@ incumbent events are omitted from this measure.
 
 ## MIPLIB 2017 transfer panel
 
+The foundation follow-up runner accepts a panel configuration with named
+arms, solve cap and split. `root_only` finishes each checked root relaxation
+and any requested root cut reoptimization before stopping at a pending
+branch. `node_limit` still applies to the whole solve, including root work.
+Root-only components report their own root stages and a checked aggregate
+bound when every component root completes.
+
+Set `root_cut_time_share` to cap the general cut phase against a bounded
+solve. `root_cut_smooth_progress` bases stall detection on certified bounds.
+`zero_half_cuts` tries exact two- and three-row rounding on eligible binary rows.
+`submip_backoff` spaces adaptive RENS and RINS attempts after consecutive
+misses. It schedules on parent search nodes and keeps the existing pivot
+and global limits in force.
+
+The follow-up runner checks each input digest and independently evaluates
+returned candidates. Preserve its raw stage records and compare proof count,
+incumbent coverage, and matched root closure before changing defaults.
+
+`feasibility_jump_sweep` selects the sampled breakpoint search when
+`feasibility_jump` is enabled. The main solve can spend up to one percent
+of its time cap in each root attempt. `preroot_trivial_points` checks
+four deterministic starts and `root_random_rounds` limits sampled LP
+rounding after the root. Candidates from these methods pass the
+original-model check. Sub-MIPs and separately solved components do not
+reuse the main solve's experimental heuristic allowances.
+
 `miplib2017-manifest.json` pins 59 models with optima checked by HiGHS
 1.16.0 within a 1–60 second window. The benchmark-v2 panel has 14 tuning
 and 20 held-out cases. The Easy supplement has 10 tuning and 15 held-out
@@ -101,6 +127,16 @@ The table records the profiles used in the MIPLIB experiments.
 | `probe_path.json` | `highs_search` with transformed path c-MIR and probing-derived affine bounds |
 | `retained_root.json` | `highs_search` with retained root reduced-cost fixing |
 | `combined_methods.json` | `probe_path` with affine GMI, one-sided Farkas repair, scaled parallel columns, and retained root fixing |
+
+Certified-bound stagnation and the 15% root phase are the main stopping
+criteria. The 50-round cap bounds the loop even when the bound keeps
+improving. `root_cut_yield` reports offered, selected, reoptimized, tight
+and priced rows for the five generic separator families. The reoptimized,
+tight and priced counts come from each phase's last accepted LP, before
+slack rows are pruned.
+
+The profiles in this table leave estimated diving disabled. The historical
+results below used the profile versions pinned with each experiment.
 
 `highs_search` was put together from the tuning-split ablations below
 before its test-split run. Its measured runs also set

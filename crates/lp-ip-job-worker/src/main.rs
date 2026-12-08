@@ -4,7 +4,7 @@ use lp_ip_craft::{
     Bounds, CancellationToken, CsrMatrix, Error, Gap, LpIpSolver, Model, ModelData, Options, Sense,
     SolveResult, Status, Tolerances, VariableKind, WarmStart, check,
 };
-use lp_ip_craft_native::{NativeOptions, NativeSolver};
+use lp_ip_craft_native::{IncumbentPolicy, NativeOptions, NativeSolver, Stage3Presolve};
 use optimization_job_api::{
     JobSpec, Result,
     result::{Evidence, ObjectiveBounds, Outcome, objectives_agree},
@@ -123,12 +123,70 @@ struct Payload {
     mip_relative_gap: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mip_absolute_gap: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "require_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    incumbent_policy: Option<PayloadIncumbentPolicy>,
     iteration_limit: u64,
     feasibility_tolerance: f64,
     integrality_tolerance: f64,
     presolve: bool,
+    #[serde(
+        default,
+        deserialize_with = "require_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    stage3_presolve: Option<PayloadStage3Presolve>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    source_binary_cover_cuts: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    aggregated_cover_cuts: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stage5_branching: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stage6_primal_portfolio: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    early_mip_feasibility: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    boolean_feasibility: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stage6_endpoint_learning: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    certified_active_face_repair: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     adaptive_root: bool,
+    #[serde(
+        default,
+        deserialize_with = "require_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    root_incumbent_rounds: Option<usize>,
+    #[serde(
+        default,
+        deserialize_with = "require_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    root_incumbent_fixing: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "require_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    root_incumbent_restart: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "require_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    root_incumbent_presolve_rule: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    checked_start_root_proof: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    root_reduced_cost_conflicts: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    root_reduced_cost_submip: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     integer_equality_presolve: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -137,6 +195,12 @@ struct Payload {
     objective_cutoff_bounds: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     one_sided_mip: bool,
+    #[serde(
+        default,
+        deserialize_with = "require_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    one_sided_mip_fallback: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     large_rational_witness: bool,
     #[serde(default)]
@@ -144,6 +208,41 @@ struct Payload {
     #[serde(default)]
     block_symmetry_bits: usize,
 }
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PayloadIncumbentPolicy {
+    #[default]
+    Certified,
+    Numerical,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+struct PayloadStage3Presolve(Stage3Presolve);
+
+impl TryFrom<String> for PayloadStage3Presolve {
+    type Error = Error;
+
+    fn try_from(value: String) -> std::result::Result<Self, Self::Error> {
+        value.parse().map(Self)
+    }
+}
+
+impl From<PayloadStage3Presolve> for String {
+    fn from(profile: PayloadStage3Presolve) -> Self {
+        profile.0.as_str().into()
+    }
+}
+
+// Omission selects the native default. An explicit value must agree with
+// the discovery schema, which accepts a typed value but no null.
+fn require_present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    value: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(value).map(Some)
+}
+
 /// `lp-ip.evaluate/1`: points to check against the model, without solving.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -168,13 +267,49 @@ impl Payload {
             node_limit: Some(self.node_limit),
             mip_relative_gap: self.mip_relative_gap,
             mip_absolute_gap: self.mip_absolute_gap,
+            incumbent_policy: match self.incumbent_policy.unwrap_or_default() {
+                PayloadIncumbentPolicy::Certified => IncumbentPolicy::Certified,
+                PayloadIncumbentPolicy::Numerical => IncumbentPolicy::Numerical,
+            },
             iteration_limit: Some(self.iteration_limit),
             presolve: self.presolve,
+            stage3_presolve: self
+                .stage3_presolve
+                .map_or(defaults.stage3_presolve, |profile| profile.0),
+            source_binary_cover_cuts: self.source_binary_cover_cuts,
+            aggregated_cover_cuts: self.aggregated_cover_cuts,
+            stage5_branching: self.stage5_branching,
+            stage6_primal_portfolio: self.stage6_primal_portfolio,
+            early_mip_feasibility: self.early_mip_feasibility,
+            boolean_feasibility: self.boolean_feasibility,
+            stage6_endpoint_learning: self.stage6_endpoint_learning,
+            certified_active_face_repair: self.certified_active_face_repair,
             adaptive_root: self.presolve && self.adaptive_root,
+            root_incumbent_rounds: if self.presolve {
+                self.root_incumbent_rounds
+                    .unwrap_or(defaults.root_incumbent_rounds)
+            } else {
+                0
+            },
+            root_incumbent_fixing: self
+                .root_incumbent_fixing
+                .unwrap_or(defaults.root_incumbent_fixing),
+            root_incumbent_restart: self
+                .root_incumbent_restart
+                .unwrap_or(defaults.root_incumbent_restart),
+            root_incumbent_presolve_rule: self
+                .root_incumbent_presolve_rule
+                .unwrap_or(defaults.root_incumbent_presolve_rule),
+            checked_start_root_proof: self.checked_start_root_proof,
+            root_reduced_cost_conflicts: self.presolve && self.root_reduced_cost_conflicts,
+            root_reduced_cost_submip: self.root_reduced_cost_submip,
             integer_equality_presolve: self.presolve && self.integer_equality_presolve,
             integral_slack_reduction: self.presolve && self.integral_slack_reduction,
             objective_cutoff_bounds: self.presolve && self.objective_cutoff_bounds,
             one_sided_mip: self.one_sided_mip,
+            one_sided_mip_fallback: self
+                .one_sided_mip_fallback
+                .unwrap_or(defaults.one_sided_mip_fallback),
             large_rational_witness: self.large_rational_witness,
             block_symmetry_bits: if self.presolve {
                 self.block_symmetry_bits
@@ -1260,14 +1395,21 @@ mod tests {
     }
     #[test]
     fn a_model_outside_the_native_domain_is_an_outcome_not_a_failure() {
-        // Native MIP needs finite bounds; the free continuous column stays free.
+        // Root inference supplies one side of the continuous column. Strict
+        // finite admission still refuses its unresolved upper side.
         let mut free = model("integer");
         free["kinds"] = json!(["integer", "continuous"]);
         free["variable_lower"] = json!([0.0, null]);
         free["variable_upper"] = json!([1.0, null]);
         free["row_lower"] = json!([1.0]);
         free["row_upper"] = json!([null]);
-        let r = solve(&free, |_| {});
+        let admitted = solve(&free, |_| {});
+        assert_eq!(admitted.outcome.termination, "optimal");
+        assert_eq!(admitted.outcome.claim, "numerical_optimum");
+        assert_eq!(admitted.outcome.feasible, Some(true));
+        let r = solve(&free, |s| {
+            s.payload["one_sided_mip_fallback"] = json!(false);
+        });
         assert_eq!(
             (r.outcome.termination.as_str(), r.outcome.claim.as_str()),
             ("unsupported", "none")
@@ -1280,7 +1422,46 @@ mod tests {
         );
         assert!(r.outcome.x.is_none() && r.outcome.feasible.is_none());
         assert_eq!(r.work, work(0, 0, 0));
+        let mut bad = job("0", 1).payload;
+        bad["one_sided_mip_fallback"] = Value::Null;
+        assert!(serde_json::from_value::<Payload>(bad).is_err());
     }
+    #[test]
+    fn incumbent_policy_defaults_to_certified_and_validates_an_explicit_override() {
+        let payload = job("0", 1).payload;
+        let default: Payload = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(default.settings().incumbent_policy.as_str(), "certified");
+        assert!(
+            serde_json::to_value(default)
+                .unwrap()
+                .get("incumbent_policy")
+                .is_none()
+        );
+
+        let mut selected = payload.clone();
+        selected["incumbent_policy"] = json!("numerical");
+        let numerical: Payload = serde_json::from_value(selected).unwrap();
+        assert_eq!(numerical.settings().incumbent_policy.as_str(), "numerical");
+        assert_eq!(
+            serde_json::to_value(numerical).unwrap()["incumbent_policy"],
+            "numerical"
+        );
+
+        for bad in [json!("automatic"), Value::Null, json!(true)] {
+            let mut invalid = payload.clone();
+            invalid["incumbent_policy"] = bad;
+            assert!(serde_json::from_value::<Payload>(invalid).is_err());
+        }
+
+        let r = solve(&model("binary"), |s| {
+            s.payload["incumbent_policy"] = json!("numerical");
+        });
+        assert_eq!(r.outcome.termination, "optimal");
+        assert_eq!(r.outcome.claim, "numerical_optimum");
+        assert_eq!(r.outcome.details["exact_certificate"], false);
+        assert_eq!(option(&r.outcome, "incumbent_policy"), "numerical");
+    }
+
     #[test]
     fn large_rational_witness_is_opt_in() {
         let default = solve(&model("binary"), |_| {});
@@ -1328,6 +1509,116 @@ mod tests {
         );
     }
     #[test]
+    fn stage3_presolve_profiles_round_trip_and_follow_the_master_switch() {
+        let base = job("0", 1).payload;
+        let schema = embedded(SOLVE_PAYLOAD_SCHEMA);
+        let profiles = schema["properties"]["stage3_presolve"]["enum"]
+            .as_array()
+            .unwrap();
+        for value in profiles {
+            let mut selected = base.clone();
+            selected["stage3_presolve"] = value.clone();
+            let parsed: Payload = serde_json::from_value(selected).unwrap();
+            assert_eq!(parsed.settings().stage3_presolve.as_str(), value);
+            assert_eq!(
+                serde_json::to_value(parsed).unwrap()["stage3_presolve"],
+                *value
+            );
+        }
+        for value in [json!(null), json!("unknown"), json!(true)] {
+            let mut invalid = base.clone();
+            invalid["stage3_presolve"] = value;
+            assert!(serde_json::from_value::<Payload>(invalid).is_err());
+        }
+        for (presolve, expected) in [(true, "full"), (false, "off")] {
+            let result = solve(&model("binary"), |spec| {
+                spec.payload["presolve"] = json!(presolve);
+                spec.payload["stage3_presolve"] = json!("full");
+            });
+            assert_eq!(result.outcome.claim, "numerical_optimum");
+            assert_eq!(option(&result.outcome, "stage3_presolve"), expected);
+        }
+    }
+
+    #[test]
+    fn optional_mip_controls_are_reported() {
+        let schema = embedded(SOLVE_PAYLOAD_SCHEMA);
+        let base = job("0", 1).payload;
+        let defaults = serde_json::from_value::<Payload>(base.clone()).unwrap();
+        assert!(!defaults.settings().stage5_branching);
+        assert!(!defaults.settings().stage6_primal_portfolio);
+        assert!(!defaults.settings().stage6_endpoint_learning);
+        assert!(!defaults.settings().checked_start_root_proof);
+        assert!(!defaults.settings().certified_active_face_repair);
+        let encoded = serde_json::to_value(defaults).unwrap();
+        for key in [
+            "stage5_branching",
+            "stage6_primal_portfolio",
+            "stage6_endpoint_learning",
+            "checked_start_root_proof",
+            "certified_active_face_repair",
+        ] {
+            assert_eq!(schema["properties"][key]["type"], "boolean");
+            assert_eq!(schema["properties"][key]["default"], false);
+            assert!(encoded.get(key).is_none());
+            for invalid in [json!(null), json!("true"), json!(1)] {
+                let mut payload = base.clone();
+                payload[key] = invalid;
+                assert!(serde_json::from_value::<Payload>(payload).is_err());
+            }
+            for enabled in [false, true] {
+                let result = solve(&model("binary"), |spec| {
+                    spec.payload["presolve"] = json!(false);
+                    spec.payload[key] = json!(enabled);
+                });
+                assert_eq!(result.outcome.claim, "numerical_optimum");
+                assert_eq!(option(&result.outcome, key), enabled.to_string());
+            }
+        }
+    }
+
+    #[test]
+    fn stage4_cut_options_follow_the_presolve_master_switch() {
+        let schema = embedded(SOLVE_PAYLOAD_SCHEMA);
+        let base = job("0", 1).payload;
+        let defaults = serde_json::from_value::<Payload>(base.clone())
+            .unwrap()
+            .settings();
+        assert!(!defaults.source_binary_cover_cuts && !defaults.aggregated_cover_cuts);
+        for key in ["source_binary_cover_cuts", "aggregated_cover_cuts"] {
+            assert_eq!(schema["properties"][key]["type"], "boolean");
+            let mut active = base.clone();
+            active["presolve"] = json!(false);
+            active[key] = json!(true);
+            let parsed: Payload = serde_json::from_value(active.clone()).unwrap();
+            let settings = parsed.settings();
+            assert_eq!(
+                settings.source_binary_cover_cuts,
+                key == "source_binary_cover_cuts"
+            );
+            assert_eq!(
+                settings.aggregated_cover_cuts,
+                key == "aggregated_cover_cuts"
+            );
+            assert_eq!(serde_json::to_value(parsed).unwrap()[key], json!(true));
+            for presolve in [true, false] {
+                let result = solve(&model("binary"), |spec| {
+                    spec.payload["presolve"] = json!(presolve);
+                    spec.payload[key] = json!(true);
+                });
+                assert_eq!(
+                    option(&result.outcome, key),
+                    if presolve { "true" } else { "false" }
+                );
+            }
+            for invalid in [json!(null), json!("true")] {
+                active[key] = invalid;
+                assert!(serde_json::from_value::<Payload>(active.clone()).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn experimental_root_options_follow_the_master_switch() {
         let mut p: Payload = serde_json::from_value(job("0", 1).payload).unwrap();
         assert!(!p.adaptive_root && !p.integer_equality_presolve);
@@ -1336,6 +1627,48 @@ mod tests {
         assert!(p.settings().adaptive_root && p.settings().integer_equality_presolve);
         p.presolve = false;
         assert!(!p.settings().adaptive_root && !p.settings().integer_equality_presolve);
+    }
+    #[test]
+    fn incumbent_root_controls_decode_with_independent_ablations() {
+        let base = job("0", 1).payload;
+        let omitted = serde_json::from_value::<Payload>(base.clone()).unwrap();
+        let default = omitted.settings();
+        assert!(
+            serde_json::to_value(omitted)
+                .unwrap()
+                .get("root_incumbent_rounds")
+                .is_none()
+        );
+        assert_eq!(default.root_incumbent_rounds, 0);
+        assert!(default.root_incumbent_fixing && default.root_incumbent_restart);
+        assert!(default.root_incumbent_presolve_rule);
+        assert!(!default.root_reduced_cost_conflicts && !default.root_reduced_cost_submip);
+
+        let mut payload = base;
+        payload["root_incumbent_rounds"] = json!(4);
+        payload["root_incumbent_fixing"] = json!(false);
+        payload["root_incumbent_restart"] = json!(false);
+        payload["root_incumbent_presolve_rule"] = json!(false);
+        payload["root_reduced_cost_conflicts"] = json!(true);
+        payload["root_reduced_cost_submip"] = json!(true);
+        let enabled = serde_json::from_value::<Payload>(payload.clone())
+            .unwrap()
+            .settings();
+        enabled.validate().unwrap();
+        assert_eq!(enabled.root_incumbent_rounds, 4);
+        assert!(!enabled.root_incumbent_fixing && !enabled.root_incumbent_restart);
+        assert!(!enabled.root_incumbent_presolve_rule);
+        assert!(enabled.root_reduced_cost_conflicts && enabled.root_reduced_cost_submip);
+
+        payload["presolve"] = json!(false);
+        let off = serde_json::from_value::<Payload>(payload.clone())
+            .unwrap()
+            .settings();
+        assert_eq!(off.root_incumbent_rounds, 0);
+        assert!(!off.root_reduced_cost_conflicts);
+        assert!(off.root_reduced_cost_submip);
+        payload["root_incumbent_restart"] = Value::Null;
+        assert!(serde_json::from_value::<Payload>(payload).is_err());
     }
     #[test]
     fn null_upper_bound_with_opt_in_is_solved_by_the_worker() {

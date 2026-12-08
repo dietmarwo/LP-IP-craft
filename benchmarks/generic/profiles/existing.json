@@ -8,7 +8,5 @@
   "feasibility_jump": true,
   "reliability_branching": true,
   "reliability_threshold": 8,
-  "cutoff_pseudocosts": true,
-  "estimated_diving": true,
-  "dive_node_limit": 100
+  "cutoff_pseudocosts": true
 }

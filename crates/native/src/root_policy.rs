@@ -20,6 +20,7 @@ impl Policy {
             || settings.root_heuristics
             || settings.root_reduced_cost_submip
             || settings.mixed_integer_cover_cuts
+            || settings.zero_half_cuts
             || settings.packing_root
             || settings.packing_neighborhoods > 0
             || settings.packing_cuts

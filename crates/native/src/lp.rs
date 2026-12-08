@@ -21,6 +21,8 @@
 //! Optima are declared on primal and dual values recomputed from scratch
 //! (after a refactorization for cold solves); callers check them again.
 
+#[cfg(feature = "simplex-ab")]
+mod simplex_ab;
 use crate::Budget;
 use crate::lu::{FactorError, Lu};
 use lp_ip_craft::{Duals, Error, Model, Result, Sense, Status};
@@ -49,6 +51,7 @@ pub(crate) struct Controls {
     pub threads: usize,
     pub pivot_tolerance: f64,
     pub refactor_interval: usize,
+    pub basis_restore_update_limit: usize,
     pub adaptive_refactor: bool,
     pub basis_update: crate::BasisUpdate,
     pub factor_pivot_search: usize,
@@ -84,6 +87,7 @@ pub(crate) struct Stats {
     pub bound_flips: u64,
     pub repairs: u64,
     pub restores: u64,
+    pub warm_restores: u64,
     pub perturbations: u64,
     /// Entering columns whose cost was shifted to make their reduced cost zero.
     pub cost_shifts: u64,
@@ -194,6 +198,10 @@ pub(crate) struct Lp {
     ray: Option<Vec<f64>>,
     recession: Option<Vec<f64>>,
     iteration_guard: u64,
+    #[cfg(feature = "simplex-ab")]
+    reference: Option<Box<dyn crate::simplex_ab::Engine>>,
+    #[cfg(feature = "simplex-ab")]
+    reference_polish: bool,
     pub stats: Stats,
 }
 
@@ -203,6 +211,28 @@ fn pow2(v: f64) -> f64 {
 }
 
 impl Lp {
+    /// Change the signs of the already scaled binary projection costs.
+    /// The basis matrix is unchanged, but its dual solution must be recomputed.
+    pub(crate) fn retarget_binary_projection(
+        &mut self,
+        columns: &[usize],
+        target: &[f64],
+        weights: Option<&[f64]>,
+    ) {
+        for (i, &j) in columns.iter().enumerate() {
+            let k = self.col_of[j];
+            debug_assert!(k != NIL && self.cost0[k] != 0. && [0., 1.].contains(&target[j]));
+            let magnitude = weights.map_or(self.cost0[k].abs(), |w| {
+                w[i] * self.col_scale[k] / self.cost_scale
+            });
+            self.cost0[k] = magnitude.copysign(0.5 - target[j]);
+        }
+        self.cost.clone_from(&self.cost0);
+        self.perturbed = false;
+        self.dual_stale = true;
+        self.price_dirty.fill(true);
+    }
+
     /// Builds the scaled LP over the rows with `keep_rows[i]` and columns
     /// with `keep_cols[j]` and the model's variable bounds, with a logical
     /// (slack) starting basis. Dropped columns must be fixed (`l = u`); their
@@ -381,6 +411,10 @@ impl Lp {
             ray: None,
             recession: None,
             iteration_guard: 50 * (n + m) as u64 + 10_000,
+            #[cfg(feature = "simplex-ab")]
+            reference: None,
+            #[cfg(feature = "simplex-ab")]
+            reference_polish: false,
             stats: Stats::default(),
         };
         lp.set_bounds(&model.variables().lower, &model.variables().upper)?;
@@ -500,12 +534,16 @@ impl Lp {
 
     fn assign_bounds(&mut self, j: usize, l: f64, u: f64) {
         if l != self.lower[j] || u != self.upper[j] {
-            self.price_dirty.fill(true);
             self.lower[j] = l;
             self.upper[j] = u;
-            if self.state[j] != State::Basic {
+            if self.state[j] == State::Basic {
+                self.price_dirty.fill(true);
+            } else {
                 self.state[j] = self.valid_state(j, self.state[j]);
-                self.primal_stale = true;
+                // The inactive bound never enters the basis right-hand side.
+                // A changed active value invalidates both primal and pricing
+                // state during recompute_primal.
+                self.primal_stale |= self.value(j) != self.x[j];
             }
         }
     }
@@ -533,7 +571,15 @@ impl Lp {
             *tolerance = (*tolerance * 0.01).max(1e-13).min(*tolerance);
         }
         self.lu = None;
+        #[cfg(feature = "simplex-ab")]
+        {
+            self.reference_polish = true;
+        }
         let result = self.solve(budget, true);
+        #[cfg(feature = "simplex-ab")]
+        {
+            self.reference_polish = false;
+        }
         self.ptol = primal;
         self.dtol = dual;
         result
@@ -561,6 +607,91 @@ impl Lp {
         self.basis_id = None;
     }
 
+    #[cfg(feature = "decision-capture")]
+    pub(crate) fn decision_basis_json(&self) -> String {
+        let states: Vec<_> = self
+            .state
+            .iter()
+            .map(|state| match state {
+                State::Basic => "basic",
+                State::Lower => "lower",
+                State::Upper => "upper",
+                State::Zero => "zero",
+            })
+            .collect();
+        format!("{{\"basic\":{:?},\"states\":{:?}}}", self.basic, states)
+    }
+
+    /// Load compatible external row and column statuses for a matched replay.
+    #[cfg(feature = "decision-capture")]
+    pub(crate) fn decision_import_basis(
+        &mut self,
+        statuses: &[usize],
+        pricing: Option<(&[usize], &[f64])>,
+    ) -> Result<()> {
+        if statuses.len() != self.n + self.m {
+            return Err(crate::Error::InvalidInput(
+                "basis dimension mismatch".into(),
+            ));
+        }
+        let mut basic = Vec::new();
+        let mut state = Vec::with_capacity(statuses.len());
+        for (j, &status) in statuses.iter().enumerate() {
+            let preferred = match status {
+                0 => State::Lower,
+                1 => State::Basic,
+                2 => State::Upper,
+                3 => State::Zero,
+                _ => {
+                    return Err(crate::Error::InvalidInput(
+                        "ambiguous external basis side".into(),
+                    ));
+                }
+            };
+            if preferred == State::Basic {
+                basic.push(j);
+                state.push(preferred);
+            } else {
+                let actual = self.valid_state(j, preferred);
+                if actual != preferred && self.lower[j] != self.upper[j] {
+                    return Err(crate::Error::InvalidInput(
+                        "basis selects unavailable side".into(),
+                    ));
+                }
+                state.push(actual);
+            }
+        }
+        if basic.len() != self.m {
+            return Err(crate::Error::InvalidInput(
+                "external basis rank dimension mismatch".into(),
+            ));
+        }
+        let weight = if let Some((order, weights)) = pricing {
+            let mut unordered = order.to_vec();
+            unordered.sort_unstable();
+            if unordered != basic
+                || weights.len() != self.m
+                || weights.iter().any(|&w| !w.is_finite() || w <= 0.)
+            {
+                return Err(crate::Error::InvalidInput(
+                    "invalid external pricing state".into(),
+                ));
+            }
+            basic = order.to_vec();
+            weights.to_vec()
+        } else {
+            vec![1.; self.m]
+        };
+        self.next_id += 1;
+        self.restore(&Basis {
+            id: self.next_id,
+            basic,
+            state,
+            weight,
+        });
+        Ok(())
+    }
+
     /// Captures the current basis; [`Lp::matches`] holds until the next solve.
     pub fn snapshot(&mut self) -> Basis {
         self.next_id += 1;
@@ -583,7 +714,7 @@ impl Lp {
         self.basis_id == Some(basis.id)
     }
 
-    /// Reinstates a snapshot; the next solve refactorizes it.
+    /// Reinstates a snapshot by stable updates or a fresh factorization.
     pub fn restore(&mut self, basis: &Basis) {
         if basis.basic.len() < self.m {
             let mut extended = Basis {
@@ -606,6 +737,7 @@ impl Lp {
         self.stats.restores += 1;
         self.basis_id = Some(basis.id);
         if self.lu.is_some() && self.restore_by_updates(basis) {
+            self.stats.warm_restores += 1;
             return;
         }
         self.basic.clone_from(&basis.basic);
@@ -631,7 +763,7 @@ impl Lp {
         let mut pending: Vec<usize> = (0..self.m)
             .filter(|&p| self.basic[p] != basis.basic[p])
             .collect();
-        if pending.len() > room.min(16) {
+        if pending.len() > room.min(self.controls.basis_restore_update_limit) {
             return false;
         }
         while !pending.is_empty() {
@@ -1696,6 +1828,26 @@ impl Lp {
                     return Ok(Outcome::Failure);
                 }
             }
+            #[cfg(feature = "work-budget")]
+            if !crate::work_budget::pivot() {
+                return Ok(Outcome::Stopped(
+                    budget.stop().unwrap_or(Status::IterationLimit),
+                ));
+            }
+            #[cfg(feature = "decision-capture")]
+            if *iterations < 8 && std::env::var_os("LPIP_SERIAL_LP_PIVOTS").is_some() {
+                use crate::decision_capture::{hex, write};
+                write(
+                    "serial_dual_pivot",
+                    format!(
+                        "\"position\":{r},\"leaving\":{p},\"entering\":{q},\"weight\":{},\"violation\":{},\"alpha\":{},\"theta_dual\":{}",
+                        hex(self.weight[r]),
+                        hex(infeasibility),
+                        hex(from_row),
+                        hex(theta),
+                    ),
+                );
+            }
             self.stats.degenerate_pivots += u64::from(theta == 0.);
             streak = if theta == 0.0 { streak + 1 } else { 0 };
             self.pivot(r, q, theta, s, to_upper);
@@ -1867,6 +2019,10 @@ impl Lp {
     }
 
     pub fn tableau_weights(&mut self, model: &Model, basis_row: usize) -> Option<Vec<f64>> {
+        #[cfg(feature = "simplex-ab")]
+        if self.reference.is_some() {
+            return self.reference_weights(model, basis_row);
+        }
         let mut rho = vec![0.; self.m];
         rho[basis_row] = 1.;
         let mut index = Vec::new();
@@ -1911,6 +2067,7 @@ impl Lp {
         next.stats = self.stats;
         Ok(next)
     }
+
     /// Rebuild after rows have been deleted. The old combinatorial basis
     /// refers to row positions in the old LP, so start with its logicals.
     pub fn rebuild_rows(&self, model: &Model, keep_rows: &[bool]) -> Result<Self> {
@@ -2029,11 +2186,41 @@ impl Lp {
         fresh_optimum: bool,
         cutoff: Option<&mut Cutoff<'_>>,
     ) -> Result<Status> {
+        #[cfg(feature = "simplex-ab")]
+        if crate::simplex_ab::active() {
+            let started = std::time::Instant::now();
+            let before = budget.pivots;
+            let result = self.solve_kernel(budget, fresh_optimum, cutoff);
+            crate::simplex_ab::record(started, budget.pivots - before, false);
+            return result;
+        }
+        self.solve_kernel(budget, fresh_optimum, cutoff)
+    }
+
+    fn solve_kernel(
+        &mut self,
+        budget: &mut Budget<'_>,
+        fresh_optimum: bool,
+        cutoff: Option<&mut Cutoff<'_>>,
+    ) -> Result<Status> {
         self.ray = None;
         self.recession = None;
         self.basis_id = None;
         if let Some(s) = budget.stop() {
             return Ok(s);
+        }
+        #[cfg(feature = "work-budget")]
+        if !crate::work_budget::heuristic_lp() {
+            return Ok(budget.stop().unwrap_or(Status::IterationLimit));
+        }
+        #[cfg(feature = "simplex-ab")]
+        if let Some(factory) = crate::simplex_ab::factory() {
+            if cutoff.is_some() {
+                return Err(Error::Backend(
+                    "comparison LP requires full reoptimization".into(),
+                ));
+            }
+            return self.solve_reference(factory, budget);
         }
         let perturb_cold = self.controls.cold_start_perturbation
             && fresh_optimum
@@ -2253,11 +2440,63 @@ mod tests {
     use crate::NativeOptions;
     use lp_ip_craft::*;
 
+    #[test]
+    fn binary_projection_retargets_costs_on_a_warm_basis() {
+        let model = Model::new(lp_ip_craft::ModelData {
+            sense: Sense::Minimize,
+            objective: vec![1., -1.],
+            objective_offset: 0.,
+            variables: lp_ip_craft::Bounds::new(vec![0.; 2], vec![1.; 2]),
+            kinds: vec![VariableKind::Continuous; 2],
+            matrix: lp_ip_craft::CsrMatrix::from_dense(1, 2, &[1., 1.]).unwrap(),
+            rows: lp_ip_craft::Bounds::new(vec![1.], vec![1.]),
+        })
+        .unwrap();
+        let mut lp = Lp::new(&model, &[true], &[true; 2], controls()).unwrap();
+        let mut budget = Budget {
+            start: crate::Instant::now(),
+            settings: &crate::NativeOptions::default(),
+            cancel: &lp_ip_craft::CancellationToken::default(),
+            pivots: 0,
+        };
+        assert_eq!(lp.solve(&mut budget, true).unwrap(), Status::Optimal);
+        assert_eq!(lp.point(), [0., 1.]);
+        lp.retarget_binary_projection(&[0, 1], &[1., 0.], None);
+        assert_eq!(lp.solve(&mut budget, false).unwrap(), Status::Optimal);
+        assert_eq!(lp.point(), [1., 0.]);
+    }
+
+    #[test]
+    fn changing_an_inactive_nonbasic_bound_preserves_the_warm_primal() {
+        let model = Model::new(lp_ip_craft::ModelData {
+            sense: Sense::Minimize,
+            objective: vec![1.],
+            objective_offset: 0.,
+            variables: lp_ip_craft::Bounds::new(vec![0.], vec![10.]),
+            kinds: vec![VariableKind::Continuous],
+            matrix: lp_ip_craft::CsrMatrix::from_dense(1, 1, &[1.]).unwrap(),
+            rows: lp_ip_craft::Bounds::new(vec![f64::NEG_INFINITY], vec![4.]),
+        })
+        .unwrap();
+        let (status, mut lp) = solve(&model);
+        assert_eq!(status, Status::Optimal);
+        assert_eq!(lp.point(), [0.]);
+        assert!(!lp.primal_stale);
+
+        lp.set_bound(0, 0., 8.).unwrap();
+        assert!(!lp.primal_stale);
+        lp.set_bound(0, 1., 8.).unwrap();
+        assert!(lp.primal_stale);
+        lp.compute_primal();
+        assert_eq!(lp.point(), [1.]);
+    }
+
     fn controls() -> Controls {
         Controls {
             threads: 1,
             pivot_tolerance: 1e-9,
             refactor_interval: 16,
+            basis_restore_update_limit: 16,
             adaptive_refactor: true,
             basis_update: crate::BasisUpdate::ForrestTomlin,
             factor_pivot_search: 4,
@@ -2336,6 +2575,50 @@ mod tests {
         );
         assert!(!lp.perturbed);
         assert_eq!(lp.point(), vec![10.]);
+    }
+
+    #[test]
+    fn wider_snapshot_restore_reuses_the_lu_and_preserves_the_relaxation() {
+        let n = 20;
+        let coefficients: Vec<_> = (0..n * n).map(|k| f64::from(k / n == k % n)).collect();
+        let model = Model::new(ModelData {
+            sense: Sense::Maximize,
+            objective: vec![1.; n],
+            objective_offset: 0.,
+            variables: Bounds::new(vec![0.; n], vec![2.; n]),
+            kinds: vec![VariableKind::Continuous; n],
+            matrix: CsrMatrix::from_dense(n, n, &coefficients).unwrap(),
+            rows: Bounds::new(vec![f64::NEG_INFINITY; n], vec![1.; n]),
+        })
+        .unwrap();
+        let snapshot = Basis {
+            id: 17,
+            basic: (0..n).collect(),
+            state: vec![State::Basic; n]
+                .into_iter()
+                .chain(vec![State::Upper; n])
+                .collect(),
+            weight: vec![1.; n],
+        };
+        let settings = NativeOptions::default();
+        let cancel = CancellationToken::default();
+        for (limit, warm) in [(16, 0), (32, 1)] {
+            let mut controls = controls();
+            controls.refactor_interval = 128;
+            controls.basis_restore_update_limit = limit;
+            let mut lp = Lp::new(&model, &[true; 20], &[true; 20], controls).unwrap();
+            lp.refactor().unwrap();
+            lp.restore(&snapshot);
+            assert_eq!(lp.stats.warm_restores, warm);
+            let mut budget = Budget {
+                start: std::time::Instant::now(),
+                settings: &settings,
+                cancel: &cancel,
+                pivots: 0,
+            };
+            assert_eq!(lp.solve(&mut budget, false).unwrap(), Status::Optimal);
+            assert_eq!(lp.point(), vec![1.; n]);
+        }
     }
 
     #[test]
