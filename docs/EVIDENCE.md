@@ -264,3 +264,14 @@ committed in full under
 They cover the four frozen models, the captured decision records, SCIP's
 exact results with their VIPR certificate checks, and the verdicts. CI
 rechecks the verdicts from the committed files.
+
+## MIPLIB 2017 cold primal qualification (December 2026)
+
+The 702 run records, frozen settings, input digests and scoring scripts of
+the [qualification](miplib2017-cold-primal/README.md) ship in
+`qualification-evidence.zip`, SHA-256
+`712cfc97d621bf55d04190dd296c22631ac967ae8588d85fe4e7a68dca9e899f`.
+[`evidence-miplib2017-cold-primal.sha256`](evidence-miplib2017-cold-primal.sha256)
+lists that hash and the hash of every file in the archive. From the extracted
+archive, `python3 scripts/summary.py . --strict` reproduces its
+`summary.json` byte for byte.

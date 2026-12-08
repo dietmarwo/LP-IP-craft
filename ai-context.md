@@ -135,7 +135,12 @@ Prefer another tool when:
   on some wide LPs, and proved more of the public MIPs
   ([0.21](docs/robustness-wide-cert/RESULTS.md#remaining-deficiencies),
   [0.27](docs/ripsolve-027/RESULTS.md#timings-and-limits)); it varies by
-  model, so measure on the user's models;
+  model, so measure on the user's models. On general MIPs the gap is large:
+  on a 59-model MIPLIB 2017 panel at 60 seconds, HiGHS 1.16.0 proved 53
+  models and the native solver 16, even with the experimental general-MIP
+  options of the unreleased tree
+  ([qualification](docs/miplib2017-cold-primal/README.md)). Those options are
+  frozen; further general-MIP work is planned from an exact Rust port of HiGHS;
 - the application needs exact rational optimality or infeasibility
   certificates: statuses are numerical, and the bounded rational witness
   covers only incumbent feasibility;

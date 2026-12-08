@@ -13,6 +13,13 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+The general-MIP options added below are experimental and frozen at their
+measured profile. On the 59-model MIPLIB 2017 panel at 60 seconds the native
+solver proves 16 models in all three repeats, pinned HiGHS 1.16.0 proves 53
+([qualification](docs/miplib2017-cold-primal/README.md)). Further general-MIP
+presolve, root and search work is planned from an exact Rust port of HiGHS
+rather than from more heuristics in this crate.
+
 ### Changed
 
 - Feasibility Jump maintains improving endpoint moves on mixed, constant-cost
