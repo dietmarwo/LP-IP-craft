@@ -1,0 +1,414 @@
+//! Single-threaded LP simplex through a pinned revision of highs-rust.
+//! The adapter checks returned primal points and LP optimality in original
+//! model units. Conservative LP bounds are computed from the row duals.
+#![forbid(unsafe_code)]
+
+mod convert;
+mod guard;
+
+/// Serial node-LP engine for the native comparison harness.
+#[cfg(feature = "simplex-ab")]
+pub mod simplex_ab;
+
+use guard::guarded;
+
+use std::rc::Rc;
+use std::time::Instant;
+
+use highs_rust::highs::Highs;
+use highs_rust::lp_data::hconst::{HighsModelStatus, K_CALLBACK_SIMPLEX_INTERRUPT};
+use highs_rust::lp_data::highs_status::HighsStatus;
+use highs_rust::lp_data::hstruct::HighsSolution;
+use highs_rust::util::highs_int::HighsInt;
+use lp_ip_craft::{
+    BackendReport, CancellationToken, Duals, Error, LpIpSolver, Model, Options, Result,
+    SolveResult, StartStatus, Status, WarmStart, check, safe_dual_bound,
+};
+
+/// Identify the solver and exact source revision used by the adapter.
+pub const VERSION: &str = "1.16.1+eb022380480f925e1c4330c68eedae0b9391b467";
+
+/// Opt-in serial, presolve-off solver for continuous linear models.
+#[derive(Clone, Debug, Default)]
+pub struct HighsRustSolver {
+    /// Cooperative solve limit in seconds. Zero requests an immediate stop.
+    pub time_limit_seconds: Option<f64>,
+    /// Maximum number of simplex pivots, up to the pinned port's HighsInt limit.
+    pub iteration_limit: Option<u64>,
+}
+
+impl LpIpSolver for HighsRustSolver {
+    fn solve(
+        &mut self,
+        model: &Model,
+        options: &Options,
+        start: Option<&WarmStart>,
+        cancel: &CancellationToken,
+    ) -> Result<SolveResult> {
+        self.run(model, options, start, cancel, "off")
+    }
+}
+
+impl HighsRustSolver {
+    fn run(
+        &self,
+        model: &Model,
+        options: &Options,
+        start: Option<&WarmStart>,
+        cancel: &CancellationToken,
+        presolve: &str,
+    ) -> Result<SolveResult> {
+        options.validate()?;
+        if let Some(start) = start {
+            if start.primal.len() != model.n() || start.primal.iter().any(|x| !x.is_finite()) {
+                return Err(Error::InvalidInput(
+                    "highs-rust: start must contain one finite value per column".into(),
+                ));
+            }
+        }
+        if self
+            .time_limit_seconds
+            .is_some_and(|s| !s.is_finite() || s < 0.0)
+        {
+            return Err(Error::InvalidInput(
+                "highs-rust: time limit must be finite and nonnegative".into(),
+            ));
+        }
+        let iteration_limit = self
+            .iteration_limit
+            .map(HighsInt::try_from)
+            .transpose()
+            .map_err(|_| {
+                Error::InvalidInput("highs-rust: iteration limit exceeds HighsInt".into())
+            })?;
+        if model.is_mip() || options.threads != 1 {
+            let what = if model.is_mip() {
+                "MIP is Phase 11"
+            } else {
+                "only one thread is supported"
+            };
+            return Err(Error::Unsupported(format!("highs-rust: {what}")));
+        }
+
+        let began = Instant::now();
+        let mut report = BackendReport::new("highs-rust");
+        report.version = Some(VERSION.into());
+        if cancel.is_cancelled() {
+            return Ok(SolveResult::empty(
+                Status::Cancelled,
+                "cancelled before setup",
+                report,
+            ));
+        }
+        let tolerance = options.tolerances.feasibility;
+        // HiGHS enforces its own floor. Keep the requested tolerance for the
+        // independent tests even if the engine cannot run that tightly.
+        let engine_tolerance = tolerance.max(1e-10);
+        let mut highs = guarded(|| {
+            let lp = convert::to_highs_lp(model)?;
+            let limits = lp
+                .col_lower_
+                .iter()
+                .chain(&lp.col_upper_)
+                .chain(&lp.row_lower_)
+                .chain(&lp.row_upper_);
+            if limits.into_iter().any(|v| v.is_finite() && v.abs() >= 1e20)
+                || lp.col_cost_.iter().any(|v| v.abs() >= 1e20)
+            {
+                return Err(Error::Unsupported(
+                    "highs-rust: finite bound or cost reaches HiGHS's infinity threshold".into(),
+                ));
+            }
+            let mut highs = Highs::new();
+            for (key, value) in [("presolve", presolve), ("solver", "simplex")] {
+                record(
+                    &mut report,
+                    key,
+                    value,
+                    highs.set_option_value_string(key, value),
+                )?;
+            }
+            record(
+                &mut report,
+                "threads",
+                1,
+                highs.set_option_value_int("threads", 1),
+            )?;
+            record(
+                &mut report,
+                "simplex_strategy",
+                1,
+                highs.set_option_value_int("simplex_strategy", 1),
+            )?;
+            record(
+                &mut report,
+                "output_flag",
+                false,
+                highs.set_option_value_bool("output_flag", false),
+            )?;
+            for key in ["primal_feasibility_tolerance", "dual_feasibility_tolerance"] {
+                record(
+                    &mut report,
+                    key,
+                    engine_tolerance,
+                    highs.set_option_value_double(key, engine_tolerance),
+                )?;
+            }
+            if let Some(seconds) = self.time_limit_seconds {
+                record(
+                    &mut report,
+                    "time_limit",
+                    seconds,
+                    highs.set_option_value_double("time_limit", seconds),
+                )?;
+            }
+            if let Some(limit) = iteration_limit {
+                record(
+                    &mut report,
+                    "simplex_iteration_limit",
+                    limit,
+                    highs.set_option_value_int("simplex_iteration_limit", limit),
+                )?;
+            }
+            let nonzeros = lp
+                .a_matrix_
+                .value_
+                .iter()
+                .filter(|&&value| value != 0.0)
+                .count();
+            require_ok(highs.pass_model_lp(lp), "pass model")?;
+            if highs.get_num_nz() as usize != nonzeros {
+                return Err(Error::Unsupported(
+                    "highs-rust: HiGHS removed nonzero matrix coefficients during model admission"
+                        .into(),
+                ));
+            }
+            if let Some(start) = start {
+                let status = highs.set_solution(&HighsSolution {
+                    col_value: start.primal.clone(),
+                    ..HighsSolution::default()
+                });
+                report.start_status = if status == HighsStatus::Error {
+                    StartStatus::Rejected
+                } else {
+                    StartStatus::Submitted
+                };
+            }
+            interrupt(&mut highs, cancel)?;
+            Ok(highs)
+        })?;
+        report.conversion_seconds = began.elapsed().as_secs_f64();
+
+        let run_started = Instant::now();
+        let (raw, run_status, iterations) = guarded(|| {
+            let status = highs.run();
+            Ok((
+                *highs.get_model_status(),
+                status,
+                highs.get_info().simplex_iteration_count,
+            ))
+        })?;
+        report.solve_seconds = run_started.elapsed().as_secs_f64();
+        report.raw_status = Some(format!("{raw:?}"));
+        let status = map_status(raw, run_status);
+
+        let check_started = Instant::now();
+        let mut result = SolveResult::empty(status, format!("highs-rust: {raw:?}"), report);
+        result.iterations = u64::try_from(iterations).unwrap_or(0);
+        check_solution(model, options, highs.get_solution(), &mut result);
+        result.backend.check_seconds = check_started.elapsed().as_secs_f64();
+        result.backend.total_seconds = began.elapsed().as_secs_f64();
+        result.backend.time_budget_exceeded = self
+            .time_limit_seconds
+            .is_some_and(|limit| result.backend.solve_seconds > limit);
+        Ok(result)
+    }
+}
+
+pub(crate) fn interrupt(highs: &mut Highs, cancel: &CancellationToken) -> Result<()> {
+    let cancel = cancel.clone();
+    require_ok(
+        highs.set_callback(Some(Rc::new(move |_, _, _, input| {
+            input.user_interrupt = cancel.is_cancelled();
+        }))),
+        "set simplex callback",
+    )?;
+    require_ok(
+        highs.start_callback(K_CALLBACK_SIMPLEX_INTERRUPT),
+        "start simplex callback",
+    )
+}
+
+fn record(
+    report: &mut BackendReport,
+    key: &str,
+    value: impl ToString,
+    status: HighsStatus,
+) -> Result<()> {
+    require_ok(status, key)?;
+    report
+        .effective_options
+        .push((key.into(), value.to_string()));
+    Ok(())
+}
+
+pub(crate) fn require_ok(status: HighsStatus, operation: &str) -> Result<()> {
+    if status == HighsStatus::Error {
+        Err(Error::Backend(format!(
+            "highs-rust: {operation} returned {status:?}"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn map_status(raw: HighsModelStatus, call: HighsStatus) -> Status {
+    use HighsModelStatus as H;
+    match raw {
+        H::Interrupt | H::HighsInterrupt => Status::Cancelled,
+        H::TimeLimit => Status::TimeLimit,
+        H::IterationLimit => Status::IterationLimit,
+        H::MemoryLimit => Status::MemoryLimit,
+        _ if call == HighsStatus::Error => Status::NumericalFailure,
+        H::Optimal | H::ModelEmpty => Status::Optimal,
+        H::Infeasible => Status::Infeasible,
+        H::Unbounded => Status::Unbounded,
+        H::UnboundedOrInfeasible => Status::InfeasibleOrUnbounded,
+        H::ObjectiveBound | H::ObjectiveTarget => Status::ObjectiveLimit,
+        H::SolutionLimit => Status::SolutionLimit,
+        H::LoadError | H::ModelError | H::PresolveError | H::SolveError | H::PostsolveError => {
+            Status::NumericalFailure
+        }
+        H::Unknown | H::Notset => Status::Unknown,
+    }
+}
+
+fn check_solution(
+    model: &Model,
+    options: &Options,
+    solution: &HighsSolution,
+    result: &mut SolveResult,
+) {
+    if matches!(
+        result.status,
+        Status::Infeasible | Status::InfeasibleOrUnbounded | Status::NumericalFailure
+    ) {
+        return;
+    }
+    if solution.dual_valid {
+        let duals = Duals {
+            row_duals: solution.row_dual.clone(),
+            reduced_costs: solution.col_dual.clone(),
+        };
+        if let Ok(bound) = safe_dual_bound(model, &duals.row_duals) {
+            result.best_bound = bound.bound;
+            if duals.reduced_costs.len() == model.n()
+                && duals.reduced_costs.iter().all(|v| v.is_finite())
+            {
+                result.duals = Some(duals);
+            }
+        }
+    }
+    if solution.value_valid {
+        match check::evaluate(model, &solution.col_value, &options.tolerances) {
+            Ok(eval) if eval.feasible_candidate => {
+                result.candidate = Some(solution.col_value.clone());
+                result.evaluation = Some(eval);
+            }
+            Ok(eval) => result.message.push_str(&format!(
+                "; original-model primal violation {}",
+                eval.primal_violation,
+            )),
+            Err(error) => result
+                .message
+                .push_str(&format!("; original-model check: {error}")),
+        }
+    }
+    if result.status == Status::Optimal {
+        let residuals = result
+            .candidate
+            .as_deref()
+            .zip(result.duals.as_ref())
+            .and_then(|(point, duals)| check::lp_residuals(model, point, duals).ok());
+        let tolerance = options.tolerances.feasibility;
+        let scale = model
+            .objective()
+            .iter()
+            .fold(1_f64, |scale, c| scale.max(c.abs()));
+        // Use the native solver's checks: original primal feasibility, scaled
+        // stationarity and dual signs, and the relative primal-dual gap.
+        if !residuals.is_some_and(|r| {
+            r.primal <= tolerance
+                && r.stationarity <= tolerance * scale
+                && r.dual_sign <= tolerance * scale
+                && r.duality_gap <= tolerance
+        }) {
+            result.status = Status::NumericalFailure;
+            result.message.push_str(&format!(
+                "; independent LP optimality check failed: {residuals:?}"
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lp_ip_craft::{Bounds, CsrMatrix, ModelData, Sense, VariableKind};
+
+    #[test]
+    fn simplex_callback_observes_cancellation_after_setup() {
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![-3., -2.],
+            objective_offset: 0.,
+            variables: Bounds::non_negative(2),
+            kinds: vec![VariableKind::Continuous; 2],
+            matrix: CsrMatrix::from_dense(1, 2, &[1., 2.]).unwrap(),
+            rows: Bounds::new(vec![0.], vec![3.]),
+        })
+        .unwrap();
+        let token = CancellationToken::default();
+        let mut highs = Highs::new();
+        require_ok(highs.set_option_value_bool("output_flag", false), "output").unwrap();
+        require_ok(highs.set_option_value_string("presolve", "off"), "presolve").unwrap();
+        require_ok(highs.set_option_value_string("solver", "simplex"), "solver").unwrap();
+        require_ok(highs.set_option_value_int("threads", 1), "threads").unwrap();
+        require_ok(
+            highs.pass_model_lp(convert::to_highs_lp(&model).unwrap()),
+            "model",
+        )
+        .unwrap();
+        interrupt(&mut highs, &token).unwrap();
+
+        token.cancel();
+        let status = guarded(|| {
+            let call = highs.run();
+            Ok(map_status(*highs.get_model_status(), call))
+        })
+        .unwrap();
+        assert_eq!(status, Status::Cancelled);
+    }
+
+    #[test]
+    fn forced_presolve_is_unsupported() {
+        let model = Model::new(ModelData {
+            sense: Sense::Minimize,
+            objective: vec![1.],
+            objective_offset: 0.,
+            variables: Bounds::non_negative(1),
+            kinds: vec![VariableKind::Continuous],
+            matrix: CsrMatrix::from_dense(1, 1, &[1.]).unwrap(),
+            rows: Bounds::fixed(vec![1.]),
+        })
+        .unwrap();
+        let result = HighsRustSolver::default().run(
+            &model,
+            &Options::default(),
+            None,
+            &CancellationToken::default(),
+            "on",
+        );
+        assert!(matches!(result, Err(Error::Unsupported(message)) if message.contains("Phase 9")));
+    }
+}

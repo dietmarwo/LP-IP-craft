@@ -1,0 +1,23 @@
+[package]
+name = "lp-ip-craft-highs"
+description = "Opt-in highs-rust simplex backend for LP-IP-craft"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+simplex-ab = ["dep:lp-ip-craft-native"]
+
+[dependencies]
+lp-ip-craft = { path = "../core" }
+highs-rust = { git = "https://github.com/dietmarwo/highs-rust", rev = "eb022380480f925e1c4330c68eedae0b9391b467" }
+
+lp-ip-craft-native = { path = "../native", features = ["simplex-ab"], optional = true }
+
+[dev-dependencies]
+lp-ip-craft-native = { path = "../native" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }

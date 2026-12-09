@@ -107,3 +107,40 @@ objective's integer representative before lifting the bound.
 original LP objective and the published MIP optimum. Its separate
 reference gain fraction requires a strictly positive gain beyond the
 model tolerance. Unavailable or time-capped results remain visible.
+
+## Rust simplex comparisons
+
+The LP adapter is the opt-in workspace crate `lp-ip-craft-highs`. It uses
+HiGHS 1.16.1 (highs-rust `eb022380`) with presolve off and a single solver thread.
+
+```sh
+cargo build --locked --release -p lp-ip-craft-highs --example cold_lp
+python -m pip install highspy==1.16.1
+python benchmarks/generic/cold_lp.py /path/to/miplib3 \
+    --miplib2017 /path/to/frozen-miplib2017 \
+    --arms native highs-matched highs-rust
+```
+
+The matched arms both take the CSR matrix read by LP-IP-craft. The report
+contains the original-model audit, the simplex pivot count and the solve
+time. Use `--highs-pivots` to investigate a mismatch under the same work limit.
+
+For the node comparison, build a development wheel and unpack it to a
+separate directory. The smoke test calls the native search driver using
+each simplex implementation.
+
+```sh
+maturin build --release --locked --features simplex-ab -o /tmp/simplex-ab
+unzip /tmp/simplex-ab/lp_ip_craft-*.whl -d /tmp/simplex-ab/binding
+PYTHONPATH=/tmp/simplex-ab/binding python benchmarks/highs-port/simplex_ab_smoke.py
+```
+
+Use `simplex_ab.py` with the qualification manifest and its digest-matched
+model JSON to run a panel. It records work and time by LP engine, including
+basis reuse and warnings about match quality in the resulting statuses.
+Use `summarize_simplex_ab.py` on the generated run directory.
+
+`route_baseline.py` takes the original qualification manifests and pinned
+inputs to price the C++ wrapper, remeasure the C++ reference, and compare
+native MIP proof results with and without C++ presolve and postsolve. It
+requires `highspy==1.16.1` and uses SciPy for reduced CSC-to-CSR conversion.

@@ -64,11 +64,19 @@ pub(crate) fn merge(model: &mut Model, budget: &Budget<'_>) -> Result<u64> {
         let group = buckets.entry(signature).or_default();
         let mut found = false;
         for other in group.iter().take(8) {
-            if !coefficients
-                .iter()
-                .zip(&other.coefficients)
-                .all(|(&c, &v)| equal_products(c, other.pivot, v, pivot))
-            {
+            // Identical nonzero pivots make coefficient equality exact and
+            // leave each side in the same units. Other pivots still need
+            // the exact cross-product and side-translation checks.
+            let same_pivot = pivot == other.pivot;
+            let same_row = if same_pivot {
+                coefficients == other.coefficients
+            } else {
+                coefficients
+                    .iter()
+                    .zip(&other.coefficients)
+                    .all(|(&c, &v)| equal_products(c, other.pivot, v, pivot))
+            };
+            if !same_row {
                 continue;
             }
             let (lower, upper) = if pivot.is_sign_negative() == other.pivot.is_sign_negative() {
@@ -76,10 +84,15 @@ pub(crate) fn merge(model: &mut Model, budget: &Budget<'_>) -> Result<u64> {
             } else {
                 (u, l)
             };
-            let Some((lower, upper)) =
-                translate(lower, pivot, other.pivot).zip(translate(upper, pivot, other.pivot))
-            else {
-                continue;
+            let (lower, upper) = if same_pivot {
+                (lower, upper)
+            } else {
+                let Some(sides) =
+                    translate(lower, pivot, other.pivot).zip(translate(upper, pivot, other.pivot))
+                else {
+                    continue;
+                };
+                sides
             };
             let lower = lower.max(bounds.lower[other.index]);
             let upper = upper.min(bounds.upper[other.index]);
@@ -378,9 +391,9 @@ mod tests {
             objective_offset: 0.,
             variables: Bounds::new(vec![0.; 2], vec![10.; 2]),
             kinds: vec![VariableKind::Integer; 2],
-            matrix: CsrMatrix::from_dense(3, 2, &[2., 3., -6., -9., 6., 9.000000000000002])
+            matrix: CsrMatrix::from_dense(4, 2, &[2., 3., -6., -9., 6., 9.000000000000002, 2., 3.])
                 .unwrap(),
-            rows: Bounds::new(vec![0., -24., 0.], vec![10., -6., 30.]),
+            rows: Bounds::new(vec![0., -24., 0., 3.], vec![10., -6., 30., 7.]),
         })
         .unwrap();
         let budget = Budget {
@@ -389,8 +402,14 @@ mod tests {
             cancel: &CancellationToken::default(),
             pivots: 0,
         };
-        assert_eq!(merge(&mut model, &budget).unwrap(), 1);
-        assert_eq!(model.rows().lower, vec![2., f64::NEG_INFINITY, 0.]);
-        assert_eq!(model.rows().upper, vec![8., f64::INFINITY, 30.]);
+        assert_eq!(merge(&mut model, &budget).unwrap(), 2);
+        assert_eq!(
+            model.rows().lower,
+            vec![3., f64::NEG_INFINITY, 0., f64::NEG_INFINITY]
+        );
+        assert_eq!(
+            model.rows().upper,
+            vec![7., f64::INFINITY, 30., f64::INFINITY]
+        );
     }
 }

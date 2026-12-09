@@ -7,9 +7,6 @@ import math
 from pathlib import Path
 from statistics import median
 
-ENGINES = ("native", "highs")
-
-
 def shifted_geomean(values):
     return math.expm1(sum(math.log1p(value) for value in values) / len(values)) if values else None
 
@@ -55,20 +52,25 @@ def progress_at(row, when):
     return matches[-1] if matches else None
 
 
-def compare_bounds(a, b, sign, tolerance):
+def compare_bounds(a, b, sign, tolerance, reference):
     if a is None or b is None:
         return "unpaired"
     delta = (b - a) * sign
     if abs(delta) <= tolerance:
         return "tied"
-    return "highs" if delta > 0. else "native"
+    return reference if delta > 0. else "native"
 
 
 def summarize(items):
+    references = {engine for _, _, engine in items if engine != "native"}
+    if len(references) > 1:
+        raise ValueError(f"separate results for different reference engines: {sorted(references)}")
+    reference = next(iter(references), "highs-rust")
+    engines = ("native", reference)
     pairs = {}
     for model, repeat, _ in items:
-        if (model, repeat, "native") in items and (model, repeat, "highs") in items:
-            pairs[model, repeat] = [items[model, repeat, engine] for engine in ENGINES]
+        if (model, repeat, "native") in items and (model, repeat, reference) in items:
+            pairs[model, repeat] = [items[model, repeat, engine] for engine in engines]
     paired = []
     for (model, repeat), (native, highs) in sorted(pairs.items()):
         for key in ("model_sha256", "cpu", "cap", "pivot_cap", "target", "sense"):
@@ -86,19 +88,19 @@ def summarize(items):
         flat = {
             "model": model, "repeat": repeat,
             "cpu": native["cpu"][0], "target": native["target"],
-            "root_winner": compare_bounds(root(native), root(highs), sign, tolerance),
+            "root_winner": compare_bounds(root(native), root(highs), sign, tolerance, reference),
             "terminal_bound_winner": compare_bounds(native["bound"] if native["bound_valid"] else None,
                                                     highs["bound"] if highs["bound_valid"] else None,
-                                                    sign, tolerance),
+                                                    sign, tolerance, reference),
             "warm_ms_ratio_highs_over_native": warm[1] / warm[0] if all(warm) else None,
             "all_lp_ms_ratio_highs_over_native": all_lp[1] / all_lp[0] if all(all_lp) else None,
         }
         for when in (10., 30., 60.):
             finite = [progress_at(row, when) for row in (native, highs)]
-            flat[f"bound_winner_{int(when)}s"] = compare_bounds(*finite, sign, tolerance)
-            for engine, bound in zip(ENGINES, finite):
+            flat[f"bound_winner_{int(when)}s"] = compare_bounds(*finite, sign, tolerance, reference)
+            for engine, bound in zip(engines, finite):
                 flat[f"{engine}_bound_at_{int(when)}s"] = bound
-        for engine, row, warm_ms in zip(ENGINES, (native, highs), warm):
+        for engine, row, warm_ms in zip(engines, (native, highs), warm):
             data = {
                 "proof": row["proof"], "feasible": row["feasible"], "status": row["status"],
                 "wall": row["seconds"], "charged_wall": row["seconds"] if row["proof"] else row["cap"],
@@ -121,11 +123,11 @@ def summarize(items):
             flat.update({f"{engine}_{key}": value for key, value in data.items()})
         paired.append(flat)
 
-    both = [row for row in paired if row["native_proof"] and row["highs_proof"]]
+    both = [row for row in paired if row["native_proof"] and row[f"{reference}_proof"]]
     warm = [row for row in paired if row["warm_ms_ratio_highs_over_native"] is not None]
     lp = [row for row in paired if row["all_lp_ms_ratio_highs_over_native"] is not None]
     def winners(key):
-        return {v: sum(row[key] == v for row in paired) for v in ("native", "highs", "tied", "unpaired")}
+        return {v: sum(row[key] == v for row in paired) for v in ("native", "highs-rust", "tied", "unpaired")}
 
     info = {
         "records": len(items), "pairs": len(paired), "common_proofs": len(both),
@@ -133,14 +135,14 @@ def summarize(items):
         "median_warm_ms_ratio_highs_over_native": optional_median(
             [row["warm_ms_ratio_highs_over_native"] for row in warm]),
         "median_common_proof_wall_ratio_highs_over_native": optional_median(
-            [row["highs_wall"] / row["native_wall"] for row in both]),
+            [row[f"{reference}_wall"] / row["native_wall"] for row in both]),
         "median_all_lp_ms_ratio_highs_over_native": optional_median(
             [row["all_lp_ms_ratio_highs_over_native"] for row in lp]),
         "root_bounds": winners("root_winner"),
         "terminal_bounds": winners("terminal_bound_winner"),
         "checkpoint_bounds": {when: winners(f"bound_winner_{when}s") for when in (10, 30, 60)},
     }
-    for engine, other in [ENGINES, tuple(reversed(ENGINES))]:
+    for engine, other in [engines, tuple(reversed(engines))]:
         info[engine] = {
             "verified": sum(row[f"{engine}_proof"] for row in paired),
             "feasible": sum(row[f"{engine}_feasible"] for row in paired),

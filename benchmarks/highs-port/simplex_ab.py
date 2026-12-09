@@ -15,7 +15,7 @@ from time import perf_counter
 
 from stage2 import native_model
 
-ENGINES = ("native", "highs")
+ENGINES = ("native", "highs-rust")
 FOLLOWUP = {
     "stage6_primal_portfolio": True,
     "stage6_endpoint_learning": True,
@@ -132,7 +132,6 @@ def run_panel(args, plan):
         "cap": args.seconds, "pivots": args.pivots,
         "settings": plan["native_options"] | FOLLOWUP,
         "binding_sha256": hashlib.sha256((args.binding / "lp_ip_craft/_native.abi3.so").read_bytes()).hexdigest(),
-        "runtime_highs_sha256": hashlib.sha256((args.highs_lib / "libhighs.so.1.16.0").read_bytes()).hexdigest(),
     }
     (args.out / "session.json").write_text(json.dumps(session, indent=2) + "\n")
 
@@ -155,7 +154,6 @@ def run_panel(args, plan):
                     ]
                     env = os.environ | {
                         "PYTHONPATH": str(args.binding), "LPIP_SIMPLEX_AB": engine,
-                        "LD_LIBRARY_PATH": str(args.highs_lib),
                         "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
                     }
                     if record.is_file():
@@ -193,7 +191,6 @@ def main():
     child.add_argument("--record", type=Path, required=True)
     panel = actions.add_parser("run")
     panel.add_argument("--binding", type=Path, required=True)
-    panel.add_argument("--highs-lib", type=Path, required=True)
     panel.add_argument("--out", type=Path, required=True)
     panel.add_argument("--cpus", type=int, nargs="+", required=True)
     panel.add_argument("--repeats", type=int, default=1)

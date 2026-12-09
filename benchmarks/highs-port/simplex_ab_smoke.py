@@ -8,7 +8,7 @@ import lp_ip_craft as lp
 
 def run(model, target=None, status="optimal", cap=300_000):
     results = []
-    for engine in ("native", "highs"):
+    for engine in ("native", "highs-rust"):
         os.environ["LPIP_SIMPLEX_AB"] = engine
         result = lp.solve(
             model, backend="native", options=lp.Options(threads=1),
