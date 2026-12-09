@@ -20,8 +20,29 @@ solver proves 16 models in all three repeats, pinned HiGHS 1.16.0 proves 53
 presolve, root and search work is planned from an exact Rust port of HiGHS
 rather than from more heuristics in this crate.
 
+### Added
+
+- Opt-in Rust crate `lp-ip-craft-highs` for serial LP simplex using the
+  HiGHS 1.16.1 Rust port with presolve off. It checks primal feasibility and
+  LP optimality on the original model and computes a conservative bound from
+  row duals when possible.
+
 ### Changed
 
+- The development-only `simplex-ab` comparison uses the Rust port for node LPs
+  and can run without a C++ HiGHS library. Select it with
+  `LPIP_SIMPLEX_AB=highs-rust`. The two Python backends remain `dummy` and
+  `native`.
+- The Rust node-LP engine of `simplex-ab` reuses its edit and basic-variable
+  buffers and sets the node tolerance and limit options only when they
+  change. Pivots, bounds and node sequences are unchanged.
+- Opt-in `parallel_row_presolve` compares rows with identical nonzero pivots
+  directly. It merges the same rows as before and charges less exact work per
+  comparison, so a work-limited run can get further in the pass.
+- `lp-ip-craft-highs` uses highs-rust with faster re-indexing and backward
+  basis solves (results identical to HiGHS 1.16.1, as before).
+- The CI oracle against HiGHS installs `highspy==1.16.1`, the release the Rust
+  port reproduces.
 - Feasibility Jump maintains improving endpoint moves on mixed, constant-cost
   unit-domain models. Lower and upper row violations receive separate penalties.
 - The optional binary feasibility pump can project on a compact objective face

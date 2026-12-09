@@ -47,7 +47,8 @@ pub struct Answer {
     pub reused: bool,
 }
 
-pub trait Engine: Send {
+/// Created and used on the serial comparison thread.
+pub trait Engine {
     fn solve(&mut self, request: Request, cancel: &CancellationToken) -> Result<Answer>;
     fn tableau_row(&mut self, row: usize, weights: &mut [f64]) -> bool;
 }
@@ -126,7 +127,12 @@ pub fn solve(
         let options = &mut result.backend.effective_options;
         options.push((
             "diagnostics.simplex_ab.engine".into(),
-            if factory.is_some() { "highs" } else { "native" }.into(),
+            if factory.is_some() {
+                "highs-rust"
+            } else {
+                "native"
+            }
+            .into(),
         ));
         for (prefix, work) in [("all", run.all), ("warm_nodes", run.warm_nodes)] {
             for (suffix, value) in [

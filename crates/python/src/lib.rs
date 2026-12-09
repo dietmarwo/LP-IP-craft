@@ -15,8 +15,6 @@ use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyTypeError, PyVal
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyString, PyTuple};
 mod rcpsp;
-#[cfg(feature = "simplex-ab")]
-mod simplex_ab;
 
 create_exception!(
     lp_ip_craft,
@@ -806,9 +804,10 @@ fn solve_native<'py>(
                 if let Ok(mode) = std::env::var("LPIP_SIMPLEX_AB") {
                     let factory = match mode.as_str() {
                         "native" => None,
-                        "highs" => {
-                            Some(simplex_ab::factory as lp_ip_craft_native::simplex_ab::Factory)
-                        }
+                        "highs-rust" => Some(
+                            lp_ip_craft_highs::simplex_ab::factory
+                                as lp_ip_craft_native::simplex_ab::Factory,
+                        ),
                         _ => return Err(Error::Backend("unknown LPIP_SIMPLEX_AB value".into())),
                     };
                     return lp_ip_craft_native::simplex_ab::solve(

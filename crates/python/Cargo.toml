@@ -20,10 +20,11 @@ doctest = false
 # Development only: writes search decisions to LPIP_DECISION_FILE.
 decision-capture = ["lp-ip-craft-native/decision-capture"]
 highs-layers = ["lp-ip-craft-native/highs-layers"]
-# Development only: links a locally built pinned HiGHS library.
-simplex-ab = ["lp-ip-craft-native/simplex-ab"]
+# Development only: serial node-LP comparison with the Rust port.
+simplex-ab = ["dep:lp-ip-craft-highs", "lp-ip-craft-native/simplex-ab"]
 
 [dependencies]
+lp-ip-craft-highs = { path = "../highs", features = ["simplex-ab"], optional = true }
 lp-ip-craft = { path = "../core" }
 pyo3 = { version = "0.30.1", features = ["abi3-py310"] }
 
