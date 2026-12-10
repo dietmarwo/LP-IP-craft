@@ -34,6 +34,36 @@ pub struct Request {
     pub unweighted: bool,
 }
 
+/// Controls shared by full requests and bound-only updates.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub seconds: Option<f64>,
+    pub iterations: u64,
+    pub primal_tolerance: f64,
+    pub dual_tolerance: f64,
+    pub unweighted: bool,
+}
+
+impl Request {
+    pub fn limits(&self) -> Limits {
+        Limits {
+            seconds: self.seconds,
+            iterations: self.iterations,
+            primal_tolerance: self.primal_tolerance,
+            dual_tolerance: self.dual_tolerance,
+            unweighted: self.unweighted,
+        }
+    }
+}
+
+/// A bound change relative to the engine's last accepted request.
+#[derive(Clone, Copy)]
+pub struct BoundEdit {
+    pub index: usize,
+    pub lower: f64,
+    pub upper: f64,
+}
+
 pub struct Answer {
     pub status: Status,
     pub iterations: u64,
@@ -50,6 +80,21 @@ pub struct Answer {
 /// Created and used on the serial comparison thread.
 pub trait Engine {
     fn solve(&mut self, request: Request, cancel: &CancellationToken) -> Result<Answer>;
+    /// Sorted, distinct edits for a previously loaded matrix and objective.
+    /// Returning `None` asks the caller to submit the full request.
+    fn solve_bound_edits(
+        &mut self,
+        _edits: &[BoundEdit],
+        _basis: &[Side],
+        _limits: Limits,
+        _cancel: &CancellationToken,
+    ) -> Option<Result<Answer>> {
+        None
+    }
+
+    /// The current solved basis will be needed by another queued child.
+    fn keep_parent_basis(&mut self) {}
+
     fn tableau_row(&mut self, row: usize, weights: &mut [f64]) -> bool;
 }
 
@@ -62,6 +107,14 @@ struct Work {
     seconds: f64,
 }
 
+#[derive(Clone, Copy, Default)]
+struct ReferenceTiming {
+    calls: u64,
+    setup_seconds: f64,
+    run_seconds: f64,
+    extraction_seconds: f64,
+}
+
 #[derive(Default)]
 struct Run {
     factory: Option<Factory>,
@@ -70,6 +123,7 @@ struct Run {
     reference_calls: u64,
     reference_reuses: u64,
     matrix_loads: u64,
+    reference_timing: [ReferenceTiming; 2],
 }
 
 thread_local! {
@@ -81,6 +135,54 @@ impl Drop for Clear {
     fn drop(&mut self) {
         RUN.with(|slot| slot.borrow_mut().take());
     }
+}
+
+fn begin_run(factory: Option<Factory>) -> Result<Clear> {
+    RUN.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_some() {
+            return Err(Error::Backend("nested simplex A/B session".into()));
+        }
+        *slot = Some(Run {
+            factory,
+            ..Run::default()
+        });
+        Ok(Clear)
+    })
+}
+
+/// Starting LP basis and active bounds captured immediately before a warm solve.
+#[cfg(feature = "decision-capture")]
+pub struct ReplayNode {
+    pub bounds: lp_ip_craft::Bounds,
+    pub basis: Vec<usize>,
+    pub order: Vec<usize>,
+    pub weights: Vec<f64>,
+}
+
+#[cfg(feature = "decision-capture")]
+pub struct ReplayStep {
+    pub lp: crate::decision_capture::serial_proof::LpStep,
+    pub preparation_seconds: f64,
+}
+
+/// Reproduce the same matrix, objective, bound boxes and starting basis
+/// memberships with either engine, retaining the numerical state over the stream.
+#[cfg(feature = "decision-capture")]
+pub fn replay_nodes(
+    model: &Model,
+    nodes: &[ReplayNode],
+    settings: &crate::NativeOptions,
+    cancel: &CancellationToken,
+    factory: Option<Factory>,
+) -> Result<Vec<ReplayStep>> {
+    let _clear = begin_run(factory)?;
+    let limits = WorkLimits {
+        pivots: settings.iteration_limit.unwrap_or(u64::MAX),
+        ..WorkLimits::default()
+    };
+    let _budget = crate::work_budget::begin(limits, Instant::now(), settings.time_limit_seconds)?;
+    crate::decision_capture::serial_proof::node_requests(model, nodes, settings, cancel)
 }
 
 /// Run the ordinary Rust driver. The caller supplies a serial comparison LP
@@ -103,18 +205,7 @@ pub fn solve(
             "Simplex A/B requires serial search, no decomposition, and full LP solves".into(),
         ));
     }
-    RUN.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if slot.is_some() {
-            return Err(Error::Backend("nested simplex A/B session".into()));
-        }
-        *slot = Some(Run {
-            factory,
-            ..Run::default()
-        });
-        Ok(())
-    })?;
-    let _clear = Clear;
+    let _clear = begin_run(factory)?;
     let limits = WorkLimits {
         pivots: solver.settings.iteration_limit.unwrap_or(u64::MAX),
         ..WorkLimits::default()
@@ -141,6 +232,19 @@ pub fn solve(
                 ("seconds", work.seconds.to_string()),
             ] {
                 options.push((format!("diagnostics.simplex_ab.{prefix}.{suffix}"), value));
+            }
+        }
+        for (prefix, timing) in ["restored_basis", "reused_basis"]
+            .into_iter()
+            .zip(run.reference_timing)
+        {
+            for (key, value) in [
+                ("calls", timing.calls.to_string()),
+                ("setup_seconds", timing.setup_seconds.to_string()),
+                ("run_seconds", timing.run_seconds.to_string()),
+                ("extraction_seconds", timing.extraction_seconds.to_string()),
+            ] {
+                options.push((format!("diagnostics.simplex_ab.{prefix}.{key}"), value));
             }
         }
         for (key, value) in [
@@ -191,6 +295,24 @@ pub(crate) fn reference(reused: bool) {
         if let Some(run) = slot.borrow_mut().as_mut() {
             run.reference_calls += 1;
             run.reference_reuses += u64::from(reused);
+        }
+    });
+}
+
+/// Attribute reference engine requests by whether the engine reused its basis.
+pub fn record_reference_timing(
+    reused: bool,
+    setup_seconds: f64,
+    run_seconds: f64,
+    extraction_seconds: f64,
+) {
+    RUN.with(|slot| {
+        if let Some(run) = slot.borrow_mut().as_mut() {
+            let time = &mut run.reference_timing[usize::from(reused)];
+            time.calls += 1;
+            time.setup_seconds += setup_seconds;
+            time.run_seconds += run_seconds;
+            time.extraction_seconds += extraction_seconds;
         }
     });
 }

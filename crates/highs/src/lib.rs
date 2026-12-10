@@ -26,7 +26,7 @@ use lp_ip_craft::{
 };
 
 /// Identify the solver and exact source revision used by the adapter.
-pub const VERSION: &str = "1.16.1+eb022380480f925e1c4330c68eedae0b9391b467";
+pub const VERSION: &str = "1.16.1+e4dad2f33d2ed1272d33011a95a4180425293d9d";
 
 /// Opt-in serial, presolve-off solver for continuous linear models.
 #[derive(Clone, Debug, Default)]
@@ -37,6 +37,13 @@ pub struct HighsRustSolver {
     pub iteration_limit: Option<u64>,
 }
 
+/// A HiGHS Rust adapter that presolves cold LPs and preserves submitted warm starts.
+#[derive(Clone, Debug)]
+pub struct HighsRustPresolvingSolver {
+    solver: HighsRustSolver,
+    reduction_limit: HighsInt,
+}
+
 impl LpIpSolver for HighsRustSolver {
     fn solve(
         &mut self,
@@ -45,11 +52,69 @@ impl LpIpSolver for HighsRustSolver {
         start: Option<&WarmStart>,
         cancel: &CancellationToken,
     ) -> Result<SolveResult> {
-        self.run(model, options, start, cancel, "off")
+        self.run(model, options, start, cancel, "off", None)
+    }
+}
+
+impl LpIpSolver for HighsRustPresolvingSolver {
+    fn solve(
+        &mut self,
+        model: &Model,
+        options: &Options,
+        start: Option<&WarmStart>,
+        cancel: &CancellationToken,
+    ) -> Result<SolveResult> {
+        if start.is_some() {
+            return self.solver.solve(model, options, start, cancel);
+        }
+        self.solver.run(
+            model,
+            options,
+            None,
+            cancel,
+            "on",
+            Some(self.reduction_limit),
+        )
     }
 }
 
 impl HighsRustSolver {
+    /// Configure presolve for cold calls through [`LpIpSolver`]. A limit of
+    /// zero selects the initial sweep and `-1` selects unlimited presolve.
+    /// Warm starts use the existing presolve-off path.
+    pub fn with_presolve_limit(self, reduction_limit: i64) -> Result<HighsRustPresolvingSolver> {
+        Ok(HighsRustPresolvingSolver {
+            solver: self,
+            reduction_limit: presolve_limit(reduction_limit)?,
+        })
+    }
+
+    /// Solve a cold LP with only the initial HiGHS presolve sweep.
+    /// Requires a highs-rust build with the initial-sweep stage implemented.
+    pub fn solve_with_initial_presolve(
+        &self,
+        model: &Model,
+        options: &Options,
+        cancel: &CancellationToken,
+    ) -> Result<SolveResult> {
+        self.solve_with_presolve_limit(model, options, cancel, 0)
+    }
+
+    /// Solve a cold LP with the port's presolve driver. A limit of zero
+    /// stops after the initial sweep. A limit of -1 allows every supported
+    /// presolve pass. A positive limit is checked at the reference's rule
+    /// boundaries. The port reports unsupported paths through the guard.
+    pub fn solve_with_presolve_limit(
+        &self,
+        model: &Model,
+        options: &Options,
+        cancel: &CancellationToken,
+        reduction_limit: i64,
+    ) -> Result<SolveResult> {
+        let limit = presolve_limit(reduction_limit)?;
+        self.run(model, options, None, cancel, "on", Some(limit))
+    }
+
     fn run(
         &self,
         model: &Model,
@@ -57,6 +122,7 @@ impl HighsRustSolver {
         start: Option<&WarmStart>,
         cancel: &CancellationToken,
         presolve: &str,
+        presolve_reduction_limit: Option<HighsInt>,
     ) -> Result<SolveResult> {
         options.validate()?;
         if let Some(start) = start {
@@ -100,6 +166,13 @@ impl HighsRustSolver {
                 report,
             ));
         }
+        if presolve_reduction_limit.is_some() && self.time_limit_seconds == Some(0.0) {
+            return Ok(SolveResult::empty(
+                Status::TimeLimit,
+                "time limit reached before presolve",
+                report,
+            ));
+        }
         let tolerance = options.tolerances.feasibility;
         // HiGHS enforces its own floor. Keep the requested tolerance for the
         // independent tests even if the engine cannot run that tightly.
@@ -126,6 +199,14 @@ impl HighsRustSolver {
                     key,
                     value,
                     highs.set_option_value_string(key, value),
+                )?;
+            }
+            if let Some(limit) = presolve_reduction_limit {
+                record(
+                    &mut report,
+                    "presolve_reduction_limit",
+                    limit,
+                    highs.set_option_value_int("presolve_reduction_limit", limit),
                 )?;
             }
             record(
@@ -210,6 +291,25 @@ impl HighsRustSolver {
         })?;
         report.solve_seconds = run_started.elapsed().as_secs_f64();
         report.raw_status = Some(format!("{raw:?}"));
+        if presolve_reduction_limit.is_some() {
+            let data = highs.get_run_data();
+            report.effective_options.push((
+                "diagnostics.highs.presolve_status".into(),
+                format!("{:?}", highs.get_model_presolve_status()),
+            ));
+            for (key, value) in [
+                ("rows", data.presolved_model_num_row),
+                ("columns", data.presolved_model_num_col),
+                ("nonzeros", data.presolved_model_num_nz),
+            ] {
+                if value >= 0 {
+                    report.effective_options.push((
+                        format!("diagnostics.highs.presolved_{key}"),
+                        value.to_string(),
+                    ));
+                }
+            }
+        }
         let status = map_status(raw, run_status);
 
         let check_started = Instant::now();
@@ -223,6 +323,18 @@ impl HighsRustSolver {
             .is_some_and(|limit| result.backend.solve_seconds > limit);
         Ok(result)
     }
+}
+
+fn presolve_limit(value: i64) -> Result<HighsInt> {
+    HighsInt::try_from(value)
+        .ok()
+        .filter(|&value| value >= -1)
+        .ok_or_else(|| {
+            Error::InvalidInput(
+                "highs-rust: presolve reduction limit is outside the supported integer range"
+                    .into(),
+            )
+        })
 }
 
 pub(crate) fn interrupt(highs: &mut Highs, cancel: &CancellationToken) -> Result<()> {
@@ -391,24 +503,54 @@ mod tests {
     }
 
     #[test]
-    fn forced_presolve_is_unsupported() {
+    fn adapter_matches_the_port_on_general_lp_presolve() {
         let model = Model::new(ModelData {
             sense: Sense::Minimize,
-            objective: vec![1.],
+            objective: vec![1., 2., 3.],
             objective_offset: 0.,
-            variables: Bounds::non_negative(1),
-            kinds: vec![VariableKind::Continuous],
-            matrix: CsrMatrix::from_dense(1, 1, &[1.]).unwrap(),
+            variables: Bounds::non_negative(3),
+            kinds: vec![VariableKind::Continuous; 3],
+            matrix: CsrMatrix::from_dense(1, 3, &[1., 1., 1.]).unwrap(),
             rows: Bounds::fixed(vec![1.]),
         })
         .unwrap();
-        let result = HighsRustSolver::default().run(
+        let mut highs = Highs::new();
+        require_ok(highs.set_option_value_bool("output_flag", false), "output").unwrap();
+        require_ok(highs.set_option_value_string("presolve", "on"), "presolve").unwrap();
+        require_ok(highs.set_option_value_string("solver", "simplex"), "solver").unwrap();
+        require_ok(highs.set_option_value_int("threads", 1), "threads").unwrap();
+        require_ok(
+            highs.pass_model_lp(convert::to_highs_lp(&model).unwrap()),
+            "model",
+        )
+        .unwrap();
+        let direct = guarded(|| {
+            let call = highs.presolve();
+            Ok(call)
+        });
+        let result = HighsRustSolver::default().solve_with_presolve_limit(
             &model,
             &Options::default(),
-            None,
             &CancellationToken::default(),
-            "on",
+            -1,
         );
-        assert!(matches!(result, Err(Error::Unsupported(message)) if message.contains("Phase 9")));
+        match direct {
+            Ok(call) => {
+                require_ok(call, "direct LP presolve").unwrap();
+                let result = result.unwrap();
+                assert_eq!(result.status, Status::Optimal);
+                assert_eq!(
+                    result.candidate.as_deref(),
+                    Some([1.0, 0.0, 0.0].as_slice())
+                );
+            }
+            Err(Error::Unsupported(message)) => {
+                assert!(message.contains("Phase 9"));
+                assert!(
+                    matches!(result, Err(Error::Unsupported(message)) if message.contains("Phase 9"))
+                );
+            }
+            Err(other) => panic!("unexpected direct presolve error: {other}"),
+        }
     }
 }

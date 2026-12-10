@@ -202,6 +202,8 @@ pub(crate) struct Lp {
     reference: Option<Box<dyn crate::simplex_ab::Engine>>,
     #[cfg(feature = "simplex-ab")]
     reference_polish: bool,
+    #[cfg(feature = "simplex-ab")]
+    reference_changes: Option<Vec<usize>>,
     pub stats: Stats,
 }
 
@@ -226,6 +228,10 @@ impl Lp {
                 w[i] * self.col_scale[k] / self.cost_scale
             });
             self.cost0[k] = magnitude.copysign(0.5 - target[j]);
+        }
+        #[cfg(feature = "simplex-ab")]
+        {
+            self.reference_changes = None;
         }
         self.cost.clone_from(&self.cost0);
         self.perturbed = false;
@@ -415,6 +421,8 @@ impl Lp {
             reference: None,
             #[cfg(feature = "simplex-ab")]
             reference_polish: false,
+            #[cfg(feature = "simplex-ab")]
+            reference_changes: None,
             stats: Stats::default(),
         };
         lp.set_bounds(&model.variables().lower, &model.variables().upper)?;
@@ -481,6 +489,10 @@ impl Lp {
         if self.lower[j] > self.upper[j] {
             (self.lower[j], self.upper[j]) = (l, u);
         }
+        #[cfg(feature = "simplex-ab")]
+        if let Some(changes) = &mut self.reference_changes {
+            changes.push(j);
+        }
         if self.state[j] != State::Basic {
             self.state[j] = self.valid_state(j, self.state[j]);
             self.primal_stale = true;
@@ -536,6 +548,10 @@ impl Lp {
         if l != self.lower[j] || u != self.upper[j] {
             self.lower[j] = l;
             self.upper[j] = u;
+            #[cfg(feature = "simplex-ab")]
+            if let Some(changes) = &mut self.reference_changes {
+                changes.push(j);
+            }
             if self.state[j] == State::Basic {
                 self.price_dirty.fill(true);
             } else {
@@ -702,6 +718,14 @@ impl Lp {
             state: self.state.clone(),
             weight: self.weight.clone(),
         }
+    }
+
+    pub fn snapshot_for_branch(&mut self) -> Basis {
+        #[cfg(feature = "simplex-ab")]
+        if let Some(engine) = self.reference.as_mut() {
+            engine.keep_parent_basis();
+        }
+        self.snapshot()
     }
 
     /// Approximate heap bytes of one snapshot.

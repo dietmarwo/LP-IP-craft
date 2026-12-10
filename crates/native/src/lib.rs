@@ -3804,6 +3804,10 @@ impl NativeSolver {
                 !fresh
             };
             result.backend.conversion_seconds += conversion.elapsed().as_secs_f64();
+            #[cfg(all(feature = "simplex-ab", feature = "decision-capture"))]
+            if warm && simplex_ab::active() {
+                lp.record_node_replay();
+            }
             let solve = Instant::now();
             let before_pivots = budget.pivots;
             if warm {
@@ -5348,7 +5352,7 @@ impl NativeSolver {
                     if settings.node_reoptimization
                         && snapshot_bytes + size <= SNAPSHOT_BUDGET_BYTES
                     {
-                        let basis = Arc::new(lp.snapshot());
+                        let basis = Arc::new(lp.snapshot_for_branch());
                         sibling_basis = Some(Arc::clone(&basis));
                         other.basis = Some(basis);
                         snapshot_bytes += size;
