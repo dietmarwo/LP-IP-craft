@@ -44,8 +44,13 @@ rather than from more heuristics in this crate.
   complete bases and can retain the factor, primal values, prices and
   pricing weights for a queued sibling, through the port-only option
   `rust_node_reoptimization` ([campaign](docs/highs-rust-sibling-reoptimization/README.md)).
-- `lp-ip-craft-highs` pins highs-rust `e4dad2f` (Phase 9a LP presolve and
-  the node reoptimization option, which is off by default).
+- `lp-ip-craft-highs` pins highs-rust `b49be2f`: Phase 9a LP presolve, the
+  node reoptimization option (off by default), and the standalone MIP
+  checkpoint (BasicLU, MIP data structures, a MIP presolve prefix). The
+  adapter does not send MIPs to the port yet; the port itself solves only
+  MIPs that its presolve prefix reduces to empty, with output off.
+- The `simplex-ab` node report includes the port's optimal-check and
+  clean-KKT counters.
 - The development-only `simplex-ab` comparison uses the Rust port for node LPs
   and can run without a C++ HiGHS library. Select it with
   `LPIP_SIMPLEX_AB=highs-rust`. The two Python backends remain `dummy` and
