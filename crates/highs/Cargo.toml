@@ -10,10 +10,11 @@ publish = false
 
 [features]
 simplex-ab = ["dep:lp-ip-craft-native"]
+simplex-node-replay = ["simplex-ab", "lp-ip-craft-native/decision-capture"]
 
 [dependencies]
 lp-ip-craft = { path = "../core" }
-highs-rust = { git = "https://github.com/dietmarwo/highs-rust", rev = "eb022380480f925e1c4330c68eedae0b9391b467" }
+highs-rust = { git = "https://github.com/dietmarwo/highs-rust", rev = "e4dad2f33d2ed1272d33011a95a4180425293d9d" }
 
 lp-ip-craft-native = { path = "../native", features = ["simplex-ab"], optional = true }
 
@@ -21,3 +22,7 @@ lp-ip-craft-native = { path = "../native", features = ["simplex-ab"], optional =
 lp-ip-craft-native = { path = "../native" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[[example]]
+name = "simplex_node_replay"
+required-features = ["simplex-node-replay"]

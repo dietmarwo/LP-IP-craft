@@ -73,8 +73,8 @@ def summarize(items):
             pairs[model, repeat] = [items[model, repeat, engine] for engine in engines]
     paired = []
     for (model, repeat), (native, highs) in sorted(pairs.items()):
-        for key in ("model_sha256", "cpu", "cap", "pivot_cap", "target", "sense"):
-            if native[key] != highs[key]:
+        for key in ("model_sha256", "cpu", "cap", "pivot_cap", "node_cap", "target", "sense"):
+            if native.get(key) != highs.get(key):
                 raise ValueError(f"mismatched {key}: {model}, repeat {repeat}")
         if native["lp"]["reference_calls"] != "0":
             raise ValueError("the control used the reference backend")

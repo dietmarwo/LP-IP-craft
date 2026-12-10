@@ -91,11 +91,41 @@ thread_local! {
     static RUN: RefCell<Option<Run>> = const { RefCell::new(None) };
 }
 
-struct Reset;
+pub(crate) struct Reset;
 impl Drop for Reset {
     fn drop(&mut self) {
         RUN.with(|run| run.borrow_mut().take());
     }
+}
+
+pub(crate) fn begin(limits: WorkLimits, started: Instant, seconds: Option<f64>) -> Result<Reset> {
+    let installed = RUN.with(|state| {
+        let mut state = state.borrow_mut();
+        if state.is_some() {
+            return false;
+        }
+        *state = Some(Run {
+            limits,
+            counts: WorkLimits {
+                pivots: 0,
+                propagation: 0,
+                probes: 0,
+                cut_scores: 0,
+                heuristic: 0,
+            },
+            started,
+            seconds,
+            exhausted: None,
+            heuristic_depth: 0,
+            heuristic_lp_attempts: 0,
+            heuristic_pivots: 0,
+        });
+        true
+    });
+    if !installed {
+        return Err(Error::Unsupported("work limits are already active".into()));
+    }
+    Ok(Reset)
 }
 
 impl NativeSolver {
@@ -127,33 +157,7 @@ impl NativeSolver {
             ));
         }
         let seconds = self.settings.time_limit_seconds;
-        let installed = RUN.with(|state| {
-            let mut state = state.borrow_mut();
-            if state.is_some() {
-                return false;
-            }
-            *state = Some(Run {
-                limits,
-                counts: WorkLimits {
-                    pivots: 0,
-                    propagation: 0,
-                    probes: 0,
-                    cut_scores: 0,
-                    heuristic: 0,
-                },
-                started,
-                seconds,
-                exhausted: None,
-                heuristic_depth: 0,
-                heuristic_lp_attempts: 0,
-                heuristic_pivots: 0,
-            });
-            true
-        });
-        if !installed {
-            return Err(Error::Unsupported("work limits are already active".into()));
-        }
-        let _reset = Reset;
+        let _reset = begin(limits, started, seconds)?;
         let mut settings = self.settings.clone();
         settings.decompose = false;
         settings.component_threads = 1;

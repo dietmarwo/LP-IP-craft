@@ -110,8 +110,11 @@ model tolerance. Unavailable or time-capped results remain visible.
 
 ## Rust simplex comparisons
 
-The LP adapter is the opt-in workspace crate `lp-ip-craft-highs`. It uses
-HiGHS 1.16.1 (highs-rust `eb022380`) with presolve off and a single solver thread.
+The opt-in adapter `lp-ip-craft-highs` uses a single solver thread.
+`HighsRustSolver` uses presolve off. With the pinned highs-rust (Phase 9a),
+`HighsRustSolver::with_presolve_limit(-1)` selects unlimited presolve for
+cold calls through `LpIpSolver`. Limit `0` runs the initial sweep. Calls
+with a submitted warm start keep the existing presolve-off behavior.
 
 ```sh
 cargo build --locked --release -p lp-ip-craft-highs --example cold_lp
@@ -124,6 +127,15 @@ python benchmarks/generic/cold_lp.py /path/to/miplib3 \
 The matched arms both take the CSR matrix read by LP-IP-craft. The report
 contains the original-model audit, the simplex pivot count and the solve
 time. Use `--highs-pivots` to investigate a mismatch under the same work limit.
+Add `highs-rust-sweep`, `highs-rust-full`, and `highs-cpp-full` to compare
+presolve. To test a local highs-rust checkout instead of the pin, use a
+disposable LP-IP-craft checkout for the local dependency override, which
+updates its lockfile for the local build.
+
+```sh
+cargo --config 'patch."https://github.com/dietmarwo/highs-rust".highs-rust.path="/absolute/path/highs-rust/crates/highs-rust"' \
+  build --release -p lp-ip-craft-highs --example cold_lp
+```
 
 For the node comparison, build a development wheel and unpack it to a
 separate directory. The smoke test calls the native search driver using
@@ -144,3 +156,26 @@ Use `summarize_simplex_ab.py` on the generated run directory.
 inputs to price the C++ wrapper, remeasure the C++ reference, and compare
 native MIP proof results with and without C++ presolve and postsolve. It
 requires `highspy==1.16.1` and uses SciPy for reduced CSC-to-CSR conversion.
+
+### Replay the same warm LP requests
+
+Build the Python extension with both `simplex-ab` and `decision-capture`.
+Set `LPIP_SIMPLEX_AB_NODE_FILE` to a new JSONL file and capture one serial
+A/B run with the native engine. The file records the admitted LP matrix,
+objective, bounds, and starting basis for each warm tree solve. Capture runs
+add I/O and should be excluded from panel timings.
+
+Build the replayer with the same HiGHS Rust source as the candidate.
+
+```sh
+cargo build --release --locked -p lp-ip-craft-highs \
+    --features simplex-node-replay --example simplex_node_replay
+target/release/examples/simplex_node_replay node-requests.jsonl 5
+```
+
+The two replay arms use the same matrix, ordered bound boxes and basic
+membership. Each solver maintains its own numerical factors. The native
+arm also imports its captured pricing weights. The replay reports LP solve
+time and pivots, and performs a separate feasibility and dual-bound or
+Farkas check. The original six-model panel is needed to evaluate differences
+in branching, presolve and proof progress.

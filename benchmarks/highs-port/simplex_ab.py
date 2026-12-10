@@ -70,6 +70,7 @@ def solve_case(args, plan):
     settings = plan["native_options"] | FOLLOWUP | {
         "time_limit_seconds": max(0.01, args.seconds - loaded),
         "iteration_limit": args.pivots,
+        "node_limit": args.nodes,
     }
     result = lp.solve(model, backend="native", options=lp.Options(threads=1),
                       backend_options=lp.NativeOptions(**settings))
@@ -109,6 +110,7 @@ def solve_case(args, plan):
     record = {
         "model": args.model, "engine": args.engine, "repeat": args.repeat,
         "cpu": sorted(os.sched_getaffinity(0)), "cap": args.seconds, "pivot_cap": args.pivots,
+        "node_cap": args.nodes,
         "status": result.status, "seconds": elapsed, "input_seconds": loaded,
         "backend_seconds": result.backend.total_seconds, "pivots": result.iterations,
         "nodes": result.nodes, "bound": finite_bound, "target": optimum, "tolerance": tolerance,
@@ -130,10 +132,14 @@ def run_panel(args, plan):
     session = {
         "models": models, "cpus": args.cpus, "repeats": args.repeats,
         "cap": args.seconds, "pivots": args.pivots,
-        "settings": plan["native_options"] | FOLLOWUP,
+        "node_cap": args.nodes,
+        "settings": plan["native_options"] | FOLLOWUP | {"node_limit": args.nodes},
         "binding_sha256": hashlib.sha256((args.binding / "lp_ip_craft/_native.abi3.so").read_bytes()).hexdigest(),
     }
-    (args.out / "session.json").write_text(json.dumps(session, indent=2) + "\n")
+    session_path = args.out / "session.json"
+    if session_path.exists() and json.loads(session_path.read_text()) != session:
+        raise ValueError(f"benchmark settings differ from {session_path}; use a fresh output directory")
+    session_path.write_text(json.dumps(session, indent=2) + "\n")
 
     def lane(cpu):
         while True:
@@ -149,6 +155,7 @@ def run_panel(args, plan):
                         "taskset", "-c", str(cpu), sys.executable, str(wrap),
                         "--manifest", str(args.manifest), "--inputs", str(args.inputs),
                         "--seconds", str(args.seconds), "--pivots", str(args.pivots),
+                        "--nodes", str(args.nodes),
                         "child", "--model", model, "--engine", engine,
                         "--repeat", str(repeat), "--record", str(record),
                     ]
@@ -183,6 +190,8 @@ def main():
     parser.add_argument("--inputs", type=Path, required=True)
     parser.add_argument("--seconds", type=float, default=60.)
     parser.add_argument("--pivots", type=int, default=300_000)
+    parser.add_argument("--nodes", type=int, default=FOLLOWUP["node_limit"],
+                        help="shared search node limit")
     actions = parser.add_subparsers(dest="action", required=True)
     child = actions.add_parser("child")
     child.add_argument("--model", required=True)
@@ -196,6 +205,8 @@ def main():
     panel.add_argument("--repeats", type=int, default=1)
     panel.add_argument("--models", nargs="+")
     args = parser.parse_args()
+    if args.nodes < 0:
+        parser.error("--nodes must be nonnegative")
     plan = json.loads(args.manifest.read_text())
     if args.action == "child":
         solve_case(args, plan)

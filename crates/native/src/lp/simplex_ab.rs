@@ -1,6 +1,6 @@
 use super::{Lp, State};
 use crate::Budget;
-use crate::simplex_ab::{self, Matrix, Request, Side};
+use crate::simplex_ab::{self, BoundEdit, Limits, Matrix, Request, Side};
 use lp_ip_craft::{Error, Model, Result, Status};
 
 impl From<State> for Side {
@@ -26,25 +26,79 @@ impl From<Side> for State {
 }
 
 impl Lp {
+    #[cfg(feature = "decision-capture")]
+    pub(crate) fn record_node_replay(&self) {
+        use crate::decision_capture::{floats, write_to};
+        write_to("LPIP_SIMPLEX_AB_NODE_FILE", || {
+            let Matrix {
+                cols,
+                rows,
+                starts,
+                indices,
+                values,
+            } = self.reference_matrix();
+            let scales = self
+                .col_scale
+                .iter()
+                .copied()
+                .chain(self.row_scale.iter().map(|s| 1. / s));
+            let original_bounds = |scaled: &[f64]| {
+                scaled
+                    .iter()
+                    .zip(scales.clone())
+                    .map(|(v, s)| v * s)
+                    .collect::<Vec<_>>()
+            };
+            let cost: Vec<_> = self.cost0[..self.n]
+                .iter()
+                .zip(&self.col_scale)
+                .map(|(c, s)| c * self.cost_scale / s)
+                .collect();
+            let sides: Vec<_> = self
+                .state
+                .iter()
+                .map(|s| match s {
+                    State::Lower => 0,
+                    State::Basic => 1,
+                    State::Upper => 2,
+                    State::Zero => 3,
+                })
+                .collect();
+            format!(
+                r#"{{"cols":{cols},"rows":{rows},"start":{starts:?},"index":{indices:?},"value":{},"cost":{},"lower":{},"upper":{},"basis":{sides:?},"order":{:?},"weights":{}}}"#,
+                floats(&values),
+                floats(&cost),
+                floats(&original_bounds(&self.lower)),
+                floats(&original_bounds(&self.upper)),
+                self.basic,
+                floats(&self.weight)
+            )
+        });
+    }
+
+    fn reference_matrix(&self) -> Matrix {
+        let values = (0..self.n)
+            .flat_map(|j| (self.col_start[j]..self.col_start[j + 1]).map(move |e| (j, e)))
+            .map(|(j, e)| {
+                self.col_value[e] / (self.col_scale[j] * self.row_scale[self.col_index[e]])
+            })
+            .collect();
+        Matrix {
+            cols: self.n,
+            rows: self.m,
+            starts: self.col_start.clone(),
+            indices: self.col_index.clone(),
+            values,
+        }
+    }
+
     pub(super) fn solve_reference(
         &mut self,
         factory: simplex_ab::Factory,
         budget: &mut Budget<'_>,
     ) -> Result<Status> {
         if self.reference.is_none() {
-            let values = (0..self.n)
-                .flat_map(|j| (self.col_start[j]..self.col_start[j + 1]).map(move |e| (j, e)))
-                .map(|(j, e)| {
-                    self.col_value[e] / (self.col_scale[j] * self.row_scale[self.col_index[e]])
-                })
-                .collect();
-            self.reference = Some(factory(Matrix {
-                cols: self.n,
-                rows: self.m,
-                starts: self.col_start.clone(),
-                indices: self.col_index.clone(),
-                values,
-            })?);
+            self.reference = Some(factory(self.reference_matrix())?);
             simplex_ab::loaded();
         }
         let scales = self
@@ -74,26 +128,67 @@ impl Lp {
             return Ok(Status::IterationLimit);
         }
         let tolerance_ratio = if self.reference_polish { 0.001 } else { 0.1 };
-        let request = Request {
-            lower: bounds(&self.lower),
-            upper: bounds(&self.upper),
-            costs: self.cost0[..self.n]
-                .iter()
-                .zip(&self.col_scale)
-                .map(|(c, s)| c * self.cost_scale / s)
-                .collect(),
-            basis: self.state.iter().copied().map(Side::from).collect(),
+        let limits = Limits {
             seconds,
             iterations,
             primal_tolerance: (tolerance_ratio * self.controls.feasibility).clamp(1e-10, 1e-7),
             dual_tolerance: (tolerance_ratio * self.controls.dual).clamp(1e-10, 1e-7),
             unweighted: !self.controls.steepest_edge,
         };
-        let answer = self
-            .reference
-            .as_mut()
-            .unwrap()
-            .solve(request, budget.cancel)?;
+        let basis: Vec<_> = self.state.iter().copied().map(Side::from).collect();
+        let engine = self.reference.as_mut().unwrap();
+        let updated = self.reference_changes.as_mut().and_then(|changes| {
+            changes.sort_unstable();
+            changes.dedup();
+            let edits: Vec<_> = changes
+                .iter()
+                .map(|&index| {
+                    let scale = if index < self.n {
+                        self.col_scale[index]
+                    } else {
+                        1. / self.row_scale[index - self.n]
+                    };
+                    BoundEdit {
+                        index,
+                        lower: self.lower[index] * scale,
+                        upper: self.upper[index] * scale,
+                    }
+                })
+                .collect();
+            engine.solve_bound_edits(&edits, &basis, limits, budget.cancel)
+        });
+        let answer = match updated {
+            Some(answer) => answer?,
+            None => engine.solve(
+                Request {
+                    lower: bounds(&self.lower),
+                    upper: bounds(&self.upper),
+                    costs: self.cost0[..self.n]
+                        .iter()
+                        .zip(&self.col_scale)
+                        .map(|(c, s)| c * self.cost_scale / s)
+                        .collect(),
+                    basis,
+                    seconds: limits.seconds,
+                    iterations: limits.iterations,
+                    primal_tolerance: limits.primal_tolerance,
+                    dual_tolerance: limits.dual_tolerance,
+                    unweighted: limits.unweighted,
+                },
+                budget.cancel,
+            )?,
+        };
+        // A budget stop may have occurred before the backend applied edits.
+        self.reference_changes = if matches!(
+            answer.status,
+            Status::Cancelled | Status::TimeLimit | Status::IterationLimit
+        ) {
+            None
+        } else {
+            let mut changes = self.reference_changes.take().unwrap_or_default();
+            changes.clear();
+            Some(changes)
+        };
         simplex_ab::reference(answer.reused);
         if answer.iterations > iterations {
             return Err(Error::Backend(

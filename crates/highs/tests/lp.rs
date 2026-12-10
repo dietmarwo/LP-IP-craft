@@ -140,6 +140,72 @@ fn terminal_statuses_and_limits() {
 }
 
 #[test]
+fn initial_presolve_observes_cancellation_and_zero_time_before_the_port() {
+    let model = bounded(Sense::Minimize);
+    let options = Options::default();
+    let token = CancellationToken::default();
+    let solver = HighsRustSolver {
+        time_limit_seconds: Some(0.0),
+        ..Default::default()
+    };
+    let stopped = solver
+        .solve_with_initial_presolve(&model, &options, &token)
+        .unwrap();
+    assert_eq!(stopped.status, Status::TimeLimit);
+    assert!(stopped.candidate.is_none());
+    token.cancel();
+    let stopped = solver
+        .solve_with_initial_presolve(&model, &options, &token)
+        .unwrap();
+    assert_eq!(stopped.status, Status::Cancelled);
+    assert!(stopped.candidate.is_none());
+}
+
+#[test]
+fn configured_presolve_uses_the_cold_path_and_preserves_a_warm_start() {
+    let model = bounded(Sense::Minimize);
+    let options = Options::default();
+    let token = CancellationToken::default();
+    let adapter = HighsRustSolver::default();
+    let direct = adapter.solve_with_presolve_limit(&model, &options, &token, -1);
+    let mut configured = adapter.clone().with_presolve_limit(-1).unwrap();
+    let cold = configured.solve(&model, &options, None, &token);
+    match (direct, cold) {
+        (Ok(direct), Ok(cold)) => {
+            assert_eq!(cold.status, Status::Optimal);
+            assert_eq!(cold.candidate, direct.candidate);
+            assert_eq!(cold.iterations, direct.iterations);
+            assert!(
+                cold.backend
+                    .effective_options
+                    .contains(&("presolve".into(), "on".into()))
+            );
+        }
+        (Err(Error::Unsupported(direct)), Err(Error::Unsupported(cold))) => {
+            assert!(direct.contains("Phase 9"));
+            assert_eq!(cold, direct);
+        }
+        (direct, cold) => {
+            panic!("cold presolve differs between entry points: {direct:?}, {cold:?}")
+        }
+    }
+    let start = WarmStart::from_primal(vec![3.0, 0.0]);
+    let warm = configured
+        .solve(&model, &options, Some(&start), &token)
+        .unwrap();
+    assert_eq!(warm.status, Status::Optimal);
+    assert!(
+        warm.backend
+            .effective_options
+            .contains(&("presolve".into(), "off".into()))
+    );
+    assert!(matches!(
+        adapter.with_presolve_limit(-2),
+        Err(Error::InvalidInput(_))
+    ));
+}
+
+#[test]
 fn rejects_mip_and_lossy_matrix_admission() {
     let model = bounded(Sense::Maximize);
     let mut solver = HighsRustSolver::default();

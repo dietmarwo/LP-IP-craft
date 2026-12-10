@@ -42,14 +42,31 @@ fn bounds(lower: Vec<Option<f64>>, upper: Vec<Option<f64>>) -> Bounds {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cap: f64 = std::env::args()
-        .nth(1)
-        .ok_or("missing solve time cap")?
-        .parse()?;
-    let limit = std::env::args()
-        .nth(2)
-        .map(|arg| arg.parse::<u64>())
-        .transpose()?;
+    let mut args = std::env::args().skip(1);
+    let cap = args.next().ok_or("missing solve time cap")?.parse()?;
+    let mut presolve_limit = None;
+    let mut limit = None;
+    let mut tolerance = 1e-8;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--initial-sweep" => presolve_limit = Some(0),
+            "--presolve-reduction-limit" => {
+                presolve_limit = Some(
+                    args.next()
+                        .ok_or("missing presolve reduction limit")?
+                        .parse()?,
+                );
+            }
+            "--feasibility-tolerance" => {
+                tolerance = args
+                    .next()
+                    .ok_or("missing feasibility tolerance")?
+                    .parse()?;
+            }
+            _ if limit.is_none() => limit = Some(arg.parse()?),
+            _ => return Err("unexpected argument".into()),
+        }
+    }
     let input: Input = serde_json::from_reader(io::stdin().lock())?;
     let n = input.objective.len();
     let m = input.row_lower.len();
@@ -77,8 +94,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         iteration_limit: limit,
     };
     let mut options = Options::default();
-    options.tolerances.feasibility = 1e-8;
-    let record = match solver.solve(&model, &options, None, &CancellationToken::default()) {
+    options.tolerances.feasibility = tolerance;
+    let cancel = CancellationToken::default();
+    let result = if let Some(limit) = presolve_limit {
+        solver
+            .with_presolve_limit(limit)
+            .and_then(|mut solver| solver.solve(&model, &options, None, &cancel))
+    } else {
+        solver.solve(&model, &options, None, &cancel)
+    };
+    let record = match result {
         Ok(result) => json!({
             "status": result.status.as_str(),
             "raw_status": result.backend.raw_status,
@@ -91,6 +116,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "solve_seconds": result.backend.solve_seconds,
             "conversion_seconds": result.backend.conversion_seconds,
             "check_seconds": result.backend.check_seconds,
+            "presolve": result.backend.effective_options.iter()
+                .filter_map(|(key, value)| key.strip_prefix("diagnostics.highs.")
+                    .map(|key| (key, value)))
+                .collect::<std::collections::BTreeMap<_, _>>(),
             "message": result.message,
         }),
         Err(error) => json!({"status": "adapter_error", "message": error.to_string()}),

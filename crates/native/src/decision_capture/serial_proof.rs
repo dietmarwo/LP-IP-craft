@@ -118,6 +118,35 @@ pub fn tree(
     Ok(trace)
 }
 
+#[cfg(feature = "simplex-ab")]
+pub(crate) fn node_requests(
+    model: &Model,
+    nodes: &[crate::simplex_ab::ReplayNode],
+    settings: &NativeOptions,
+    cancel: &CancellationToken,
+) -> Result<Vec<crate::simplex_ab::ReplayStep>> {
+    let mut budget = local_budget(settings, cancel);
+    let mut lp = Lp::new(
+        model,
+        &vec![true; model.m()],
+        &vec![true; model.n()],
+        controls(model, &Options::default(), settings),
+    )?;
+    let mut trace = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let prepare = Instant::now();
+        lp.set_bounds(&node.bounds.lower, &node.bounds.upper)?;
+        lp.decision_import_basis(&node.basis, Some((&node.order, &node.weights)))?;
+        let preparation_seconds = prepare.elapsed().as_secs_f64();
+        let lp = serial_root::solve_lp(&mut lp, model, &node.bounds, &mut budget)?;
+        trace.push(crate::simplex_ab::ReplayStep {
+            lp,
+            preparation_seconds,
+        });
+    }
+    Ok(trace)
+}
+
 pub fn setup(
     model: &Model,
     start: &[f64],

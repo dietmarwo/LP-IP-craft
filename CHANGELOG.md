@@ -22,6 +22,17 @@ rather than from more heuristics in this crate.
 
 ### Added
 
+- The experimental serial simplex comparison passes node bound edits to the
+  HiGHS Rust adapter and can replay captured LPs from identical bounds and
+  basis memberships (cargo feature `simplex-node-replay`).
+- The development-only HiGHS adapter accepts an explicit cold-LP presolve
+  limit through `LpIpSolver` (`HighsRustPresolvingSolver`), using the LP
+  presolve of the pinned highs-rust.
+  The cold LP comparison includes an unlimited presolve arm and reports
+  reduced dimensions and original-model feasibility.
+- The serial node LP comparison accepts a shared node cap and reports setup,
+  solve-driver and answer extraction times for reference requests with
+  restored or reused bases.
 - Opt-in Rust crate `lp-ip-craft-highs` for serial LP simplex using the
   HiGHS 1.16.1 Rust port with presolve off. It checks primal feasibility and
   LP optimality on the original model and computes a conservative bound from
@@ -29,6 +40,12 @@ rather than from more heuristics in this crate.
 
 ### Changed
 
+- The serial `simplex-ab` comparison uses the cache-aware basis path for
+  complete bases and can retain the factor, primal values, prices and
+  pricing weights for a queued sibling, through the port-only option
+  `rust_node_reoptimization` ([campaign](docs/highs-rust-sibling-reoptimization/README.md)).
+- `lp-ip-craft-highs` pins highs-rust `e4dad2f` (Phase 9a LP presolve and
+  the node reoptimization option, which is off by default).
 - The development-only `simplex-ab` comparison uses the Rust port for node LPs
   and can run without a C++ HiGHS library. Select it with
   `LPIP_SIMPLEX_AB=highs-rust`. The two Python backends remain `dummy` and

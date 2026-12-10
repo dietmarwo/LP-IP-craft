@@ -1,14 +1,15 @@
-use std::ops::Range;
 use std::time::Instant;
 
 use highs_rust::highs::Highs;
-use highs_rust::lp_data::hconst::{HighsBasisStatus, MatrixFormat};
+use highs_rust::lp_data::hconst::{HighsBasisStatus, HighsModelStatus, MatrixFormat};
 use highs_rust::lp_data::highs_lp::HighsLp;
 use highs_rust::lp_data::hstruct::HighsBasis;
 use highs_rust::util::highs_int::HighsInt;
 use highs_rust::util::highs_sparse_matrix::HighsSparseMatrix;
-use lp_ip_craft::{CancellationToken, Error, Result, Status};
-use lp_ip_craft_native::simplex_ab::{Answer, Engine, Matrix, Request, Side};
+use lp_ip_craft::{CancellationToken, Error, Result, Status, Tolerances};
+use lp_ip_craft_native::simplex_ab::{
+    Answer, BoundEdit, Engine, Limits, Matrix, Request, Side, record_reference_timing,
+};
 
 use crate::convert::{index, indices};
 use crate::{guarded, interrupt, map_status, require_ok};
@@ -20,6 +21,8 @@ pub fn factory(matrix: Matrix) -> Result<Box<dyn Engine>> {
         let m = matrix.rows;
         let mut highs = Highs::new();
         require_ok(highs.set_option_value_bool("output_flag", false), "output")?;
+        // The pinned reference may predate the optional Rust node path.
+        let _ = highs.set_option_value_bool("rust_node_reoptimization", true);
         for (key, value) in [
             ("presolve", "off"),
             ("parallel", "off"),
@@ -59,6 +62,8 @@ pub fn factory(matrix: Matrix) -> Result<Box<dyn Engine>> {
             bound_edits: (Vec::new(), Vec::new(), Vec::new()),
             cost_edits: (Vec::new(), Vec::new()),
             basic_scratch: Vec::new(),
+            row_activity: Vec::new(),
+            feasibility_retries: 0,
             last_node_options: None,
         }) as Box<dyn Engine>)
     })
@@ -77,11 +82,13 @@ struct Port {
     bound_edits: (Vec<HighsInt>, Vec<f64>, Vec<f64>),
     cost_edits: (Vec<HighsInt>, Vec<f64>),
     basic_scratch: Vec<HighsInt>,
+    row_activity: Vec<f64>,
+    feasibility_retries: u64,
     last_node_options: Option<([u64; 2], [HighsInt; 2])>,
 }
 
 impl Port {
-    fn refresh(&mut self, r: &Request) -> Result<bool> {
+    fn refresh(&mut self, r: &Request) -> Result<()> {
         if let Some(matrix) = self.pending.take() {
             let expected = index(matrix.value_.len())?;
             require_ok(
@@ -107,8 +114,19 @@ impl Port {
             self.upper.clone_from(&r.upper);
             self.costs.clone_from(&r.costs);
         } else {
-            self.update_bounds(0..self.n, r, Highs::change_cols_bounds_by_set)?;
-            self.update_bounds(self.n..self.n + self.m, r, Highs::change_rows_bounds_by_set)?;
+            let bounds = |range: std::ops::Range<usize>| {
+                range.map(|index| BoundEdit {
+                    index,
+                    lower: r.lower[index],
+                    upper: r.upper[index],
+                })
+            };
+            self.update_bounds(0, bounds(0..self.n), Highs::change_cols_bounds_by_set)?;
+            self.update_bounds(
+                self.n,
+                bounds(self.n..self.n + self.m),
+                Highs::change_rows_bounds_by_set,
+            )?;
             let (columns, costs) = &mut self.cost_edits;
             columns.clear();
             costs.clear();
@@ -132,39 +150,46 @@ impl Port {
                 }
             }
         }
-        let reused = self.basis == r.basis;
+        Ok(())
+    }
+
+    fn refresh_basis(&mut self, sides: &[Side]) -> Result<bool> {
+        let reused = self.basis == sides;
         if !reused && self.m > 0 {
-            let (cols, rows) = r.basis.split_at(self.n);
-            let basis = HighsBasis {
-                col_status: cols.iter().copied().map(encode).collect(),
-                row_status: rows.iter().copied().map(encode).collect(),
-                ..HighsBasis::default()
-            };
+            // A complete basis can use a retained factor. An incomplete
+            // basis still goes through HiGHS's basis completion.
+            let alien = sides.iter().filter(|&&side| side == Side::Basic).count() != self.m;
+            let basis = node_basis(sides, self.n, alien);
             require_ok(
                 self.highs.set_basis(&basis, b"simplex-ab"),
                 "restore node basis",
             )?;
-            self.basis.clone_from(&r.basis);
+            self.basis.clear();
+            self.basis.extend_from_slice(sides);
         }
         Ok(reused)
     }
 
     fn update_bounds(
         &mut self,
-        range: Range<usize>,
-        r: &Request,
+        start: usize,
+        edits: impl IntoIterator<Item = BoundEdit>,
         change: ChangeBounds,
     ) -> Result<()> {
         let (set, lower, upper) = &mut self.bound_edits;
         set.clear();
         lower.clear();
         upper.clear();
-        let start = range.start;
-        for j in range {
-            if self.lower[j] != r.lower[j] || self.upper[j] != r.upper[j] {
+        for BoundEdit {
+            index: j,
+            lower: lo,
+            upper: hi,
+        } in edits
+        {
+            if self.lower[j] != lo || self.upper[j] != hi {
                 set.push(index(j - start)?);
-                lower.push(r.lower[j]);
-                upper.push(r.upper[j]);
+                lower.push(lo);
+                upper.push(hi);
             }
         }
         if !set.is_empty() {
@@ -208,18 +233,7 @@ impl Port {
                 "highs-rust: node bounds or costs outside the supported range".into(),
             ));
         }
-        let mut answer = Answer {
-            status: Status::NumericalFailure,
-            iterations: 0,
-            basic: Vec::new(),
-            basis: Vec::new(),
-            values: Vec::new(),
-            reduced_costs: Vec::new(),
-            row_duals: Vec::new(),
-            dual_ray: None,
-            primal_ray: None,
-            reused: false,
-        };
+        let mut answer = empty_answer(Status::NumericalFailure);
         if cancel.is_cancelled() {
             answer.status = Status::Cancelled;
             return Ok(answer);
@@ -240,48 +254,209 @@ impl Port {
             }
             return Ok(answer);
         }
-        answer.reused = self.refresh(&r)?;
-        let seconds = r
+        self.refresh(&r)?;
+        let reused = self.refresh_basis(&r.basis)?;
+        self.solve_loaded(r.limits(), cancel, began, reused)
+    }
+
+    fn run_bound_edits(
+        &mut self,
+        edits: &[BoundEdit],
+        basis: &[Side],
+        limits: Limits,
+        cancel: &CancellationToken,
+    ) -> Result<Answer> {
+        let began = Instant::now();
+        if cancel.is_cancelled() {
+            return Ok(empty_answer(Status::Cancelled));
+        }
+        if basis.len() != self.n + self.m
+            || edits.windows(2).any(|pair| pair[0].index >= pair[1].index)
+            || edits.iter().any(|e| {
+                e.index >= basis.len()
+                    || [e.lower, e.upper]
+                        .iter()
+                        .any(|x| x.is_nan() || (x.is_finite() && x.abs() >= 1e30))
+            })
+        {
+            return Err(Error::InvalidInput(
+                "highs-rust: invalid sparse node request".into(),
+            ));
+        }
+        let (cols, rows) = edits.split_at(edits.partition_point(|e| e.index < self.n));
+        self.update_bounds(0, cols.iter().copied(), Highs::change_cols_bounds_by_set)?;
+        self.update_bounds(
+            self.n,
+            rows.iter().copied(),
+            Highs::change_rows_bounds_by_set,
+        )?;
+        let reused = self.refresh_basis(basis)?;
+        self.solve_loaded(limits, cancel, began, reused)
+    }
+
+    fn point_is_feasible(&mut self, primal_tolerance: f64) -> bool {
+        let point = self.highs.get_solution();
+        if !point.value_valid || point.col_value.len() != self.n {
+            return false;
+        }
+        self.row_activity.resize(self.m, 0.0);
+        self.row_activity.fill(0.0);
+        self.highs.get_lp().a_matrix_.alpha_product_plus_y(
+            1.0,
+            &point.col_value,
+            &mut self.row_activity,
+            false,
+        );
+        let tolerance = primal_tolerance.max(Tolerances::default().feasibility);
+        point
+            .col_value
+            .iter()
+            .chain(&self.row_activity)
+            .zip(self.lower.iter().zip(&self.upper))
+            .all(|(&x, (&lo, &hi))| x.is_finite() && x >= lo - tolerance && x <= hi + tolerance)
+    }
+
+    fn retry_after_feasibility_check(
+        &mut self,
+        answer: &mut Answer,
+        limits: Limits,
+        cancel: &CancellationToken,
+        began: Instant,
+    ) -> Result<()> {
+        self.feasibility_retries += 1;
+        answer.reused = false;
+        require_ok(self.highs.clear_solver(), "discard the invalid node factor")?;
+        self.last_node_options = None;
+        if cancel.is_cancelled() {
+            answer.status = Status::Cancelled;
+            return Ok(());
+        }
+        let remaining_pivots = limits.iterations.saturating_sub(answer.iterations);
+        if remaining_pivots == 0 {
+            answer.status = Status::IterationLimit;
+            return Ok(());
+        }
+        let limit = HighsInt::try_from(remaining_pivots).unwrap_or(HighsInt::MAX);
+        require_ok(
+            self.highs
+                .set_option_value_int("simplex_iteration_limit", limit),
+            "retry iteration limit",
+        )?;
+        if self.m > 0 {
+            let basis = node_basis(&self.basis, self.n, true);
+            require_ok(
+                self.highs.set_basis(&basis, b"node feasibility retry"),
+                "refactor the requested basis",
+            )?;
+        }
+        let remaining_seconds = limits
+            .seconds
+            .map_or(f64::INFINITY, |s| s - began.elapsed().as_secs_f64());
+        if remaining_seconds <= 0.0 {
+            answer.status = Status::TimeLimit;
+            return Ok(());
+        }
+        require_ok(
+            self.highs
+                .set_option_value_double("time_limit", remaining_seconds),
+            "retry time limit",
+        )?;
+        self.highs.zero_all_clocks();
+        let _ = self
+            .highs
+            .set_option_value_bool("rust_node_reoptimization", false);
+        let call = self.highs.run();
+        let _ = self
+            .highs
+            .set_option_value_bool("rust_node_reoptimization", true);
+        answer.iterations +=
+            u64::try_from(self.highs.get_info().simplex_iteration_count).unwrap_or(0);
+        answer.status = map_status(*self.highs.get_model_status(), call);
+        if answer.status == Status::Optimal && !self.point_is_feasible(limits.primal_tolerance) {
+            require_ok(
+                self.highs.clear_solver(),
+                "discard the invalid retried solution",
+            )?;
+            answer.status = Status::NumericalFailure;
+        }
+        Ok(())
+    }
+
+    fn solve_loaded(
+        &mut self,
+        limits: Limits,
+        cancel: &CancellationToken,
+        began: Instant,
+        reused: bool,
+    ) -> Result<Answer> {
+        let mut answer = empty_answer(Status::NumericalFailure);
+        answer.reused = reused;
+        let seconds = limits
             .seconds
             .map_or(f64::INFINITY, |s| s - began.elapsed().as_secs_f64());
         if seconds <= 0. {
             answer.status = Status::TimeLimit;
             return Ok(answer);
         }
-        require_ok(
-            self.highs.set_option_value_double("time_limit", seconds),
-            "time_limit",
-        )?;
-        let tolerances = [r.primal_tolerance, r.dual_tolerance];
+        let tolerances = [limits.primal_tolerance, limits.dual_tolerance];
         let integers = [
-            HighsInt::try_from(r.iterations).unwrap_or(HighsInt::MAX),
-            if r.unweighted { 0 } else { -1 },
+            HighsInt::try_from(limits.iterations).unwrap_or(HighsInt::MAX),
+            if limits.unweighted { 0 } else { -1 },
         ];
         let current = (tolerances.map(f64::to_bits), integers);
-        if self.last_node_options != Some(current) {
-            for (key, value) in ["primal_feasibility_tolerance", "dual_feasibility_tolerance"]
+        // A result for the identical admitted LP is still valid. A model
+        // change invalidates this status even if basic membership is unchanged.
+        let previous = reused
+            && self
+                .last_node_options
+                .is_some_and(|(tol, _)| tol == current.0)
+            && *self.highs.get_model_status() == HighsModelStatus::Optimal
+            && self.highs.get_solution().value_valid
+            && self.highs.get_solution().dual_valid;
+        let (run_started, extraction_started) = if previous {
+            if cancel.is_cancelled() {
+                answer.status = Status::Cancelled;
+                return Ok(answer);
+            }
+            answer.status = Status::Optimal;
+            let now = Instant::now();
+            (now, now)
+        } else {
+            require_ok(
+                self.highs.set_option_value_double("time_limit", seconds),
+                "time_limit",
+            )?;
+            if self.last_node_options != Some(current) {
+                for (key, value) in ["primal_feasibility_tolerance", "dual_feasibility_tolerance"]
+                    .into_iter()
+                    .zip(tolerances)
+                {
+                    require_ok(self.highs.set_option_value_double(key, value), key)?;
+                }
+                for (key, value) in [
+                    "simplex_iteration_limit",
+                    "simplex_dual_edge_weight_strategy",
+                ]
                 .into_iter()
-                .zip(tolerances)
-            {
-                require_ok(self.highs.set_option_value_double(key, value), key)?;
+                .zip(integers)
+                {
+                    require_ok(self.highs.set_option_value_int(key, value), key)?;
+                }
+                self.last_node_options = Some(current);
             }
-            for (key, value) in [
-                "simplex_iteration_limit",
-                "simplex_dual_edge_weight_strategy",
-            ]
-            .into_iter()
-            .zip(integers)
+            self.highs.zero_all_clocks();
+            interrupt(&mut self.highs, cancel)?;
+            let run_started = Instant::now();
+            let call = self.highs.run();
+            answer.status = map_status(*self.highs.get_model_status(), call);
+            answer.iterations =
+                u64::try_from(self.highs.get_info().simplex_iteration_count).unwrap_or(0);
+            if answer.status == Status::Optimal && !self.point_is_feasible(limits.primal_tolerance)
             {
-                require_ok(self.highs.set_option_value_int(key, value), key)?;
+                self.retry_after_feasibility_check(&mut answer, limits, cancel, began)?;
             }
-            self.last_node_options = Some(current);
-        }
-        self.highs.zero_all_clocks();
-        interrupt(&mut self.highs, cancel)?;
-        let call = self.highs.run();
-        answer.status = map_status(*self.highs.get_model_status(), call);
-        answer.iterations =
-            u64::try_from(self.highs.get_info().simplex_iteration_count).unwrap_or(0);
+            (run_started, Instant::now())
+        };
         let basis = self.highs.get_basis();
         if matches!(
             answer.status,
@@ -292,7 +467,7 @@ impl Port {
                 .col_status
                 .iter()
                 .chain(&basis.row_status)
-                .zip(r.lower.iter().zip(&r.upper))
+                .zip(self.lower.iter().zip(&self.upper))
                 .map(|(&side, (&lo, &hi))| decode(side, lo, hi))
                 .collect();
             if self.m > 0 {
@@ -368,7 +543,28 @@ impl Port {
                 answer.primal_ray = available.then_some(ray);
             }
         }
+        record_reference_timing(
+            answer.reused,
+            (run_started - began).as_secs_f64(),
+            (extraction_started - run_started).as_secs_f64(),
+            extraction_started.elapsed().as_secs_f64(),
+        );
         Ok(answer)
+    }
+}
+
+fn empty_answer(status: Status) -> Answer {
+    Answer {
+        status,
+        iterations: 0,
+        basic: Vec::new(),
+        basis: Vec::new(),
+        values: Vec::new(),
+        reduced_costs: Vec::new(),
+        row_duals: Vec::new(),
+        dual_ray: None,
+        primal_ray: None,
+        reused: false,
     }
 }
 
@@ -380,6 +576,39 @@ type ChangeBounds = fn(
     Option<&[f64]>,
 ) -> highs_rust::lp_data::highs_status::HighsStatus;
 
+impl Drop for Port {
+    fn drop(&mut self) {
+        if std::env::var_os("LPIP_SIMPLEX_NODE_STATS").is_none() {
+            return;
+        }
+        let mut counters = vec![format!("feasibility_retries={}", self.feasibility_retries)];
+        for key in [
+            "primal_reuses",
+            "dual_reuses",
+            "primal_rebuilds",
+            "dual_rebuilds",
+            "delta_ftrans",
+            "sibling_restores",
+            "first_rebuilds_saved",
+            "edge_weight_btrans",
+            "factorizations",
+            "prepared_snapshots",
+            "factor_checks",
+            "factor_checks_reused",
+        ] {
+            let mut value = 0;
+            if self
+                .highs
+                .get_info_value_int(&format!("rust_node_{key}"), &mut value)
+                == highs_rust::lp_data::highs_status::HighsStatus::Ok
+            {
+                counters.push(format!("{key}={value}"));
+            }
+        }
+        eprintln!("node simplex {}x{} {}", self.m, self.n, counters.join(" "));
+    }
+}
+
 impl Engine for Port {
     fn solve(&mut self, request: Request, cancel: &CancellationToken) -> Result<Answer> {
         if self.failed {
@@ -390,6 +619,29 @@ impl Engine for Port {
         let result = guarded(|| self.run(request, cancel));
         self.failed = result.is_err();
         result
+    }
+
+    fn solve_bound_edits(
+        &mut self,
+        edits: &[BoundEdit],
+        basis: &[Side],
+        limits: Limits,
+        cancel: &CancellationToken,
+    ) -> Option<Result<Answer>> {
+        if self.failed || self.pending.is_some() || self.n == 0 {
+            return None;
+        }
+        let result = guarded(|| self.run_bound_edits(edits, basis, limits, cancel));
+        self.failed = result.is_err();
+        Some(result)
+    }
+
+    fn keep_parent_basis(&mut self) {
+        if self.pending.is_none() && !self.failed {
+            let _ = self
+                .highs
+                .set_option_value_bool("rust_node_keep_parent_basis", true);
+        }
     }
 
     fn tableau_row(&mut self, row: usize, weights: &mut [f64]) -> bool {
@@ -410,6 +662,17 @@ impl Engine for Port {
             return false;
         }
         weights.iter().all(|v| v.is_finite())
+    }
+}
+
+fn node_basis(sides: &[Side], n: usize, alien: bool) -> HighsBasis {
+    let (cols, rows) = sides.split_at(n);
+    HighsBasis {
+        alien,
+        was_alien: alien,
+        col_status: cols.iter().copied().map(encode).collect(),
+        row_status: rows.iter().copied().map(encode).collect(),
+        ..HighsBasis::default()
     }
 }
 

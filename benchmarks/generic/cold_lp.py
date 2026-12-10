@@ -8,6 +8,9 @@
 Use --arms native highs-matched highs-rust to compare the two HiGHS
 implementations on the same row-wise matrix with presolve off. Build the Rust
 runner with cargo build --release --locked -p lp-ip-craft-highs --example cold_lp.
+Compare the initial sweep using highs-rust-sweep and highs-cpp-sweep.
+Use highs-rust-full and highs-cpp-full to compare unlimited presolve.
+The Rust presolve arms need highs-rust e4dad2f (the pinned revision) or later.
 
 The order of the requested arms rotates across repeats and cases. Native results include
 an independent original-model candidate audit. HiGHS's public iteration
@@ -49,6 +52,10 @@ ARMS = {
     "highs": {},
     "highs-matched": {"presolve": "off"},
     "highs-rust": {},
+    "highs-rust-sweep": {},
+    "highs-rust-full": {},
+    "highs-cpp-sweep": {"presolve": "on", "presolve_reduction_limit": 0},
+    "highs-cpp-full": {"presolve": "on"},
     "highs-raw": {"presolve": "off"},
     "highs-raw-unperturbed": {
         "presolve": "off", "dual_simplex_cost_perturbation_multiplier": 0.0,
@@ -56,6 +63,8 @@ ARMS = {
     "highs-raw-devex": {"presolve": "off", "simplex_dual_edge_weight_strategy": 1},
     "highs-raw-unscaled": {"presolve": "off", "simplex_scale_strategy": 0},
 }
+RUST_ARMS = {"highs-rust", "highs-rust-sweep", "highs-rust-full"}
+MATCHED_CPP_ARMS = {"highs-matched", "highs-cpp-sweep", "highs-cpp-full"}
 
 
 def load_native(data):
@@ -74,15 +83,18 @@ def load_native(data):
     ), len(data["row_lower"]), len(data["variable_lower"]), len(data["matrix"]["indices"])
 
 
-def native(model, cap, overrides):
+def native(model, cap, overrides, tolerance=None):
     import lp_ip_craft as lp
 
     settings = lp.NativeOptions(time_limit_seconds=cap, component_threads=1, **overrides)
     began = time.perf_counter()
-    result = lp.solve(model, backend="native", options=lp.Options(threads=1),
-                      backend_options=settings)
+    options = lp.Options(threads=1, **(
+        {} if tolerance is None else {"feasibility_tolerance": tolerance}
+    ))
+    result = lp.solve(model, backend="native", options=options, backend_options=settings)
     wall = time.perf_counter() - began
-    audit = lp.evaluate(model, result.candidate) if result.candidate is not None else None
+    audit = (lp.evaluate(model, result.candidate, feasibility_tolerance=options.feasibility_tolerance)
+             if result.candidate is not None else None)
     opts = dict(result.backend.effective_options)
     return {
         "status": result.status, "objective": None if audit is None else audit.objective,
@@ -123,7 +135,7 @@ def highs_model(highspy, data, *, mixed=False):
     return lp_model
 
 
-def highs(path, cap, overrides, log, model, data=None, pivots=None):
+def highs(path, cap, overrides, log, model, data=None, pivots=None, tolerance=1e-8):
     import highspy
     import lp_ip_craft as lp
     import numpy as np
@@ -132,7 +144,7 @@ def highs(path, cap, overrides, log, model, data=None, pivots=None):
     options = dict(
         threads=1, solver="simplex", simplex_strategy=1,
         time_limit=cap, output_flag=log is not None,
-        primal_feasibility_tolerance=1e-8, dual_feasibility_tolerance=1e-8,
+        primal_feasibility_tolerance=tolerance, dual_feasibility_tolerance=tolerance,
     )
     if pivots is not None:
         options["simplex_iteration_limit"] = pivots
@@ -162,12 +174,12 @@ def highs(path, cap, overrides, log, model, data=None, pivots=None):
     wall = time.perf_counter() - began
     info = h.getInfo()
     solution = h.getSolution()
-    audit = lp.evaluate(model, solution.col_value, feasibility_tolerance=1e-8) if (
+    audit = lp.evaluate(model, solution.col_value, feasibility_tolerance=tolerance) if (
         solution.value_valid and h.getModelStatus() not in (
             highspy.HighsModelStatus.kInfeasible, highspy.HighsModelStatus.kUnboundedOrInfeasible,
         )
     ) else None
-    return {
+    record = {
         "status": h.modelStatusToString(h.getModelStatus()).lower().replace(" ", "_"),
         "version": h.version(), "solve_status": str(solve_status),
         "objective": None if audit is None else audit.objective,
@@ -177,13 +189,36 @@ def highs(path, cap, overrides, log, model, data=None, pivots=None):
         "pivots": info.simplex_iteration_count, "wall": wall, "solve_seconds": h.getRunTime(),
         "basis_valid": bool(info.basis_validity),
     }
+    if data is not None and overrides.get("presolve") == "on":
+        # Separate presolve for the IR footprint. It is outside solve timing.
+        probe = highspy.Highs()
+        for key in ("threads", "solver", "presolve", "presolve_reduction_limit",
+                    "primal_feasibility_tolerance", "dual_feasibility_tolerance",
+                    "time_limit"):
+            value = (options | overrides).get(key)
+            if value is not None and probe.setOptionValue(key, value) != highspy.HighsStatus.kOk:
+                raise ValueError(f"presolve probe rejected {key}={value!r}")
+        probe.setOptionValue("output_flag", False)
+        if probe.passModel(lp_model) == highspy.HighsStatus.kError:
+            raise ValueError("presolve probe could not admit the LP")
+        if probe.presolve() == highspy.HighsStatus.kError:
+            raise ValueError("presolve probe failed")
+        ir = probe.getPresolvedLp()
+        matrix = ir.a_matrix_
+        vectors = ir.num_col_ if matrix.format_ == highspy.MatrixFormat.kColwise else ir.num_row_
+        record["presolve"] = {
+            "presolve_status": str(probe.getModelPresolveStatus()),
+            "presolved_rows": ir.num_row_, "presolved_columns": ir.num_col_,
+            "presolved_nonzeros": int(matrix.start_[vectors]) if vectors else 0,
+        }
+    return record
 
 
 def run_case(name, content, args, index):
     data, _ = parse_mps(content.decode("ascii"))
     model, rows, columns, nonzeros = load_native(data)
     serialized = (json.dumps(data, allow_nan=False).encode()
-                  if "highs-rust" in args.arms else None)
+                  if RUST_ARMS.intersection(args.arms) else None)
     digest = hashlib.sha256(content).hexdigest()
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / f"{name}.mps"
@@ -193,11 +228,17 @@ def run_case(name, content, args, index):
             order = args.arms[offset:] + args.arms[:offset]
             for arm in order:
                 log = None
-                if arm == "highs-rust":
+                if arm in RUST_ARMS:
                     try:
                         command = [str(args.highs_rust_runner.resolve()), str(args.cap)]
                         if args.highs_pivots is not None:
                             command.append(str(args.highs_pivots))
+                        if arm == "highs-rust-sweep":
+                            command.append("--initial-sweep")
+                        elif arm == "highs-rust-full":
+                            command.extend(("--presolve-reduction-limit", "-1"))
+                        if args.feasibility_tolerance is not None:
+                            command.extend(("--feasibility-tolerance", str(args.feasibility_tolerance)))
                         result = subprocess.run(command, input=serialized, capture_output=True,
                                                 timeout=args.cap + 30)
                         row = (json.loads(result.stdout) if result.returncode == 0 else
@@ -209,12 +250,16 @@ def run_case(name, content, args, index):
                         log = args.logs / f"{name}-{arm}-{repeat}.log"
                         log.unlink(missing_ok=True)
                     row = highs(path, args.cap, ARMS[arm],
-                                log if arm != "highs-matched" else None, model,
-                                data if arm == "highs-matched" else None, args.highs_pivots)
+                                log if arm not in MATCHED_CPP_ARMS else None, model,
+                                data if arm in MATCHED_CPP_ARMS else None, args.highs_pivots,
+                                args.feasibility_tolerance or 1e-8)
                 else:
-                    row = native(model, args.cap, ARMS[arm] | args.native_options)
+                    row = native(model, args.cap, ARMS[arm] | args.native_options,
+                                 args.feasibility_tolerance)
+                tolerance = args.feasibility_tolerance or (1e-8 if arm.startswith("highs") else 1e-7)
                 row.update(model=name, arm=arm, repeat=repeat, rows=rows, columns=columns,
-                           nonzeros=nonzeros, mps_sha256=digest, cap=args.cap)
+                           nonzeros=nonzeros, mps_sha256=digest, cap=args.cap,
+                           feasibility_tolerance=tolerance)
                 print(json.dumps(row, allow_nan=False), flush=True)
 
 
@@ -232,6 +277,8 @@ def main():
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--highs-pivots", type=int,
                         help="matched simplex pivot limit for the HiGHS arms")
+    parser.add_argument("--feasibility-tolerance", type=float,
+                        help="absolute original-space tolerance shared by all arms")
     parser.add_argument("--logs", type=Path)
     parser.add_argument("--native-options", type=json.loads, default={},
                         help="additional native options, applied to all native arms")
@@ -240,15 +287,19 @@ def main():
         parser.error("cap must be finite and positive, and repeats must be at least one")
     if args.highs_pivots is not None and not 0 <= args.highs_pivots <= 2**31 - 1:
         parser.error("--highs-pivots must be within the 32-bit HiGHS simplex limit")
+    if args.feasibility_tolerance is not None and not (
+        math.isfinite(args.feasibility_tolerance) and args.feasibility_tolerance > 0
+    ):
+        parser.error("--feasibility-tolerance must be finite and positive")
     if not isinstance(args.native_options, dict):
         parser.error("--native-options must be a JSON object")
     if args.logs is not None:
         args.logs.mkdir(parents=True, exist_ok=True)
-    if "highs-rust" in args.arms and not args.highs_rust_runner.is_file():
+    if RUST_ARMS.intersection(args.arms) and not args.highs_rust_runner.is_file():
         parser.error(f"build the Rust runner first: {args.highs_rust_runner}")
-    if any(arm.startswith("highs") and arm != "highs-rust" for arm in args.arms):
+    if any(arm.startswith("highs") and arm not in RUST_ARMS for arm in args.arms):
         banner_to_stderr()
-    if "highs-matched" in args.arms:
+    if MATCHED_CPP_ARMS.intersection(args.arms):
         import highspy
 
         reference = highspy.Highs()
