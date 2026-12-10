@@ -595,6 +595,8 @@ impl Drop for Port {
             "prepared_snapshots",
             "factor_checks",
             "factor_checks_reused",
+            "optimal_checks",
+            "clean_kkt_checks",
         ] {
             let mut value = 0;
             if self

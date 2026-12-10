@@ -10,7 +10,7 @@ implementations on the same row-wise matrix with presolve off. Build the Rust
 runner with cargo build --release --locked -p lp-ip-craft-highs --example cold_lp.
 Compare the initial sweep using highs-rust-sweep and highs-cpp-sweep.
 Use highs-rust-full and highs-cpp-full to compare unlimited presolve.
-The Rust presolve arms need highs-rust e4dad2f (the pinned revision) or later.
+The Rust presolve arms need highs-rust e4dad2f or later (the pin is later).
 
 The order of the requested arms rotates across repeats and cases. Native results include
 an independent original-model candidate audit. HiGHS's public iteration
