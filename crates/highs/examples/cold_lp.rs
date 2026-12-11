@@ -91,8 +91,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .parse()?;
             }
             "--mip-search-tolerance" => {
-                search_feasibility_tolerance = Some(args.next()
-                    .ok_or("missing MIP search tolerance")?.parse()?);
+                search_feasibility_tolerance =
+                    Some(args.next().ok_or("missing MIP search tolerance")?.parse()?);
             }
             _ if limit.is_none() => limit = Some(arg.parse()?),
             _ => return Err("unexpected argument".into()),
@@ -169,9 +169,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cancel = CancellationToken::default();
     let result = if serial_mip {
         HighsRustSerialMipSolver {
-            time_limit_seconds: Some(cap), use_default_mip_options, search_feasibility_tolerance,
+            time_limit_seconds: Some(cap),
+            use_default_mip_options,
+            search_feasibility_tolerance,
         }
-            .solve(&model, &options, None, &cancel)
+        .solve(&model, &options, None, &cancel)
     } else if mip {
         HighsRustMipSolver {
             time_limit_seconds: Some(cap),

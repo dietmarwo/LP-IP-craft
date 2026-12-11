@@ -229,7 +229,6 @@ fn rejects_mip_and_lossy_matrix_admission() {
 }
 
 #[test]
-#[ignore = "requires a highs-rust build with the serial MIP proof path"]
 fn standalone_mip_checks_proof_in_original_model_units() {
     let options = Options::default();
     let token = CancellationToken::default();
@@ -278,7 +277,8 @@ fn serial_mip_checks_a_fractional_root_in_both_senses() {
             kinds: vec![VariableKind::Binary; n],
             matrix: CsrMatrix::from_dense(n, n, &entries).unwrap(),
             rows: Bounds::new(vec![f64::NEG_INFINITY; n], vec![1.0; n]),
-        }).unwrap();
+        })
+        .unwrap();
         let solved = solver.solve(&model, &options, None, &token).unwrap();
         assert_eq!(solved.status, Status::Optimal, "{}", solved.message);
         let audit = solved.evaluation.unwrap();
@@ -290,14 +290,20 @@ fn serial_mip_checks_a_fractional_root_in_both_senses() {
             (vec![1.0; n], StartStatus::Rejected),
         ] {
             let start = WarmStart::from_primal(start);
-            let solved = solver.solve(&model, &options, Some(&start), &token).unwrap();
+            let solved = solver
+                .solve(&model, &options, Some(&start), &token)
+                .unwrap();
             assert_eq!(solved.status, Status::Optimal, "{}", solved.message);
             assert_eq!(solved.backend.start_status, expected);
             assert_eq!(solved.best_bound, Some(13.0 + sign * 9.0));
         }
         let warm = WarmStart::from_primal(vec![1.0, 0.0, 1.0, 0.0, 0.0]);
-        let stopped = HighsRustSerialMipSolver { time_limit_seconds: Some(0.0), ..Default::default() }
-            .solve(&model, &options, Some(&warm), &token).unwrap();
+        let stopped = HighsRustSerialMipSolver {
+            time_limit_seconds: Some(0.0),
+            ..Default::default()
+        }
+        .solve(&model, &options, Some(&warm), &token)
+        .unwrap();
         assert_eq!(stopped.status, Status::TimeLimit);
         assert_eq!(stopped.candidate, Some(warm.primal));
         assert_eq!(stopped.best_bound, None);
