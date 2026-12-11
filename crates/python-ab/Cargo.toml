@@ -1,0 +1,34 @@
+[package]
+name = "lp-ip-craft-python-ab"
+description = "Development only: the PyO3 binding of crates/python with the simplex A/B hook on the HiGHS Rust port"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Builds the same source as crates/python. The published Python package must
+# not refer to lp-ip-craft-highs (its source distribution leaves that crate
+# out), so the A/B hook lives in this manifest only. Build the extension with
+#   maturin build --release --locked -m crates/python-ab/Cargo.toml --features simplex-ab
+[lib]
+name = "_native_ab"
+path = "../python/src/lib.rs"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[features]
+decision-capture = ["lp-ip-craft-native/decision-capture"]
+highs-layers = ["lp-ip-craft-native/highs-layers"]
+# Serial node-LP comparison with the Rust port (LPIP_SIMPLEX_AB=highs-rust).
+simplex-ab = ["dep:lp-ip-craft-highs", "lp-ip-craft-native/simplex-ab"]
+
+[dependencies]
+lp-ip-craft-highs = { path = "../highs", features = ["simplex-ab"], optional = true }
+lp-ip-craft = { path = "../core" }
+pyo3 = { version = "0.30.1", features = ["abi3-py310"] }
+
+[dependencies.lp-ip-craft-native]
+path = "../native"

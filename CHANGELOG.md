@@ -453,8 +453,11 @@ rather than from more heuristics in this crate.
   clean-KKT counters.
 - The development-only `simplex-ab` comparison uses the Rust port for node LPs
   and can run without a C++ HiGHS library. Select it with
-  `LPIP_SIMPLEX_AB=highs-rust`. The two Python backends remain `dummy` and
-  `native`.
+  `LPIP_SIMPLEX_AB=highs-rust` in an extension built from the
+  development-only manifest `crates/python-ab` (`maturin build -m
+  crates/python-ab/Cargo.toml --features simplex-ab`); the published Python
+  package does not refer to the port. The two Python backends remain `dummy`
+  and `native`.
 - The Rust node-LP engine of `simplex-ab` reuses its edit and basic-variable
   buffers and sets the node tolerance and limit options only when they
   change. Pivots, bounds and node sequences are unchanged.

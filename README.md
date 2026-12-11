@@ -273,6 +273,7 @@ target card](docs/target-card.md). Earlier native iterations are under
 | `crates/native` | Dual simplex (`lp.rs`), sparse LU (`lu.rs`), presolve, components, integer search |
 | `crates/python`, `python/lp_ip_craft` | Optional PyO3/Python interface |
 | `crates/highs` | `lp-ip-craft-highs`, not published: development-only adapters to [highs-rust](https://github.com/dietmarwo/highs-rust), the exact Rust port of HiGHS (Linux only) |
+| `crates/python-ab` | Development only: the Python extension with the simplex A/B hook on highs-rust (`--features simplex-ab`), built from the source of `crates/python` |
 | `tests`, `crates/*/tests` | Contract, numeric, exact-oracle and engine tests |
 | `examples/validate_native.py` | Optional SciPy/exact oracle on small models; not a package dependency |
 | `examples/validate_random.py` | Optional randomized LP/MIP differential check against SciPy |

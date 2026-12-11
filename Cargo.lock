@@ -305,6 +305,15 @@ name = "lp-ip-craft-python"
 version = "0.35.0"
 dependencies = [
  "lp-ip-craft",
+ "lp-ip-craft-native",
+ "pyo3",
+]
+
+[[package]]
+name = "lp-ip-craft-python-ab"
+version = "0.35.0"
+dependencies = [
+ "lp-ip-craft",
  "lp-ip-craft-highs",
  "lp-ip-craft-native",
  "pyo3",

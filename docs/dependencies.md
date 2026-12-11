@@ -29,6 +29,7 @@ default member, and it is not published. It depends on
 port of HiGHS 1.16.1, through git at the revision `crates/highs/Cargo.toml`
 pins. highs-rust has no Rust dependencies; like HiGHS, it calls the C
 library's `snprintf` and `strtod`, six `libm` functions and `clock_gettime`,
-so the adapter builds on Linux only. The Python crate refers to it only
-through the optional feature `simplex-ab`, which the released wheels do not
-enable. `cargo tree -p lp-ip-craft-native` does not contain it.
+so the adapter builds on Linux only. The published Python package does not
+refer to it. The development-only manifest `crates/python-ab` builds the same
+extension source with the A/B hook on the port (feature `simplex-ab`).
+`cargo tree -p lp-ip-craft-native` does not contain it.
