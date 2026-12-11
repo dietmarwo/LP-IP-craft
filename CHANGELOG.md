@@ -22,6 +22,10 @@ rather than from more heuristics in this crate.
 
 ### Added
 
+- The development-only `HighsRustSerialMipSolver` adapter runs the serial
+  Rust MIP backend when linked against the standalone MIP port. It checks
+  starts and returned incumbents against the original model, supports
+  cooperative cancellation, and reports its effective solver options.
 - The experimental serial simplex comparison passes node bound edits to the
   HiGHS Rust adapter and can replay captured LPs from identical bounds and
   basis memberships (cargo feature `simplex-node-replay`).

@@ -1,4 +1,4 @@
-//! Single-threaded LP simplex through a pinned revision of highs-rust.
+//! Single-threaded LP simplex and opt-in MIP through highs-rust.
 //! The adapter checks returned primal points and LP optimality in original
 //! model units. Conservative LP bounds are computed from the row duals.
 #![forbid(unsafe_code)]
@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use highs_rust::highs::Highs;
-use highs_rust::lp_data::hconst::{HighsModelStatus, K_CALLBACK_SIMPLEX_INTERRUPT};
+use highs_rust::lp_data::hconst::{HighsModelStatus, K_CALLBACK_MIP_INTERRUPT, K_CALLBACK_SIMPLEX_INTERRUPT};
 use highs_rust::lp_data::highs_status::HighsStatus;
 use highs_rust::lp_data::hstruct::HighsSolution;
 use highs_rust::util::highs_int::HighsInt;
@@ -44,6 +44,69 @@ pub struct HighsRustPresolvingSolver {
     reduction_limit: HighsInt,
 }
 
+/// Cold, single-threaded MIP through the linked highs-rust build.
+/// Models outside the build's implemented domain return [`Error::Unsupported`].
+#[derive(Clone, Debug, Default)]
+pub struct HighsRustMipSolver {
+    /// HiGHS time limit in seconds, including presolve.
+    pub time_limit_seconds: Option<f64>,
+}
+
+/// Opt-in serial branch-and-bound profile for MIPs with optional checked starts.
+#[derive(Clone, Debug, Default)]
+pub struct HighsRustSerialMipSolver {
+    /// Time limit in seconds, including presolve.
+    pub time_limit_seconds: Option<f64>,
+    /// Use the linked solver's default serial MIP feature switches.
+    pub use_default_mip_options: bool,
+    /// Override the search tolerance while checking original incumbents
+    /// with the requested `Options::tolerances`.
+    pub search_feasibility_tolerance: Option<f64>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum MipProfile {
+    Disabled,
+    Closures,
+    Serial { default_features: bool, search_tolerance: Option<f64> },
+}
+
+impl MipProfile {
+    fn is_serial(self) -> bool {
+        matches!(self, Self::Serial { .. })
+    }
+}
+
+impl LpIpSolver for HighsRustSerialMipSolver {
+    fn solve(
+        &mut self, model: &Model, options: &Options,
+        start: Option<&WarmStart>, cancel: &CancellationToken,
+    ) -> Result<SolveResult> {
+        let profile = MipProfile::Serial {
+            default_features: self.use_default_mip_options,
+            search_tolerance: self.search_feasibility_tolerance,
+        };
+        HighsRustSolver { time_limit_seconds: self.time_limit_seconds, iteration_limit: None }
+            .run(model, options, start, cancel, "on", None, profile)
+    }
+}
+
+impl LpIpSolver for HighsRustMipSolver {
+    fn solve(
+        &mut self,
+        model: &Model,
+        options: &Options,
+        start: Option<&WarmStart>,
+        cancel: &CancellationToken,
+    ) -> Result<SolveResult> {
+        HighsRustSolver {
+            time_limit_seconds: self.time_limit_seconds,
+            iteration_limit: None,
+        }
+        .run(model, options, start, cancel, "on", None, MipProfile::Closures)
+    }
+}
+
 impl LpIpSolver for HighsRustSolver {
     fn solve(
         &mut self,
@@ -52,7 +115,7 @@ impl LpIpSolver for HighsRustSolver {
         start: Option<&WarmStart>,
         cancel: &CancellationToken,
     ) -> Result<SolveResult> {
-        self.run(model, options, start, cancel, "off", None)
+        self.run(model, options, start, cancel, "off", None, MipProfile::Disabled)
     }
 }
 
@@ -74,6 +137,7 @@ impl LpIpSolver for HighsRustPresolvingSolver {
             cancel,
             "on",
             Some(self.reduction_limit),
+            MipProfile::Disabled,
         )
     }
 }
@@ -112,7 +176,7 @@ impl HighsRustSolver {
         reduction_limit: i64,
     ) -> Result<SolveResult> {
         let limit = presolve_limit(reduction_limit)?;
-        self.run(model, options, None, cancel, "on", Some(limit))
+        self.run(model, options, None, cancel, "on", Some(limit), MipProfile::Disabled)
     }
 
     fn run(
@@ -123,6 +187,7 @@ impl HighsRustSolver {
         cancel: &CancellationToken,
         presolve: &str,
         presolve_reduction_limit: Option<HighsInt>,
+        mip_profile: MipProfile,
     ) -> Result<SolveResult> {
         options.validate()?;
         if let Some(start) = start {
@@ -147,27 +212,48 @@ impl HighsRustSolver {
             .map_err(|_| {
                 Error::InvalidInput("highs-rust: iteration limit exceeds HighsInt".into())
             })?;
-        if model.is_mip() || options.threads != 1 {
-            let what = if model.is_mip() {
+        let is_mip = model.is_mip();
+        if (is_mip && mip_profile == MipProfile::Disabled) || options.threads != 1 {
+            let what = if is_mip && mip_profile == MipProfile::Disabled {
                 "MIP is Phase 11"
             } else {
                 "only one thread is supported"
             };
             return Err(Error::Unsupported(format!("highs-rust: {what}")));
         }
+        if is_mip && !mip_profile.is_serial() && start.is_some() {
+            return Err(Error::Unsupported(
+                "highs-rust: MIP starts require the general serial search".into(),
+            ));
+        }
 
         let began = Instant::now();
         let mut report = BackendReport::new("highs-rust");
         report.version = Some(VERSION.into());
+        let stopped = |status, message, report| {
+            let mut result = SolveResult::empty(status, message, report);
+            if let Some(start) = start.filter(|_| is_mip && mip_profile.is_serial()) {
+                if let Ok(evaluation) = check::evaluate(model, &start.primal, &options.tolerances) {
+                    if evaluation.feasible_candidate {
+                        result.candidate = Some(start.primal.clone());
+                        result.evaluation = Some(evaluation);
+                        result.backend.start_status = StartStatus::Evaluated;
+                        return result;
+                    }
+                }
+                result.backend.start_status = StartStatus::Rejected;
+            }
+            result
+        };
         if cancel.is_cancelled() {
-            return Ok(SolveResult::empty(
+            return Ok(stopped(
                 Status::Cancelled,
                 "cancelled before setup",
                 report,
             ));
         }
-        if presolve_reduction_limit.is_some() && self.time_limit_seconds == Some(0.0) {
-            return Ok(SolveResult::empty(
+        if (is_mip || presolve_reduction_limit.is_some()) && self.time_limit_seconds == Some(0.0) {
+            return Ok(stopped(
                 Status::TimeLimit,
                 "time limit reached before presolve",
                 report,
@@ -227,6 +313,54 @@ impl HighsRustSolver {
                 false,
                 highs.set_option_value_bool("output_flag", false),
             )?;
+            if is_mip {
+                let mut mip_tolerance = tolerance.min(options.tolerances.integrality).max(1e-10);
+                if let MipProfile::Serial { search_tolerance, .. } = mip_profile {
+                    if let Some(search_tolerance) = search_tolerance {
+                        mip_tolerance = search_tolerance;
+                    }
+                    require_ok(highs.set_mip_incumbent_tolerances(
+                        options.tolerances.feasibility, options.tolerances.integrality,
+                    ), "set MIP incumbent tolerances")?;
+                }
+                record(
+                    &mut report,
+                    "mip_lp_solver",
+                    "simplex",
+                    highs.set_option_value_string("mip_lp_solver", "simplex"),
+                )?;
+                record(
+                    &mut report,
+                    "parallel",
+                    "off",
+                    highs.set_option_value_string("parallel", "off"),
+                )?;
+                record(
+                    &mut report,
+                    "mip_feasibility_tolerance",
+                    mip_tolerance,
+                    highs.set_option_value_double("mip_feasibility_tolerance", mip_tolerance),
+                )?;
+                for key in ["mip_rel_gap", "mip_abs_gap"] {
+                    record(
+                        &mut report,
+                        key,
+                        0.0,
+                        highs.set_option_value_double(key, 0.0),
+                    )?;
+                }
+                if matches!(mip_profile, MipProfile::Serial { default_features: false, .. }) {
+                    for key in [
+                        "mip_allow_restart", "mip_detect_symmetry", "mip_allow_cut_separation_at_nodes",
+                        "mip_heuristic_run_feasibility_jump", "mip_heuristic_run_rins",
+                        "mip_heuristic_run_rens", "mip_heuristic_run_root_reduced_cost",
+                    ] {
+                        record(&mut report, key, false, highs.set_option_value_bool(key, false))?;
+                    }
+                    record(&mut report, "mip_heuristic_effort", 0.0,
+                        highs.set_option_value_double("mip_heuristic_effort", 0.0))?;
+                }
+            }
             for key in ["primal_feasibility_tolerance", "dual_feasibility_tolerance"] {
                 record(
                     &mut report,
@@ -236,12 +370,14 @@ impl HighsRustSolver {
                 )?;
             }
             if let Some(seconds) = self.time_limit_seconds {
-                record(
-                    &mut report,
-                    "time_limit",
-                    seconds,
-                    highs.set_option_value_double("time_limit", seconds),
-                )?;
+                if !mip_profile.is_serial() {
+                    record(
+                        &mut report,
+                        "time_limit",
+                        seconds,
+                        highs.set_option_value_double("time_limit", seconds),
+                    )?;
+                }
             }
             if let Some(limit) = iteration_limit {
                 record(
@@ -265,28 +401,53 @@ impl HighsRustSolver {
                 ));
             }
             if let Some(start) = start {
-                let status = highs.set_solution(&HighsSolution {
+                let valid = !is_mip || check::evaluate(model, &start.primal, &options.tolerances)
+                    .is_ok_and(|evaluation| evaluation.feasible_candidate);
+                report.start_status = if valid && highs.set_solution(&HighsSolution {
                     col_value: start.primal.clone(),
                     ..HighsSolution::default()
-                });
-                report.start_status = if status == HighsStatus::Error {
-                    StartStatus::Rejected
-                } else {
+                }) != HighsStatus::Error {
                     StartStatus::Submitted
+                } else {
+                    StartStatus::Rejected
                 };
             }
-            interrupt(&mut highs, cancel)?;
+            if is_mip && mip_profile.is_serial() {
+                let cancel = cancel.clone();
+                require_ok(highs.set_callback(Some(Rc::new(move |_, _, _, input| {
+                    input.user_interrupt = cancel.is_cancelled();
+                }))), "set MIP callback")?;
+                require_ok(highs.start_callback(K_CALLBACK_MIP_INTERRUPT), "start MIP callback")?;
+            } else if !is_mip {
+                interrupt(&mut highs, cancel)?;
+            }
             Ok(highs)
         })?;
         report.conversion_seconds = began.elapsed().as_secs_f64();
 
         let run_started = Instant::now();
-        let (raw, run_status, iterations) = guarded(|| {
+        if is_mip && cancel.is_cancelled() {
+            return Ok(stopped(
+                Status::Cancelled,
+                "cancelled before MIP solve",
+                report,
+            ));
+        }
+        if mip_profile.is_serial() {
+            if let Some(seconds) = self.time_limit_seconds {
+                let remaining = (seconds - began.elapsed().as_secs_f64()).max(0.0);
+                record(&mut report, "time_limit", remaining, highs.set_option_value_double("time_limit", remaining))?;
+            }
+        }
+        let (raw, run_status, iterations, nodes, mip_bound) = guarded(|| {
             let status = highs.run();
+            let info = highs.get_info();
             Ok((
                 *highs.get_model_status(),
                 status,
-                highs.get_info().simplex_iteration_count,
+                info.simplex_iteration_count,
+                info.mip_node_count,
+                info.mip_dual_bound,
             ))
         })?;
         report.solve_seconds = run_started.elapsed().as_secs_f64();
@@ -315,12 +476,17 @@ impl HighsRustSolver {
         let check_started = Instant::now();
         let mut result = SolveResult::empty(status, format!("highs-rust: {raw:?}"), report);
         result.iterations = u64::try_from(iterations).unwrap_or(0);
-        check_solution(model, options, highs.get_solution(), &mut result);
+        if is_mip {
+            result.nodes = u64::try_from(nodes).unwrap_or(0);
+            check_mip_solution(model, options, highs.get_solution(), mip_bound, &mut result);
+        } else {
+            check_solution(model, options, highs.get_solution(), &mut result);
+        }
         result.backend.check_seconds = check_started.elapsed().as_secs_f64();
         result.backend.total_seconds = began.elapsed().as_secs_f64();
         result.backend.time_budget_exceeded = self
             .time_limit_seconds
-            .is_some_and(|limit| result.backend.solve_seconds > limit);
+            .is_some_and(|limit| if mip_profile.is_serial() { result.backend.total_seconds > limit } else { result.backend.solve_seconds > limit });
         Ok(result)
     }
 }
@@ -460,6 +626,49 @@ fn check_solution(
                 "; independent LP optimality check failed: {residuals:?}"
             ));
         }
+    }
+}
+
+fn check_mip_solution(
+    model: &Model,
+    options: &Options,
+    solution: &HighsSolution,
+    bound: f64,
+    result: &mut SolveResult,
+) {
+    if matches!(
+        result.status,
+        Status::Infeasible | Status::InfeasibleOrUnbounded | Status::NumericalFailure
+    ) {
+        return;
+    }
+    result.best_bound = bound.is_finite().then_some(bound);
+    if solution.value_valid {
+        match check::evaluate(model, &solution.col_value, &options.tolerances) {
+            Ok(eval) if eval.feasible_candidate => {
+                result.candidate = Some(solution.col_value.clone());
+                result.evaluation = Some(eval);
+            }
+            Ok(eval) => result.message.push_str(&format!(
+                ". Original-model primal violation {} and integrality violation {}",
+                eval.primal_violation, eval.integrality_violation,
+            )),
+            Err(error) => result
+                .message
+                .push_str(&format!(". Original-model check failed with {error}")),
+        }
+    }
+    if result.status == Status::Optimal
+        && !result.evaluation.as_ref().is_some_and(|eval| {
+            let scale = 1.0_f64.max(eval.objective.abs()).max(bound.abs());
+            bound.is_finite()
+                && (eval.objective - bound).abs() <= options.tolerances.feasibility * scale
+        })
+    {
+        result.status = Status::NumericalFailure;
+        result
+            .message
+            .push_str(". The original-model MIP optimum check failed");
     }
 }
 
