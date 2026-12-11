@@ -28,7 +28,7 @@ use lp_ip_craft::{
 };
 
 /// Identify the solver and exact source revision used by the adapter.
-pub const VERSION: &str = "1.16.1+4465699f48f7457c119d986bd17e2f65783c96ed";
+pub const VERSION: &str = "1.16.1+784013dd9613f4c8ddf8c86e29e8ab2e579c1f01";
 
 /// Opt-in serial, presolve-off solver for continuous linear models.
 #[derive(Clone, Debug, Default)]

@@ -3,7 +3,7 @@
 This panel measures general MIP strength, not one model family. It is the
 first measurement step of the plan to adopt HiGHS's methods, and the gate
 for the HiGHS-derived search options in
-[docs/api.md](../../docs/api.md#highs-derived-search-options-unreleased):
+[docs/api.md](../../docs/api.md#highs-derived-search-options-since-0350):
 an option becomes a default only if it wins here, on the test split.
 
 - **Models.** The 65 MIPLIB 3 models of
@@ -115,7 +115,7 @@ python benchmarks/generic/cold_lp.py /tmp/miplib3 \
 ## Profiles
 
 For the supported solver configurations, see
-[HiGHS-derived search options](../../docs/api.md#highs-derived-search-options-unreleased).
+[HiGHS-derived search options](../../docs/api.md#highs-derived-search-options-since-0350).
 The table records the profiles used in the MIPLIB experiments.
 
 | Profile | Contents |
@@ -250,7 +250,7 @@ is spread across the whole pipeline.
   the exact-pruning behaviour of the solver, not a wrong cut.
 - **RINS** at interval 50 costs more than it finds on this panel.
 - **Restart** acts only after root fixings, which come from `mixed_root_rounds`
-  or `root_probe_limit` (see [docs/api.md](../../docs/api.md#highs-derived-search-options-unreleased)).
+  or `root_probe_limit` (see [docs/api.md](../../docs/api.md#highs-derived-search-options-since-0350)).
   These require finite bounds, so the four tuning models that need
   `one_sided_mip` (`arki001`, `pk1`, `rentacar`, `swath`) refuse that arm.
   It restarted only `mod008` (1.2 s → 0.2 s).

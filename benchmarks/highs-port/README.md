@@ -137,12 +137,14 @@ cargo --config 'patch."https://github.com/dietmarwo/highs-rust".highs-rust.path=
   build --release -p lp-ip-craft-highs --example cold_lp
 ```
 
-For the node comparison, build a development wheel and unpack it to a
-separate directory. The smoke test calls the native search driver using
-each simplex implementation.
+For the node comparison, build a development wheel from the development-only
+manifest `crates/python-ab` and unpack it to a separate directory. That
+manifest builds the same source as `crates/python` with the A/B hook on the
+HiGHS Rust port; the published package has no such feature. The smoke test
+calls the native search driver using each simplex implementation.
 
 ```sh
-maturin build --release --locked --features simplex-ab -o /tmp/simplex-ab
+maturin build --release --locked -m crates/python-ab/Cargo.toml --features simplex-ab -o /tmp/simplex-ab
 unzip /tmp/simplex-ab/lp_ip_craft-*.whl -d /tmp/simplex-ab/binding
 PYTHONPATH=/tmp/simplex-ab/binding python benchmarks/highs-port/simplex_ab_smoke.py
 ```
@@ -159,7 +161,8 @@ requires `highspy==1.16.1` and uses SciPy for reduced CSC-to-CSR conversion.
 
 ### Replay the same warm LP requests
 
-Build the Python extension with both `simplex-ab` and `decision-capture`.
+Build the Python extension from `crates/python-ab` with both `simplex-ab` and
+`decision-capture`.
 Set `LPIP_SIMPLEX_AB_NODE_FILE` to a new JSONL file and capture one serial
 A/B run with the native engine. The file records the admitted LP matrix,
 objective, bounds, and starting basis for each warm tree solve. Capture runs
