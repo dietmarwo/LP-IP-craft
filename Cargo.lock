@@ -242,7 +242,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 [[package]]
 name = "highs-rust"
 version = "0.1.0"
-source = "git+https://github.com/dietmarwo/highs-rust?rev=4465699f48f7457c119d986bd17e2f65783c96ed#4465699f48f7457c119d986bd17e2f65783c96ed"
+source = "git+https://github.com/dietmarwo/highs-rust?rev=784013dd9613f4c8ddf8c86e29e8ab2e579c1f01#784013dd9613f4c8ddf8c86e29e8ab2e579c1f01"
 
 [[package]]
 name = "hmac"
@@ -279,11 +279,11 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "lp-ip-craft"
-version = "0.34.0"
+version = "0.35.0"
 
 [[package]]
 name = "lp-ip-craft-highs"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "highs-rust",
  "lp-ip-craft",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "lp-ip-craft-native"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "lp-ip-craft",
  "rayon",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "lp-ip-craft-python"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "lp-ip-craft",
  "lp-ip-craft-highs",
@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "lp-ip-job-worker"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "lp-ip-craft",
  "lp-ip-craft-native",

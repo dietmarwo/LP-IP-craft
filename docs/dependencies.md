@@ -20,3 +20,15 @@ dependencies. `cargo tree -p
 lp-ip-craft-native` is unchanged and still has no HiGHS, BLAS or LAPACK
 dependency. The job layer needs Rust 1.88 and Linux; the numerical crates keep
 Rust 1.85. See the [job API guide](job-api.md).
+
+## Rust port of HiGHS (development only)
+
+The crate `lp-ip-craft-highs` (`crates/highs`) is a workspace member but not a
+default member, and it is not published. It depends on
+[highs-rust](https://github.com/dietmarwo/highs-rust) 0.1.0, the exact Rust
+port of HiGHS 1.16.1, through git at the revision `crates/highs/Cargo.toml`
+pins. highs-rust has no Rust dependencies; like HiGHS, it calls the C
+library's `snprintf` and `strtod`, six `libm` functions and `clock_gettime`,
+so the adapter builds on Linux only. The Python crate refers to it only
+through the optional feature `simplex-ab`, which the released wheels do not
+enable. `cargo tree -p lp-ip-craft-native` does not contain it.

@@ -697,7 +697,7 @@ Diagnostics: `diagnostics.dual_cutoff_prunes`,
 `diagnostics.leaf_repair_attempts/repaired/resplits/open`.
 `diagnostics.safe_node_prunes` counts the other warm-node bound prunes.
 
-## Project scheduling (`rcpsp`, unreleased)
+## Project scheduling (`rcpsp`, since 0.35.0)
 
 `lp_ip_craft_native::rcpsp::Project` and the Python function
 `lp_ip_craft.rcpsp.solve` minimize the makespan of a single-mode project:
@@ -1046,7 +1046,7 @@ the rounded value reaches the incumbent. With `dive_node_limit`, a child that
 a bounded dive returns to the queue keeps its parent's basis, within the
 snapshot budget.
 
-## HiGHS-derived search options (unreleased)
+## HiGHS-derived search options (since 0.35.0)
 
 | Configuration | Settings |
 |---|---|
