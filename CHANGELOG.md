@@ -22,6 +22,16 @@ rather than from more heuristics in this crate.
 
 ### Added
 
+- The development-only `HighsRustSerialMipSolver` adapter runs the serial
+  Rust MIP backend of the pinned highs-rust, which it enables through the
+  port-only option `rust_serial_mip`. The backend does not replay the
+  reference's tree, so its answers may differ from HiGHS. The adapter checks
+  starts and returned incumbents against the original model, supports
+  cooperative cancellation, and reports its effective solver options.
+- The development-only `HighsRustMipSolver` adapter sends MIPs to the port
+  without that option. It solves only the MIPs the port completes exactly
+  (those its MIP presolve reduces to empty) and returns `Unsupported` for
+  the rest. `cold_lp` selects the two adapters with `--serial-mip` and `--mip`.
 - The experimental serial simplex comparison passes node bound edits to the
   HiGHS Rust adapter and can replay captured LPs from identical bounds and
   basis memberships (cargo feature `simplex-node-replay`).
@@ -44,7 +54,11 @@ rather than from more heuristics in this crate.
   complete bases and can retain the factor, primal values, prices and
   pricing weights for a queued sibling, through the port-only option
   `rust_node_reoptimization` ([campaign](docs/highs-rust-sibling-reoptimization/README.md)).
-- `lp-ip-craft-highs` pins highs-rust `b49be2f`: Phase 9a LP presolve, the
+- `lp-ip-craft-highs` pins highs-rust `4465699`: the serial MIP checkpoint
+  (IPX centring, the serial MIP search behind `rust_serial_mip`, further MIP
+  presolve passes, and the search's fallback branching when the LP has no
+  fractional column).
+  Before that it pinned `b49be2f`: Phase 9a LP presolve, the
   node reoptimization option (off by default), and the standalone MIP
   checkpoint (BasicLU, MIP data structures, a MIP presolve prefix). The
   adapter does not send MIPs to the port yet; the port itself solves only

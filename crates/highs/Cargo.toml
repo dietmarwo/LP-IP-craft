@@ -14,7 +14,7 @@ simplex-node-replay = ["simplex-ab", "lp-ip-craft-native/decision-capture"]
 
 [dependencies]
 lp-ip-craft = { path = "../core" }
-highs-rust = { git = "https://github.com/dietmarwo/highs-rust", rev = "b49be2fa9272b87d157bfeadd3cb2d99fc8637fd" }
+highs-rust = { git = "https://github.com/dietmarwo/highs-rust", rev = "4465699f48f7457c119d986bd17e2f65783c96ed" }
 
 lp-ip-craft-native = { path = "../native", features = ["simplex-ab"], optional = true }
 
