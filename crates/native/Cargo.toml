@@ -15,6 +15,8 @@ publish = ["crates-io"]
 # Refers to files outside the crate; kept out of the published package.
 exclude = ["tests/search_limits.rs"]
 [features]
+# Optional observer used by the standalone structure-aware start driver.
+structure-trace = []
 parallel-bench = []
 kernel-profile = []
 basis-replay = ["kernel-profile"]

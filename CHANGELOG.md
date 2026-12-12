@@ -13,6 +13,8 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+- Add an optional structure-aware MIP start driver and independent dispatch checker under `tools/structure-primal`. The driver enables the new `structure-trace` observer feature. Solver defaults remain unchanged.
+
 ## [0.35.0] - 2026-12-11
 
 The general-MIP options added below are experimental and frozen at their

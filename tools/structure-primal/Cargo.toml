@@ -1,0 +1,3 @@
+[workspace]
+resolver = "2"
+members = ["crates/structure-primal", "crates/structure-fixtures", "crates/transfer-driver"]

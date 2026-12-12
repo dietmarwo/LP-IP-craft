@@ -19,6 +19,9 @@ mod cut_effort;
 mod cutoff_policy;
 mod cutpool;
 mod cuts;
+#[doc(hidden)]
+#[cfg(feature = "structure-trace")]
+pub mod cvrp_trace;
 #[cfg(feature = "decision-capture")]
 #[doc(hidden)]
 pub mod decision_capture;
@@ -1652,6 +1655,13 @@ fn consider(
 ) -> Result<bool> {
     let e = check::evaluate(model, &x, &options.tolerances)?;
     if !e.feasible_candidate {
+        #[cfg(feature = "structure-trace")]
+        if source == "start" {
+            cvrp_trace::emit(cvrp_trace::Event::StartRejected {
+                model: pool.original_model,
+                point: &x,
+            });
+        }
         #[cfg(feature = "decision-capture")]
         decision_capture::candidate(
             model,
@@ -1754,6 +1764,15 @@ fn consider(
         }
     }
     if obj < pool.best {
+        #[cfg(feature = "structure-trace")]
+        cvrp_trace::emit(cvrp_trace::Event::Incumbent {
+            model: pool.original_model,
+            source,
+            objective: original.as_ref().unwrap_or(&e).objective,
+            nodes: result.nodes,
+            pivots: pool.pivots,
+            point: &x,
+        });
         pool.best = obj;
         result.candidate = Some(x);
         result.evaluation = Some(e);
@@ -1791,6 +1810,15 @@ fn accept_witness(
     pool.certified = Some((point.clone(), evaluation.clone()));
     let objective = oriented(model, evaluation.objective);
     if objective < pool.best {
+        #[cfg(feature = "structure-trace")]
+        cvrp_trace::emit(cvrp_trace::Event::Incumbent {
+            model: pool.original_model,
+            source,
+            objective: evaluation.objective,
+            nodes: result.nodes,
+            pivots,
+            point: &point,
+        });
         pool.best = objective;
         result.candidate = Some(point);
         result.evaluation = Some(evaluation);
@@ -3808,6 +3836,13 @@ impl NativeSolver {
             if warm && simplex_ab::active() {
                 lp.record_node_replay();
             }
+            #[cfg(feature = "structure-trace")]
+            if node.depth == 0 {
+                cvrp_trace::emit(cvrp_trace::Event::RootLpStart {
+                    columns: model.n() - removed_columns,
+                    rows: model.m() - removed_rows,
+                });
+            }
             let solve = Instant::now();
             let before_pivots = budget.pivots;
             if warm {
@@ -4025,6 +4060,20 @@ impl NativeSolver {
                 simplex_ab::record(solve, budget.pivots - before_pivots, true);
             }
             let node_seconds = solve.elapsed().as_secs_f64();
+            #[cfg(feature = "structure-trace")]
+            if node.depth == 0 {
+                cvrp_trace::emit(cvrp_trace::Event::RootLpEnd {
+                    status: s,
+                    pivots: budget.pivots - before_pivots,
+                });
+            }
+            #[cfg(feature = "structure-trace")]
+            if model.is_mip() && (result.nodes + 1).is_power_of_two() {
+                cvrp_trace::emit(cvrp_trace::Event::NodeProgress {
+                    nodes: result.nodes + 1,
+                    pivots: budget.pivots,
+                });
+            }
             counters.node_lp_pivots += budget.pivots - before_pivots;
             result.backend.solve_seconds += node_seconds;
             if let Some(trace) = &mut pool.trace {
@@ -4353,6 +4402,14 @@ impl NativeSolver {
             };
             if let Some(step) = objective_spacing {
                 bound = bound.map(|b| incumbent::coarse_lattice_ceil(b, step));
+            }
+            #[cfg(feature = "structure-trace")]
+            if node.depth == 0 {
+                cvrp_trace::emit(cvrp_trace::Event::RootBound {
+                    nodes: result.nodes,
+                    pivots: budget.pivots,
+                    bound: bound.map(|b| oriented(model, b)),
+                });
             }
             #[cfg(feature = "decision-capture")]
             let lp_bound = bound;
@@ -5334,6 +5391,14 @@ impl NativeSolver {
                     })
                 };
                 let (down, up) = (child(l, u.min(floor), false), child(l.max(ceil), u, true));
+                #[cfg(feature = "structure-trace")]
+                if down.is_some() || up.is_some() {
+                    cvrp_trace::emit(cvrp_trace::Event::Branch {
+                        column: j,
+                        nodes: result.nodes,
+                        pivots: budget.pivots,
+                    });
+                }
                 let prefer_up = if let Some(root) = &root_solution {
                     root[j] >= floor + 0.5
                 } else if settings.estimated_diving {
