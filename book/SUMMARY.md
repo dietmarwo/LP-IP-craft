@@ -11,6 +11,7 @@
 - [Python package](python/README.md)
 - [Conservative dual bounds](docs/safe-dual-bounds.md)
 - [Dependencies](docs/dependencies.md)
+- [Optional structure-aware starts](tools/structure-primal/README.md)
 
 # Tutorials
 

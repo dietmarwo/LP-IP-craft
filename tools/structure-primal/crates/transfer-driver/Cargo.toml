@@ -1,0 +1,14 @@
+[package]
+name = "transfer-driver"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[dependencies]
+lp-ip-craft = { path = "../../../../crates/core" }
+lp-ip-craft-native = { path = "../../../../crates/native", features = ["structure-trace"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.149", features = ["float_roundtrip"] }
+structure-fixtures = { path = "../structure-fixtures" }
+structure-primal = { path = "../structure-primal" }

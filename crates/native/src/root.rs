@@ -597,6 +597,12 @@ pub(crate) fn solve_observed(
         return solver.solve_internal(model, options, start, cancel, model, pilot);
     }
     let began = Instant::now();
+    #[cfg(feature = "structure-trace")]
+    cvrp_trace::emit(cvrp_trace::Event::PresolveStart {
+        columns: model.n(),
+        rows: model.m(),
+        nonzeros: model.nnz(),
+    });
     let mode = solver.settings.balance_chain_cuts;
     let budget = Budget {
         start: began,
@@ -976,6 +982,12 @@ pub(crate) fn solve_observed(
             &std::mem::take(&mut presolve_stats.probe_clique_cuts),
         )?;
     }
+    #[cfg(feature = "structure-trace")]
+    cvrp_trace::emit(cvrp_trace::Event::PresolveEnd {
+        columns: reduced.model.n(),
+        rows: reduced.model.m(),
+        nonzeros: reduced.model.nnz(),
+    });
     // A cut family may solve LPs before generic separation starts. Search on
     // the presolved budget here so this attempt precedes those relaxations too.
     let mut trivial_stats = None;
