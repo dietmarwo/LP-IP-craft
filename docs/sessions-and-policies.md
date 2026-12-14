@@ -1,8 +1,8 @@
 # Persistent LP sessions and programmable exact covers
 
-These opt-in interfaces are available in the source tree. Build the Python
-extension from this checkout before running the examples. Existing
-`solve` and `solve_batch` callers keep their usual defaults.
+These opt-in interfaces are part of the Python package and the native crate
+since 0.36.0 (`python -m pip install "lp-ip-craft>=0.36"`). Existing `solve`
+and `solve_batch` callers keep their usual defaults.
 
 | Workload | Entry point | Data |
 |---|---|---|

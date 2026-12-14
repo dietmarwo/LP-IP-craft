@@ -46,6 +46,12 @@ and iteration limits, and rejects unknown names. `solve_batch` solves
 independent models with up to 16 workers. `evaluate` and `lp_residuals`
 check points and duals from any solver.
 
+Since 0.36.0, `LpSession` keeps the simplex state across revision-checked
+edits of a continuous LP, and `solve_partition` returns checked
+set-partitioning covers from Rust construction and repair operations, driven
+directly or by a bounded JSON policy (`compile_heuristic`). See
+[the guide](https://github.com/dietmarwo/LP-IP-craft/blob/main/docs/sessions-and-policies.md).
+
 ## Limits
 
 - A MIP needs finite bounds on all variables, continuous ones included, as

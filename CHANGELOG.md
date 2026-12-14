@@ -13,10 +13,63 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
-- Add persistent continuous LP sessions, append-only sparse columns, explicit compaction and ordered scenario streams. Existing independent batch calls keep their original behavior.
-- Add checked exact-cover construction and residual improvement with an optional bounded JSON policy compiler. Expose both facilities to Python. See the [guide](docs/sessions-and-policies.md).
-- Exact-cover benchmark: policy tuning now lets a direct control win the selection and replays a direct winner without a policy file. The analyzer, compact archives of the 14 December tuning and holdout runs, an incumbent-first repair driver, controlled construction and repair experiments, and a fresh 180-matrix train/validation/test manifest are under `benchmarks/partition_program`. Solver defaults are unchanged.
-- Add an optional structure-aware MIP start driver and independent dispatch checker under `tools/structure-primal`. The driver enables the new `structure-trace` observer feature. Solver defaults remain unchanged.
+## [0.36.0] - 2026-12-14
+
+Two opt-in interfaces, both documented in
+[Persistent LP sessions and programmable exact covers](docs/sessions-and-policies.md):
+persistent LP sessions for repeated related LPs, and a checked exact-cover
+(set-partitioning) heuristic with typed operations and an optional JSON policy
+language. `solve`, `solve_batch`, the native LP and MIP defaults and the job
+worker are unchanged. On the synthetic exact-cover benchmark, constructing
+with 64 restarts and then spending the remaining time on the native
+improvement phase beat a single construction call by 1.1–1.4% at 100–250 ms
+on 54 fresh matrices; the tuned JSON policy and an adaptive Python repair
+controller remain experimental
+([benchmark](benchmarks/partition_program/README.md)).
+
+### Added
+
+- Persistent continuous LP sessions: `LpSession` in Python and `session` in
+  the native crate. A session applies revision-checked edits of objective,
+  objective offset, variable bounds and row bounds, appends sparse columns at
+  zero, retires columns and compacts them with a translation table, and keeps
+  the simplex basis and factors where the edit allows. Results report reuse,
+  original-space residuals and cumulative counters. `solve_session_streams`
+  runs ordered edit streams with one private session per stream, and
+  `solve_session_batch` solves consecutive blocks of related scenarios.
+- Exact-cover heuristics: `PartitionSnapshot` (with `from_model` recognition
+  of unit binary equality models) and `solve_partition` in Python, `partition`
+  in the native crate. Construction by savings, scarcity, cheapest column or
+  LP guidance with bounded restarts and backtracking; destroy, repair and
+  exchange moves with bounded exact-cover and residual-MIP repairs; stable
+  external IDs, duplicate supports, forced columns and components. Every
+  accepted cover is checked against the original columns. A supplied start
+  is kept unless a strictly cheaper checked cover replaces it, and
+  `no_incumbent` never claims infeasibility.
+- Typed operations (`PartitionConstruct`, `PartitionDestroy`,
+  `PartitionRepair`, `PartitionExchange`, `PartitionAccept`) and a bounded JSON
+  policy language (`compile_heuristic`, schema `lp-ip-craft/heuristic/1`,
+  `heuristic_schema()`, `heuristic_registry()`) that drive the same Rust
+  kernels. Programs are validated, lowered to verified bytecode, cached in a
+  bounded process-local cache and can be compared with a reference
+  interpreter. The language has no file I/O, shell or callbacks.
+- `benchmarks/partition_program`: policy tuning in which the direct controls
+  compete with every compiled proposal, an analyzer with compact archives of
+  the 14 December tuning and holdout runs, an incumbent-first repair driver,
+  controlled construction and repair experiments, a 180-matrix
+  train/validation/test manifest and a single sealed-test qualification.
+  `benchmarks/lp_session` and `benchmarks/route_master` replay the session and
+  route-pool measurements.
+- An optional structure-aware MIP start driver and independent dispatch
+  checker under `tools/structure-primal`. The driver enables the new
+  `structure-trace` observer feature.
+
+### Changed
+
+- `lp-ip-craft-native` depends on `serde`, `serde_json` and `sha2` for the
+  policy compiler. It still has no C/C++, BLAS or HiGHS dependency.
+- The package smoke test of the release workflow also runs an LP session, an
+  exact-cover solve and a compiled policy on every wheel.
 
 ## [0.35.0] - 2026-12-11
 

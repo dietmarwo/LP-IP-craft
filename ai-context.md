@@ -37,7 +37,7 @@ in optimization-jobs. It routes between fast-cma-es, fcmaes-rust,
 LP-IP-craft and SQP-craft and covers installation, the job API and the MCP
 server.
 
-## Opt-in sessions and exact-cover interfaces (unreleased)
+## Opt-in sessions and exact-cover interfaces (since 0.36.0)
 
 Read [Persistent LP sessions and programmable exact covers](docs/sessions-and-policies.md)
 before choosing these APIs. A session edits a continuous CSR model. The separate
@@ -70,7 +70,7 @@ crates.io with the same version. Check the registries for the latest
 version before relying on it ([RELEASING.md](RELEASING.md)); the worker
 stays source-only. For Rust, the
 job worker or changes after the latest release, use a checkout
-of https://github.com/dietmarwo/LP-IP-craft. The workspace version is 0.35.0;
+of https://github.com/dietmarwo/LP-IP-craft. The workspace version is 0.36.0;
 the shared job crates are 0.6.0. Profile names such as `lp-ip.solve/1` are protocol
 identifiers, independent of either.
 

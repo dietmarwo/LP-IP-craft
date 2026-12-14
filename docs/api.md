@@ -1,6 +1,6 @@
 # Native API
 
-See also [persistent LP sessions and exact-cover policies](sessions-and-policies.md) for the opt-in interfaces.
+See also [persistent LP sessions and exact-cover policies](sessions-and-policies.md) for the opt-in interfaces added in 0.36.0.
 
 ## Model and facade
 
