@@ -11,7 +11,7 @@ server (#18), and bounds and gaps published only for the point an outcome
 shows (#19); #20 moved the pin to `6a42472` and the release preparation to
 `423cd87`, which add worker-declared artifacts and paged artifact reads
 (`get_artifact` with `offset` and `limit` also pages through the `results`
-journal of a running job); the pin is now `9c1427e` (tag `v0.6.0`: `optimization-mcp` adds skills, output schemas for `put_input`, `get_job` and `wait_job`, the `view_result` app and an opt-in Files upload; the guide behind `get_guide` names the releases of 27 November 2026; 0.5.0 let command jobs declare a JSON-lines progress file, read with `jobs progress` while they run; job and worker protocols are as in 0.4.0); 0.4.0 adds
+journal of a running job); the pin is now `f671922` (the head of optimization-jobs #53, after tag `v0.6.0`: `optimization-mcp` adds skills, output schemas for `put_input`, `get_job` and `wait_job`, the `view_result` app and an opt-in Files upload; the guide behind `get_guide` names the releases of 11 and 14 December 2026; 0.5.0 let command jobs declare a JSON-lines progress file, read with `jobs progress` while they run; job and worker protocols are as in 0.4.0); 0.4.0 adds
 `node capabilities`, `jobs execution JOB_ID`, opt-in trusted local command
 jobs with verified binary file transfer, and explicitly placed jobs on SSH
 nodes, all through the CLI; `37b30e4` (tag `v0.3.0`)
@@ -454,9 +454,10 @@ with `lp-ip.evaluate/1`. `--bin-dir` selects the binaries (default
 `result`, are in the guide.
 
 Agents can drive the same jobs through `optimization-mcp`, the MCP server
-that the runner's build also makes. Its fifteen tools serve the guide;
+that the runner's build also makes. Its sixteen tools serve the guide;
 describe the node and its workers; validate jobs, stage inputs, submit, wait
-for, cancel, kill and repair jobs; and read results, events and artifacts. With the MCP Tasks extension, a submitted
+for, cancel, kill and repair jobs; read results, events and artifacts; and
+show a result in the `view_result` app. With the MCP Tasks extension, a submitted
 job is a task that completes with its result. Initialize the node and
 register the worker with `optimization-run` first: the server cannot
 register workers or change the node. Then connect a client, for example

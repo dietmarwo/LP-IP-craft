@@ -13,6 +13,14 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+- The optimization-jobs pin moves from `9c1427e` (tag `v0.6.0`) to `f671922`,
+  the head of optimization-jobs #53, in `Cargo.toml` and `Cargo.lock`; only
+  the two optimization-jobs entries change. Between the two revisions the
+  shared files differ only in the guide behind `get_guide`, which names the
+  releases of 11 and 14 December 2026 (`fcmaes-core` 0.6, `lp-ip-craft`
+  0.35, CPython 3.14 for the fcmaes packages), and in `docs/job-api.md`,
+  which names crate version 0.6.0; the job crates are still 0.6.0. `ai-context.md` names the revision and the sixteenth MCP tool,
+  `view_result`, which its tool count had missed since the move to 0.6.0.
 - Add an optional structure-aware MIP start driver and independent dispatch checker under `tools/structure-primal`. The driver enables the new `structure-trace` observer feature. Solver defaults remain unchanged.
 
 ## [0.35.0] - 2026-12-11
