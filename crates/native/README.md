@@ -54,6 +54,11 @@ MIQP); `Optimal` and gaps are numerical findings under the stated
 tolerances. See the [API documentation](https://docs.rs/lp-ip-craft-native)
 and the [AI agent guide](https://github.com/dietmarwo/LP-IP-craft/blob/main/ai-context.md).
 
+The modules `session`, `partition` and `heuristic_program` (since 0.36.0) add
+persistent LP sessions and checked set-partitioning heuristics with an
+optional bounded JSON policy language; see
+[the guide](https://github.com/dietmarwo/LP-IP-craft/blob/main/docs/sessions-and-policies.md).
+
 Part of [LP-IP-craft](https://github.com/dietmarwo/LP-IP-craft), which also holds the
 Python package and the job worker. To build from source:
 
