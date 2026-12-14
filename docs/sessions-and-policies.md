@@ -177,6 +177,21 @@ Select `exact_cover` for enumeration of at most 64 free rows, or
 operation closes each repair or exchange. Oversized neighborhoods can be
 skipped. Consult the result diagnostics for truncation and rollbacks.
 
+## Spending the remaining time
+
+On the synthetic exact-cover benchmark, the most robust use of a fixed
+wall-time allowance was direct. Construct with `construction_restarts=64` and
+`improvement_iterations=0`, keep the checked cover, then pass it as `start` to
+a second call with `construction_restarts=0`, `improvement_iterations` and
+`max_residual_calls` up to 4096, and a time limit that leaves room for your
+own check. On 54 fresh matrices this beat the single construction call by
+1.1–1.4% at 100–250 ms. A typed Python controller that adapts the destroy
+size gained a further 0.2–0.3% but has larger single-case regressions. A JSON
+repair program made the same decisions as the equivalent typed operations and
+lost to the native improvement phase at 100 and 250 ms. Neither changes a
+default. See [the benchmark](../benchmarks/partition_program/README.md) for
+the protocol and the per-budget results.
+
 ## Policy execution
 
 The compiler accepts source JSON or a Python mapping. Use original JSON

@@ -37,7 +37,7 @@ in optimization-jobs. It routes between fast-cma-es, fcmaes-rust,
 LP-IP-craft and SQP-craft and covers installation, the job API and the MCP
 server.
 
-## New opt-in interfaces in this checkout
+## Opt-in sessions and exact-cover interfaces (unreleased)
 
 Read [Persistent LP sessions and programmable exact covers](docs/sessions-and-policies.md)
 before choosing these APIs. A session edits a continuous CSR model. The separate

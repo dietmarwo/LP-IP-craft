@@ -4,44 +4,23 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 from pathlib import Path
 
 from fixtures import FIXTURE_SEED, PAIRED_SEEDS, fixtures
 from qualify import (
-    BASELINE_OPTIONS,
     TIMED_BUDGET,
     Arm,
     generated_policy,
     metadata,
     paired_matrix,
     paired_summary,
-    source_digest,
     summary,
 )
+from selection import BASELINE_OPTIONS, Candidate, score, select, source_digest
 
 TUNER_SEED = 72341
 BOUNDS = ((-1.0, 1.0), (-4.0, 4.0), (3.0, 12.0))
 INITIAL = (0.15, -0.5, 5.0)
-
-
-def score(records):
-    """One additional failure always outweighs the entire quality term."""
-    penalty = 0.0
-    count = 0
-    failures = 0
-    for row in records:
-        reference = row["reference_cost"]
-        if reference is None:
-            continue
-        count += 1
-        cost = row["objective"]
-        if cost is None:
-            failures += 1
-            continue
-        relative = (cost - reference) / max(1, abs(reference))
-        penalty += 0.5 + math.atan(relative) / math.pi
-    return failures + penalty / (count + 1)
 
 
 def write_json(path, obj):
@@ -61,8 +40,8 @@ def search(lp, args, emit):
         lp, cases, controls, budget=args.budget,
         emit=lambda row: emit({"phase": "development-baseline", **row}),
     )
-    baseline = min(measured, key=lambda name: (score(measured[name]), name))
     memo = {}
+    trial_records = {}
     attempts = 0
     proposals = 0
 
@@ -111,9 +90,12 @@ def search(lp, args, emit):
             lp, cases, [arm], budget=args.budget,
             emit=lambda row: emit({"phase": "development-tuning", "trial": index, **row}),
         )[arm.name]
+        trial_records[index] = records
         entry.update(
             score=score(records), source=source, program_hash=program.hash, **summary(records),
-            vs_baseline=paired_summary(measured[baseline], records),
+            vs_direct={
+                name: paired_summary(control, records) for name, control in measured.items()
+            },
         )
         memo[digest] = entry
         emit(entry)
@@ -145,42 +127,90 @@ def search(lp, args, emit):
         random.Random(TUNER_SEED).shuffle(points)
         for point in points[:args.evaluations - 1]:
             evaluate(point)
-    finalists = [entry for entry in memo.values() if "program_hash" in entry]
-    if not finalists:
-        raise RuntimeError("all development policies were rejected")
-    winner = min(finalists, key=lambda entry: (entry["score"], entry["source_hash"]))
+    # The direct controls compete with every compiled proposal. A failed
+    # compilation stays visible as a disqualified candidate.
+    candidates = [
+        Candidate(name, "direct", tuple(records), options=BASELINE_OPTIONS[name])
+        for name, records in measured.items()
+    ]
+    for entry in memo.values():
+        candidates.append(Candidate(
+            f"trial-{entry['index']}", "policy", tuple(trial_records.get(entry["index"], ())),
+            source=entry.get("source"), source_hash=entry.get("source_hash"),
+            program_hash=entry.get("program_hash"), rejection=entry.get("rejection"),
+            params=tuple(entry["params"]),
+        ))
+    decision = select(
+        candidates, pairs=[(case.name, seed) for case in cases for seed in PAIRED_SEEDS],
+        case_hashes={case.name: case.digest() for case in cases},
+    )
+    emit({"kind": "selection", **decision})
+    baseline = decision["best_direct"]["name"]
     record = {
-        "kind": "frozen_finalist", "optimizer": args.optimizer, "optimizer_seed": TUNER_SEED,
+        "kind": "frozen_selection", "optimizer": args.optimizer, "optimizer_seed": TUNER_SEED,
         "attempts": attempts, "proposals": proposals,
         "unique_policies": len(memo), "budget_seconds": args.budget,
         "fixture_seed": FIXTURE_SEED, "development_digest": fixtures_digest(cases),
         "paired_seeds": PAIRED_SEEDS, "baseline": baseline,
         "baseline_options": BASELINE_OPTIONS[baseline], "baseline_score": score(measured[baseline]),
-        "generated_policy_hash": source_digest(generated_policy()), "finalist": winner,
+        "generated_policy_hash": source_digest(generated_policy()),
+        "rule": decision["rule"], "selected": decision["selected"], "best_json": decision["best_json"],
+        "disqualified": [entry["name"] for entry in decision["disqualified"]],
     }
     write_json(args.freeze, record)
     emit(record)
     print(json.dumps(record, allow_nan=False))
 
 
-def replay(lp, args, emit):
-    record = json.loads(args.freeze.read_text(encoding="utf-8"))
-    if record.get("kind") != "frozen_finalist":
-        raise ValueError("frozen finalist file is required")
-    source = record["finalist"]["source"]
-    if source_digest(source) != record["finalist"]["source_hash"]:
-        raise ValueError("frozen finalist source hash mismatch")
+def load_frozen(path):
+    """Read a frozen selection. A legacy finalist record has no selection and
+    is replayed for diagnosis only."""
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if record.get("kind") == "frozen_finalist":
+        finalist = record["finalist"]
+        record = {
+            **record, "kind": "frozen_selection", "legacy": True, "selected": None,
+            "best_json": {
+                "name": f"trial-{finalist['index']}", "kind": "policy", "score": finalist["score"],
+                "source": finalist["source"], "source_hash": finalist["source_hash"],
+                "program_hash": finalist["program_hash"], "params": finalist.get("params"),
+            },
+        }
+    if record.get("kind") != "frozen_selection":
+        raise ValueError("a frozen selection file is required")
+    for entry in (record.get("selected"), record.get("best_json")):
+        if entry is not None and entry["kind"] == "policy" and (
+            source_digest(entry["source"]) != entry["source_hash"]
+        ):
+            raise ValueError(f"{entry['name']}: frozen source hash mismatch")
     if record["generated_policy_hash"] != source_digest(generated_policy()):
         raise ValueError("generated control differs from the frozen control")
     if record["fixture_seed"] != FIXTURE_SEED or tuple(record["paired_seeds"]) != PAIRED_SEEDS:
         raise ValueError("fixture or runtime seeds differ from the frozen seeds")
+    if record["development_digest"] != fixtures_digest(list(fixtures("development"))):
+        raise ValueError("development fixtures changed since the selection was frozen")
+    if record["baseline_options"] != BASELINE_OPTIONS.get(record["baseline"]):
+        raise ValueError("direct control options changed since the selection was frozen")
+    return record
+
+
+def replay(lp, args, emit):
+    record = load_frozen(args.freeze)
     budget = record["budget_seconds"]
+    selected = record["selected"]
+    best_json = record["best_json"]
     emitted = []
     arms = [Arm(record["baseline"], options=record["baseline_options"])]
-    for name, policy in (("generated", generated_policy()), ("tuned", source)):
-        arms.append(Arm(name, policy, lp.compile_heuristic(policy)))
-    if arms[-1].program.hash != record["finalist"]["program_hash"]:
-        raise ValueError("finalist program hash differs from the frozen compile")
+    if selected is not None and selected["kind"] == "direct" and selected["name"] != record["baseline"]:
+        arms.append(Arm(selected["name"], options=selected["options"]))
+    arms.append(Arm("generated", generated_policy(), lp.compile_heuristic(generated_policy())))
+    # The best JSON policy is replayed under its historical arm name for
+    # diagnosis, whether or not it was selected.
+    if best_json is not None:
+        tuned = Arm("tuned", best_json["source"], lp.compile_heuristic(best_json["source"]))
+        if tuned.program.hash != best_json["program_hash"]:
+            raise ValueError("best JSON program hash differs from the frozen compile")
+        arms.append(tuned)
     cases = list(fixtures("holdout"))
     emit({"kind": "holdout_metadata", "digest": fixtures_digest(cases), "frozen": record})
     contents = paired_matrix(lp, cases, arms, budget=budget, emit=emit)
@@ -188,6 +218,9 @@ def replay(lp, args, emit):
     for name, records in contents.items():
         summary_record = {
             "kind": "holdout_summary", "arm": name, **summary(records), "score": score(records),
+            "selected": selected is not None and (
+                name == selected["name"] or (selected["kind"] == "policy" and name == "tuned")
+            ),
             "vs_frozen_baseline": paired_summary(baseline, records),
         }
         if name == "tuned":
@@ -195,8 +228,16 @@ def replay(lp, args, emit):
         emit(summary_record)
         emitted.append(summary_record)
     print(json.dumps(emitted, allow_nan=False))
+    if args.selection is not None:
+        write_json(args.selection, {"kind": "selection", "legacy": record.get("legacy", False),
+                                    "selected": selected, "best_json": best_json})
     if args.policy is not None:
-        write_json(args.policy, source)
+        if selected is None or selected["kind"] != "policy":
+            print("The selected winner is a direct control; no policy file was written.")
+        else:
+            write_json(args.policy, selected["source"])
+    if args.best_json is not None and best_json is not None:
+        write_json(args.best_json, best_json["source"])
 
 
 def main():
@@ -211,7 +252,9 @@ def main():
     holdout = sub.add_parser("holdout")
     holdout.add_argument("--output", type=Path, required=True)
     holdout.add_argument("--freeze", type=Path, required=True)
-    holdout.add_argument("--policy", type=Path)
+    holdout.add_argument("--policy", type=Path, help="selected policy; not written for a direct winner")
+    holdout.add_argument("--best-json", type=Path, help="best JSON policy, for diagnosis")
+    holdout.add_argument("--selection", type=Path, help="winner description, direct or policy")
     args = parser.parse_args()
     if args.mode == "search" and args.evaluations < 3:
         parser.error("--evaluations must be at least three")

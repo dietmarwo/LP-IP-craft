@@ -20,27 +20,15 @@ from pathlib import Path
 from time import perf_counter
 
 from fixtures import PAIRED_SEEDS, check_cover, crew_transfer, fixtures, reference
+from selection import BASELINE_OPTIONS, CONTROL
 
 HERE = Path(__file__).resolve().parent
-CONTROL = "direct"
 TIMED_BUDGET = 0.025
 WORK_CAP = 20_000_000
-BASELINE_OPTIONS = {
-    CONTROL: {},
-    "construct-1": {"construction_restarts": 1, "improvement_iterations": 0},
-    "construct-8": {"construction_restarts": 8, "improvement_iterations": 0},
-    "construct-64": {"construction_restarts": 64, "improvement_iterations": 0},
-}
 
 
 def read_policy(name):
     return json.loads((HERE / "policies" / f"{name}.json").read_text())
-
-
-def source_digest(source):
-    return hashlib.sha256(
-        json.dumps(source, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
-    ).hexdigest()
 
 
 def generated_policy(conflicts=0.15, coverage=-0.5, neighborhood=5, *, repair=True):
@@ -80,7 +68,15 @@ class Arm:
     operations: tuple | None = None
 
 
-def run_partition(lp, case, arm, seed, *, budget, work=WORK_CAP, start=None, cache=True, cancel=None):
+def input_order_hash(case):
+    """Identify the row and column order passed to the solver."""
+    return hashlib.sha256(json.dumps((case.row_ids, case.column_ids)).encode()).hexdigest()[:16]
+
+
+def run_partition(
+    lp, case, arm, seed, *, budget, work=WORK_CAP, start=None, cache=True, cancel=None,
+    repetition=0,
+):
     began = perf_counter()
     snapshot = case.snapshot(lp)
     setup_seconds = perf_counter() - began
@@ -117,14 +113,18 @@ def run_partition(lp, case, arm, seed, *, budget, work=WORK_CAP, start=None, cac
     assert result.model_id == case.name and result.revision == 0, result
     if ref_type == "exhaustive_optimum" and objective is not None:
         assert ref_cost is not None and objective >= ref_cost, (case.name, ref_cost, result)
+    checked_start = None
     if start is not None:
         checked_start = check_cover(case, start)
         assert objective is not None and objective <= checked_start, (case.name, checked_start, result)
         assert result.diagnostics.start_accepted, (case.name, result)
     return {
         "kind": "partition", "case": case.name, "family": case.family, "fold": case.fold,
-        "case_hash": case.digest(), "rows": case.rows, "columns": len(case.columns),
-        "arm": arm.name, "seed": seed, "options": arm.options,
+        "case_hash": case.digest(), "input_order": input_order_hash(case), "revision": 0,
+        "rows": case.rows, "columns": len(case.columns),
+        "arm": arm.name, "seed": seed, "repetition": repetition, "options": arm.options,
+        "checker": "none" if objective is None else "valid", "start_cost": checked_start,
+        "first_cost": result.trace[0].objective if result.trace else None,
         "policy_hash": None if program is None else program.hash,
         "status": result.status, "stop_reason": result.stop_reason, "selected_ids": ids,
         "objective": objective, "reference": ref_type, "reference_cost": ref_cost,
@@ -142,6 +142,8 @@ def run_partition(lp, case, arm, seed, *, budget, work=WORK_CAP, start=None, cac
             else entered - began + result.first_solution_seconds
         ),
         "wall_seconds": finished - began,
+        "time_left_seconds": None if budget is None else budget - (finished - began),
+        "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
     }
 
 
