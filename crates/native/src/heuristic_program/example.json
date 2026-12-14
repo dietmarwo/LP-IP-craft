@@ -1,0 +1,28 @@
+{
+  "schema": "lp-ip-craft/heuristic/1",
+  "target": "exact_cover",
+  "requires": ["row_duals", "lp_primal"],
+  "steps": [
+    {
+      "op": "construct",
+      "row": "fewest_candidates",
+      "minimize": [
+        "add",
+        ["feature", "reduced_cost"],
+        ["mul", 0.3, ["feature", "conflict_count"]],
+        ["mul", -2.0, ["feature", "lp_value"]]
+      ],
+      "restarts": 8,
+      "choice": {"top_k": 3}
+    },
+    {
+      "op": "repeat",
+      "max_iterations": 16,
+      "body": [
+        {"op": "destroy", "order": "highest_cost", "columns": 5},
+        {"op": "repair", "method": "residual_mip", "max_columns": 500},
+        {"op": "accept", "rule": "strict_improvement"}
+      ]
+    }
+  ]
+}

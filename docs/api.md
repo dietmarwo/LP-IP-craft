@@ -1,5 +1,7 @@
 # Native API
 
+See also [persistent LP sessions and exact-cover policies](sessions-and-policies.md) for the opt-in interfaces.
+
 ## Model and facade
 
 The core CSR model and result types are preserved. A model minimizes or

@@ -40,6 +40,7 @@ mod gate_reduction;
 mod group_conflicts;
 mod grouped;
 mod heuristic_budget;
+pub mod heuristic_program;
 #[cfg(feature = "highs-layers")]
 #[doc(hidden)]
 pub mod highs_layers;
@@ -74,6 +75,7 @@ pub mod parallel;
 pub mod parallel_bench;
 mod parallel_columns;
 mod parallel_rows;
+pub mod partition;
 mod path_cmir;
 mod postsolve;
 mod presolve;
@@ -97,6 +99,7 @@ mod root_policy;
 mod root_rc_conflict;
 mod rootcuts;
 mod serial_root;
+pub mod session;
 #[cfg(feature = "simplex-ab")]
 #[doc(hidden)]
 pub mod simplex_ab;

@@ -117,3 +117,112 @@ def solve_rcpsp(
     disjunctive_pairs: bool = True,
     unary_edges: bool = False,
 ) -> dict[str, Any]: ...
+
+class LpSessionNative:
+    def __init__(
+        self,
+        model: Model,
+        feasibility_tolerance: float,
+        integrality_tolerance: float,
+        threads: int,
+        settings: dict[str, object] | None,
+    ) -> None: ...
+    @property
+    def closed(self) -> bool: ...
+    @property
+    def revision(self) -> int: ...
+    @property
+    def column_ids(self) -> list[int]: ...
+    @property
+    def model(self) -> Model: ...
+    def close(self) -> None: ...
+    def apply(self, edits: list[tuple], expected_revision: int) -> int: ...
+    def solve(self, limits: tuple[float | None, int | None], cancellation: Cancellation) -> dict[str, Any]: ...
+    def stats(self) -> dict[str, int]: ...
+    def reset(self) -> None: ...
+    def compact(self, expected_revision: int) -> dict[str, Any]: ...
+
+def solve_session_streams_native(
+    model: Model,
+    streams: list[list[list[tuple]]],
+    workers: int,
+    limits: tuple[float | None, int | None],
+    feasibility_tolerance: float,
+    integrality_tolerance: float,
+    threads: int,
+    cancellation: Cancellation,
+    settings: dict[str, object] | None,
+) -> list[list[dict[str, Any] | Exception]]: ...
+
+class PartitionSnapshot:
+    """Immutable column-oriented snapshot of a binary exact-cover model."""
+
+    def __init__(
+        self,
+        model_id: str,
+        revision: int,
+        row_ids: Iterable[int],
+        column_ids: Iterable[int],
+        indptr: Iterable[int],
+        indices: Iterable[int],
+        costs: Iterable[float],
+        incumbent_ids: Iterable[int] | None = None,
+    ) -> None: ...
+    @staticmethod
+    def from_model(
+        model: Model,
+        *,
+        model_id: str,
+        revision: int = 0,
+        row_ids: Iterable[int] | None = None,
+        column_ids: Iterable[int] | None = None,
+        incumbent_ids: Iterable[int] | None = None,
+    ) -> PartitionSnapshot: ...
+    @property
+    def model_id(self) -> str: ...
+    @property
+    def revision(self) -> int: ...
+    @property
+    def row_ids(self) -> tuple[int, ...]: ...
+    @property
+    def column_ids(self) -> tuple[int, ...]: ...
+    @property
+    def indptr(self) -> tuple[int, ...]: ...
+    @property
+    def indices(self) -> tuple[int, ...]: ...
+    @property
+    def costs(self) -> tuple[float, ...]: ...
+    @property
+    def incumbent_ids(self) -> tuple[int, ...] | None: ...
+
+class HeuristicProgramError(ValueError):
+    path: str
+    expected: str
+    reason: str
+
+class HeuristicProgram:
+    @property
+    def hash(self) -> str: ...
+    @property
+    def required_capabilities(self) -> tuple[str, ...]: ...
+    @property
+    def max_operation_visits(self) -> int: ...
+
+HEURISTIC_MAX_JSON_DEPTH: int
+HEURISTIC_MAX_SOURCE_BYTES: int
+HEURISTIC_SCHEMA_JSON: str
+PARTITION_MAX_DIRECT_OPERATIONS: int
+
+def compile_heuristic_native(source: str, target: str, cache: bool) -> HeuristicProgram: ...
+def heuristic_registry_native() -> list[dict[str, Any]]: ...
+def solve_partition_native(
+    snapshot: PartitionSnapshot,
+    start: Iterable[int] | None,
+    features: object | None,
+    limits: object | None,
+    seed: int,
+    program: HeuristicProgram | None,
+    operations: list[tuple] | None,
+    execution: str,
+    cancel: Cancellation | None,
+) -> dict[str, Any]: ...

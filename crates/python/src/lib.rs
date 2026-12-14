@@ -14,7 +14,9 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyString, PyTuple};
+mod partition;
 mod rcpsp;
+mod session;
 
 create_exception!(
     lp_ip_craft,
@@ -942,6 +944,10 @@ fn lp_residuals<'py>(
     let r = py
         .detach(|| check::lp_residuals(inner, &x, &duals))
         .map_err(to_py_err)?;
+    lp_residuals_dict(py, r)
+}
+
+fn lp_residuals_dict(py: Python<'_>, r: check::LpResiduals) -> PyResult<Bound<'_, PyDict>> {
     let out = PyDict::new(py);
     out.set_item("primal", r.primal)?;
     out.set_item("stationarity", r.stationarity)?;
@@ -984,5 +990,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lp_residuals, m)?)?;
     m.add_function(wrap_pyfunction!(safe_dual_bound, m)?)?;
     m.add_function(wrap_pyfunction!(rcpsp::solve_rcpsp, m)?)?;
+    session::register(m)?;
+    partition::register(m)?;
     Ok(())
 }

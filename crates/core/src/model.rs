@@ -192,6 +192,39 @@ impl Model {
         &self.data
     }
 
+    /// Replaces the objective and bounds of a continuous model without copying
+    /// or revalidating its immutable constraint matrix. Failure leaves it unchanged.
+    #[doc(hidden)]
+    pub fn replace_lp_data(
+        &mut self,
+        objective: Vec<f64>,
+        objective_offset: f64,
+        variables: Bounds,
+        rows: Bounds,
+    ) -> Result<()> {
+        ensure(!self.is_mip(), || {
+            "LP data requires continuous variables".into()
+        })?;
+        ensure(objective.len() == self.n(), || {
+            format!(
+                "objective: expected {} entries, got {}",
+                self.n(),
+                objective.len()
+            )
+        })?;
+        ensure_finite(&objective, "objective")?;
+        ensure(objective_offset.is_finite(), || {
+            format!("objective offset is {objective_offset}")
+        })?;
+        variables.validate(self.n(), "variable bounds")?;
+        rows.validate(self.m(), "row bounds")?;
+        self.data.objective = objective;
+        self.data.objective_offset = objective_offset;
+        self.data.variables = variables;
+        self.data.rows = rows;
+        Ok(())
+    }
+
     /// Gives the parts back, for example to modify and re-validate them.
     pub fn into_data(self) -> ModelData {
         self.data

@@ -1,0 +1,442 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LP-IP-craft exact-cover heuristic policy",
+  "description": "The compiler also enforces unique input keys, declared feature capabilities, trial transitions, source size, total expression and control limits, nesting and expanded instruction visits.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "lp-ip-craft/heuristic/1"
+    },
+    "target": {
+      "const": "exact_cover"
+    },
+    "requires": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "row_duals",
+          "lp_primal",
+          "singleton_savings"
+        ]
+      }
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/operation"
+      },
+      "minItems": 1,
+      "maxItems": 128
+    },
+    "metadata": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schema",
+    "target",
+    "requires",
+    "steps"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "number": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": "feature"
+            },
+            {
+              "enum": [
+                "cost",
+                "reduced_cost",
+                "lp_value",
+                "conflict_count",
+                "coverage_size",
+                "singleton_savings"
+              ]
+            }
+          ],
+          "minItems": 2,
+          "items": false
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "enum": [
+                "add",
+                "mul",
+                "min",
+                "max"
+              ]
+            },
+            {
+              "$ref": "#/$defs/number"
+            },
+            {
+              "$ref": "#/$defs/number"
+            }
+          ],
+          "minItems": 3,
+          "items": {
+            "$ref": "#/$defs/number"
+          }
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": "sub"
+            },
+            {
+              "$ref": "#/$defs/number"
+            },
+            {
+              "$ref": "#/$defs/number"
+            }
+          ],
+          "minItems": 3,
+          "items": false
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": "div"
+            },
+            {
+              "$ref": "#/$defs/number"
+            },
+            {
+              "$ref": "#/$defs/number"
+            },
+            {
+              "$ref": "#/$defs/number"
+            }
+          ],
+          "minItems": 4,
+          "items": false
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": "if"
+            },
+            {
+              "$ref": "#/$defs/boolean"
+            },
+            {
+              "$ref": "#/$defs/number"
+            },
+            {
+              "$ref": "#/$defs/number"
+            }
+          ],
+          "minItems": 4,
+          "items": false
+        }
+      ]
+    },
+    "boolean": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "enum": [
+                "lt",
+                "le",
+                "eq",
+                "ne",
+                "ge",
+                "gt"
+              ]
+            },
+            {
+              "$ref": "#/$defs/number"
+            },
+            {
+              "$ref": "#/$defs/number"
+            }
+          ],
+          "minItems": 3,
+          "items": false
+        },
+        {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": "if"
+            },
+            {
+              "$ref": "#/$defs/boolean"
+            },
+            {
+              "$ref": "#/$defs/boolean"
+            },
+            {
+              "$ref": "#/$defs/boolean"
+            }
+          ],
+          "minItems": 4,
+          "items": false
+        }
+      ]
+    },
+    "construct": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "construct"
+        },
+        "row": {
+          "const": "fewest_candidates"
+        },
+        "minimize": {
+          "$ref": "#/$defs/number"
+        },
+        "restarts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "choice": {
+          "type": "object",
+          "properties": {
+            "top_k": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            }
+          },
+          "required": [
+            "top_k"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "op",
+        "row",
+        "minimize",
+        "restarts",
+        "choice"
+      ],
+      "additionalProperties": false
+    },
+    "destroy": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "destroy"
+        },
+        "order": {
+          "enum": [
+            "highest_cost",
+            "random",
+            "overlap",
+            "lp_disagreement"
+          ],
+          "description": "The lp_disagreement order requires lp_primal."
+        },
+        "columns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        }
+      },
+      "required": [
+        "op",
+        "order",
+        "columns"
+      ],
+      "additionalProperties": false
+    },
+    "repair": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "repair"
+        },
+        "method": {
+          "enum": [
+            "exact_cover",
+            "residual_mip"
+          ]
+        },
+        "max_columns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        }
+      },
+      "required": [
+        "op",
+        "method",
+        "max_columns"
+      ],
+      "additionalProperties": false
+    },
+    "exchange": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "exchange"
+        },
+        "max_columns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        }
+      },
+      "required": [
+        "op",
+        "max_columns"
+      ],
+      "additionalProperties": false
+    },
+    "accept": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "accept"
+        },
+        "rule": {
+          "const": "strict_improvement"
+        }
+      },
+      "required": [
+        "op",
+        "rule"
+      ],
+      "additionalProperties": false
+    },
+    "repeat": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "repeat"
+        },
+        "max_iterations": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "body": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/operation"
+          },
+          "minItems": 1,
+          "maxItems": 128
+        }
+      },
+      "required": [
+        "op",
+        "max_iterations",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "if": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "const": "if"
+        },
+        "condition": {
+          "type": "object",
+          "properties": {
+            "counter": {
+              "enum": [
+                "stall_count",
+                "remaining_work"
+              ]
+            },
+            "cmp": {
+              "enum": [
+                "lt",
+                "le",
+                "eq",
+                "ne",
+                "ge",
+                "gt"
+              ]
+            },
+            "value": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000000
+            }
+          },
+          "required": [
+            "counter",
+            "cmp",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        "body": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/operation"
+          },
+          "minItems": 1,
+          "maxItems": 128
+        }
+      },
+      "required": [
+        "op",
+        "condition",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "operation": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/construct"
+        },
+        {
+          "$ref": "#/$defs/destroy"
+        },
+        {
+          "$ref": "#/$defs/repair"
+        },
+        {
+          "$ref": "#/$defs/exchange"
+        },
+        {
+          "$ref": "#/$defs/accept"
+        },
+        {
+          "$ref": "#/$defs/repeat"
+        },
+        {
+          "$ref": "#/$defs/if"
+        }
+      ]
+    }
+  }
+}

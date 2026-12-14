@@ -198,6 +198,8 @@ pub(crate) struct Lp {
     ray: Option<Vec<f64>>,
     recession: Option<Vec<f64>>,
     iteration_guard: u64,
+    #[cfg(test)]
+    cancel_after_pivot: bool,
     #[cfg(feature = "simplex-ab")]
     reference: Option<Box<dyn crate::simplex_ab::Engine>>,
     #[cfg(feature = "simplex-ab")]
@@ -213,6 +215,182 @@ fn pow2(v: f64) -> f64 {
 }
 
 impl Lp {
+    /// Checks the basis ordering before using retained factors. The pricing
+    /// scratch arrays can mark the current basic columns without allocating.
+    pub(crate) fn session_basis_valid(&mut self) -> bool {
+        if self.lu.is_none() || self.basic.len() != self.m {
+            return false;
+        }
+        for j in self.touched.drain(..) {
+            self.alpha[j] = 0.0;
+            self.marked[j] = false;
+        }
+        let mut marked = 0;
+        for &j in &self.basic {
+            if self.state.get(j) != Some(&State::Basic) || self.marked[j] {
+                break;
+            }
+            self.marked[j] = true;
+            marked += 1;
+        }
+        for &j in &self.basic[..marked] {
+            self.marked[j] = false;
+        }
+        marked == self.m && self.state.iter().filter(|&&s| s == State::Basic).count() == self.m
+    }
+
+    #[cfg(test)]
+    pub(crate) fn corrupt_session_basis(&mut self) {
+        self.basic[0] = self.n + self.m;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn corrupt_session_cost(&mut self) {
+        self.cost0[0] = -self.cost0[0];
+        self.cost.clone_from(&self.cost0);
+        self.dual_stale = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cancel_after_session_pivot(&mut self) {
+        self.cancel_after_pivot = true;
+    }
+
+    /// Synchronizes a full-size LP after bound changes or append-only edits.
+    /// Existing row and column scales stay fixed so every basis column is
+    /// numerically identical across the edit.
+    pub(crate) fn sync_session_model(
+        &mut self,
+        model: &Model,
+        dual_tolerance: f64,
+        objective_changed: bool,
+    ) -> Result<()> {
+        debug_assert_eq!(model.m(), self.m);
+        debug_assert!(self.n <= model.n());
+        debug_assert!(self.cols.iter().copied().eq(0..self.n));
+        debug_assert!(self.rows.iter().copied().eq(0..self.m));
+        let appended = model.n() - self.n;
+        if appended > 0 {
+            self.append_session_columns(model)?;
+        }
+        let bounds = model.variables();
+        self.set_bounds(&bounds.lower, &bounds.upper)?;
+        for k in 0..self.m {
+            self.set_row_bounds(k, model.rows().lower[k], model.rows().upper[k])?;
+        }
+        if objective_changed || appended > 0 {
+            for (j, &cost) in model.objective().iter().enumerate() {
+                self.cost0[j] = self.sign * cost * self.col_scale[j];
+            }
+            let largest = self.cost0.iter().fold(0.0_f64, |s, v| s.max(v.abs()));
+            if !largest.is_finite() {
+                return Err(Error::Unsupported("objective scaling overflow".into()));
+            }
+            self.cost_scale = if largest == 0.0 { 1.0 } else { pow2(largest) };
+            for cost in &mut self.cost0 {
+                *cost /= self.cost_scale;
+            }
+            self.controls.dual = dual_tolerance;
+            let dual = 0.1 * dual_tolerance;
+            for (j, &s) in self.col_scale.iter().enumerate() {
+                self.dtol[j] = (dual * s / self.cost_scale).clamp(1e-12, 1e-7);
+            }
+            for (k, &r) in self.row_scale.iter().enumerate() {
+                self.dtol[self.n + k] = (dual / (self.cost_scale * r)).clamp(1e-12, 1e-7);
+            }
+            self.cost.clone_from(&self.cost0);
+            self.perturbed = false;
+            self.dual_stale = true;
+            self.price_dirty.fill(true);
+        }
+        Ok(())
+    }
+
+    /// The dimension of the row-space factorization is unchanged. Structural
+    /// columns are inserted before logical variables, which are relabelled
+    /// throughout the basis without changing the basis position of any column.
+    fn append_session_columns(&mut self, model: &Model) -> Result<()> {
+        let old_n = self.n;
+        let n = model.n();
+        let count = n - old_n;
+        let a = model.matrix();
+        let mut columns = vec![Vec::new(); count];
+        for (k, offset) in a.pattern.indptr.windows(2).enumerate() {
+            let first =
+                offset[0] + a.pattern.indices[offset[0]..offset[1]].partition_point(|&j| j < old_n);
+            for e in first..offset[1] {
+                let value = a.values[e];
+                if value != 0.0 {
+                    columns[a.pattern.indices[e] - old_n].push((k, value));
+                }
+            }
+        }
+
+        let feasibility = 0.1 * self.controls.feasibility;
+        let mut ptol = Vec::with_capacity(count);
+        for entries in &columns {
+            let largest = entries.iter().fold(0.0_f64, |largest, &(k, v)| {
+                largest.max(v.abs() * self.row_scale[k])
+            });
+            let scale = if largest == 0.0 {
+                1.0
+            } else {
+                pow2(1.0 / largest)
+            };
+            self.col_scale.push(scale);
+            ptol.push((feasibility / scale).clamp(1e-12, 1e-7));
+            for &(k, v) in entries {
+                let value = v * (self.row_scale[k] * scale);
+                if !value.is_finite() || value == 0.0 {
+                    return Err(Error::Unsupported(
+                        "appended matrix scaling out of range".into(),
+                    ));
+                }
+                self.col_index.push(k);
+                self.col_value.push(value);
+            }
+            self.col_start.push(self.col_index.len());
+        }
+        let (row_start, row_index, row_value) =
+            row_storage(self.m, &self.col_start, &self.col_index, &self.col_value);
+        self.row_start = row_start;
+        self.row_index = row_index;
+        self.row_value = row_value;
+        if self.col_index.len() >= 65_536 && self.execution.threads() < self.controls.threads {
+            self.execution =
+                crate::parallel::Execution::new(self.controls.threads).map_err(Error::Backend)?;
+        }
+
+        for j in &mut self.basic {
+            if *j >= old_n {
+                *j += count;
+            }
+        }
+        self.n = n;
+        self.cols.extend(old_n..n);
+        self.col_of.extend(old_n..n);
+        self.fixed.resize(n, 0.0);
+        self.state
+            .splice(old_n..old_n, std::iter::repeat_n(State::Lower, count));
+        self.ptol.splice(old_n..old_n, ptol);
+        for values in [
+            &mut self.x,
+            &mut self.d,
+            &mut self.cost0,
+            &mut self.cost,
+            &mut self.lower,
+            &mut self.upper,
+            &mut self.dtol,
+        ] {
+            values.splice(old_n..old_n, std::iter::repeat_n(0.0, count));
+        }
+        self.alpha.resize(n + self.m, 0.0);
+        self.marked.resize(n + self.m, false);
+        self.iteration_guard = 50 * (n + self.m) as u64 + 10_000;
+        self.basis_id = None;
+        Ok(())
+    }
+
     /// Change the signs of the already scaled binary projection costs.
     /// The basis matrix is unchanged, but its dual solution must be recomputed.
     pub(crate) fn retarget_binary_projection(
@@ -299,25 +477,7 @@ impl Lp {
                 col_value[e] *= row_scale[col_index[e]] * col_scale[j];
             }
         }
-        // Row-wise copy of the scaled matrix.
-        let mut row_start = vec![0usize; m + 1];
-        for &k in &col_index {
-            row_start[k + 1] += 1;
-        }
-        for k in 0..m {
-            row_start[k + 1] += row_start[k];
-        }
-        let mut fill = row_start.clone();
-        let mut row_index = vec![0usize; nnz];
-        let mut row_value = vec![0.0; nnz];
-        for j in 0..n {
-            for e in col_start[j]..col_start[j + 1] {
-                let k = col_index[e];
-                row_index[fill[k]] = j;
-                row_value[fill[k]] = col_value[e];
-                fill[k] += 1;
-            }
-        }
+        let (row_start, row_index, row_value) = row_storage(m, &col_start, &col_index, &col_value);
         let sign = if model.sense() == Sense::Minimize {
             1.0
         } else {
@@ -417,6 +577,8 @@ impl Lp {
             ray: None,
             recession: None,
             iteration_guard: 50 * (n + m) as u64 + 10_000,
+            #[cfg(test)]
+            cancel_after_pivot: false,
             #[cfg(feature = "simplex-ab")]
             reference: None,
             #[cfg(feature = "simplex-ab")]
@@ -1877,6 +2039,10 @@ impl Lp {
             self.pivot(r, q, theta, s, to_upper);
             budget.pivots += 1;
             *iterations += 1;
+            #[cfg(test)]
+            if self.cancel_after_pivot {
+                budget.cancel.cancel();
+            }
             if streak >= DEGENERATE_STREAK && !self.perturbed {
                 self.perturb();
             }
@@ -2363,6 +2529,34 @@ impl Lp {
             }
         }
     }
+}
+
+/// Row-wise copy of a scaled column matrix, with sorted column indices.
+fn row_storage(
+    m: usize,
+    col_start: &[usize],
+    col_index: &[usize],
+    col_value: &[f64],
+) -> (Vec<usize>, Vec<usize>, Vec<f64>) {
+    let mut row_start = vec![0usize; m + 1];
+    for &k in col_index {
+        row_start[k + 1] += 1;
+    }
+    for k in 0..m {
+        row_start[k + 1] += row_start[k];
+    }
+    let mut fill = row_start.clone();
+    let mut row_index = vec![0usize; col_index.len()];
+    let mut row_value = vec![0.0; col_value.len()];
+    for (j, offsets) in col_start.windows(2).enumerate() {
+        for e in offsets[0]..offsets[1] {
+            let k = col_index[e];
+            row_index[fill[k]] = j;
+            row_value[fill[k]] = col_value[e];
+            fill[k] += 1;
+        }
+    }
+    (row_start, row_index, row_value)
 }
 
 /// `v * scale` for a finite or infinite bound; finite bounds must stay finite.
