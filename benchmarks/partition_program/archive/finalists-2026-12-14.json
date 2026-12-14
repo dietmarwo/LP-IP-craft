@@ -1,0 +1,40 @@
+{
+ "kind": "frozen_finalists",
+ "frozen_at": "2026-12-14, after the training screen and before any validation run",
+ "screen": "30 balanced training matrices (10 per family), seeds 7, 41, 109, 25 and 100 ms",
+ "reference": "c64+direct, the strongest direct competitor, chosen on development data in phase 1",
+ "finalists": [
+  "c64+adaptive",
+  "c64+mip-then-direct",
+  "c64+mip-until-guard"
+ ],
+ "rule": "keep the finalist with the lowest validation loss at 100 ms if it is below zero and no family is worse than +0.25% at 25 or 250 ms; otherwise keep c64+direct",
+ "continuous_tuning": "not run: no finalist has a continuous parameter; discrete settings were enumerated in phase 2",
+ "controllers": {
+  "c64+adaptive": "construct-64, then typed calls of 4 x (destroy random k, exact_cover 350, accept); k starts at 5 in (3, 5, 8, 12, 20); shrink after a truncation, grow after 3 completed unsuccessful calls; until the guard",
+  "c64+mip-then-direct": "construct-64, then 16 x (destroy random 8, residual_mip 350, accept) per call until two calls fail to improve, then the native improvement phase until the guard",
+  "c64+mip-until-guard": "construct-64, then 16 x (destroy random 8, residual_mip 350, accept) per call until the guard"
+ },
+ "validation": {
+  "decision": "c64+adaptive",
+  "reason": "lowest validation loss at 100 ms (-0.006%) and below zero; no family worse than +0.25% at 25 or 250 ms (worst family +0.039% clustered at 100 ms, +0.037% at 25 ms)",
+  "validation_loss_pct": {
+   "c64+adaptive": {
+    "25": -0.106,
+    "100": -0.006,
+    "250": -0.52
+   },
+   "c64+mip-then-direct": {
+    "25": -0.005,
+    "100": 0.092,
+    "250": 0.027
+   },
+   "c64+mip-until-guard": {
+    "25": 0.209,
+    "100": 0.332,
+    "250": 0.054
+   }
+  },
+  "qualification": "run once on the 54 sealed test matrices, seeds 17, 67, 151, 25/100/250 ms, with and without a supplied verified start; gate at 100 ms: family-balanced mean at least 0.25% below c64+direct and the upper end of the paired 95% bootstrap interval below zero"
+ }
+}

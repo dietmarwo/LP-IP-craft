@@ -37,6 +37,14 @@ in optimization-jobs. It routes between fast-cma-es, fcmaes-rust,
 LP-IP-craft and SQP-craft and covers installation, the job API and the MCP
 server.
 
+## Opt-in sessions and exact-cover interfaces (unreleased)
+
+Read [Persistent LP sessions and programmable exact covers](docs/sessions-and-policies.md)
+before choosing these APIs. A session edits a continuous CSR model. The separate
+partitioning API uses unit CSC columns and returns checked heuristic covers.
+Keep IDs and revisions aligned with the original feature vectors. Neither
+API changes the generic MIP defaults.
+
 ## What the repository is
 
 LP-IP-craft is a native Rust LP/MIP solver. One kernel, a bounded-variable dual

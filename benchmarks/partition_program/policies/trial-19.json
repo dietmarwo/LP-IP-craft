@@ -1,0 +1,66 @@
+{
+  "schema": "lp-ip-craft/heuristic/1",
+  "target": "exact_cover",
+  "requires": [],
+  "steps": [
+    {
+      "op": "construct",
+      "row": "fewest_candidates",
+      "minimize": [
+        "add",
+        [
+          "div",
+          [
+            "feature",
+            "cost"
+          ],
+          [
+            "feature",
+            "coverage_size"
+          ],
+          0
+        ],
+        [
+          "mul",
+          -0.005,
+          [
+            "feature",
+            "conflict_count"
+          ]
+        ],
+        [
+          "mul",
+          -0.4836,
+          [
+            "feature",
+            "coverage_size"
+          ]
+        ]
+      ],
+      "restarts": 8,
+      "choice": {
+        "top_k": 3
+      }
+    },
+    {
+      "op": "repeat",
+      "max_iterations": 16,
+      "body": [
+        {
+          "op": "destroy",
+          "order": "random",
+          "columns": 6
+        },
+        {
+          "op": "repair",
+          "method": "exact_cover",
+          "max_columns": 350
+        },
+        {
+          "op": "accept",
+          "rule": "strict_improvement"
+        }
+      ]
+    }
+  ]
+}

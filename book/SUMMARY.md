@@ -6,6 +6,7 @@
 # Using the solver
 
 - [Native API](docs/api.md)
+- [Persistent LP sessions and programmable exact covers](docs/sessions-and-policies.md)
 - [Rust crate: model and checks](crates/core/README.md)
 - [Rust crate: native solver](crates/native/README.md)
 - [Python package](python/README.md)

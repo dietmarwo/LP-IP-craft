@@ -13,6 +13,9 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+- Add persistent continuous LP sessions, append-only sparse columns, explicit compaction and ordered scenario streams. Existing independent batch calls keep their original behavior.
+- Add checked exact-cover construction and residual improvement with an optional bounded JSON policy compiler. Expose both facilities to Python. See the [guide](docs/sessions-and-policies.md).
+- Exact-cover benchmark: policy tuning now lets a direct control win the selection and replays a direct winner without a policy file. The analyzer, compact archives of the 14 December tuning and holdout runs, an incumbent-first repair driver, controlled construction and repair experiments, and a fresh 180-matrix train/validation/test manifest are under `benchmarks/partition_program`. Solver defaults are unchanged.
 - Add an optional structure-aware MIP start driver and independent dispatch checker under `tools/structure-primal`. The driver enables the new `structure-trace` observer feature. Solver defaults remain unchanged.
 
 ## [0.35.0] - 2026-12-11
