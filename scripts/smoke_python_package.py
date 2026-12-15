@@ -57,6 +57,31 @@ def main() -> None:
     assert compiled.objective == 8.0 and list(compiled.selected_ids) == [102], compiled
     assert compiled.diagnostics.start_accepted and compiled.diagnostics.start_improved, compiled
     summary += f", session={second.result.evaluation.objective}, cover={compiled.objective}"
+
+    # Since 0.37.0: the selection and assignment kernels and a session row append.
+    from lp_ip_craft import (
+        AppendRows, AssignmentLimits, AssignmentModel, Row, SelectionLimits, SelectionModel, SessionRow,
+        solve_assignment, solve_selection,
+    )
+
+    knapsack = SelectionModel([6, 5, 4], sense="maximize", rows=[Row([0, 1, 2], [4, 3, 2], upper=5)],
+                              conflicts=[(1, 2)])
+    picked = solve_selection(knapsack, limits=SelectionLimits(time_limit_seconds=None, max_work=100_000))
+    # 4 + 3 and 4 + 2 exceed 5 and items 1 and 2 conflict: item 0 alone is optimal.
+    assert picked.objective == 6.0 and list(picked.selected_ids) == [0], picked
+    packing = AssignmentModel(4, 4, weights=[[3], [3], [2], [2]], capacities=[[5]] * 4, open_costs=[1] * 4,
+                              conflicts=[(2, 3)])
+    packed = solve_assignment(packing, limits=AssignmentLimits(time_limit_seconds=None, max_work=1_000_000))
+    assert packed.objective == 2.0 and packed.stop_reason == "proved", packed
+    box = Model(sense="minimize", objective=[-1.0, -1.0], lower=[0.0, 0.0], upper=[10.0, 10.0],
+                kinds=["continuous"] * 2, row_lower=[float("-inf")], row_upper=[8.0],
+                indptr=[0, 2], indices=[0, 1], values=[1.0, 2.0])
+    with LpSession(box) as session:
+        first = session.solve()
+        session.apply([AppendRows([SessionRow(100, [0], [1.0], upper=3.0)])], first.revision)
+        cut = session.solve()
+        assert abs(cut.result.evaluation.objective + 5.5) < 1e-7 and cut.reuse == "basis", cut
+    summary += f", selection={picked.objective}, bins={packed.objective}, cut={cut.result.evaluation.objective}"
     print(f"lp-ip-craft {installed}: {summary}")
 
 

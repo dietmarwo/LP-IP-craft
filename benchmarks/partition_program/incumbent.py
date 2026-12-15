@@ -201,6 +201,10 @@ def run_pipeline(
                 repair_calls=diagnostics.repair_calls, truncated_repairs=diagnostics.truncated_repairs,
                 accepted_improvements=diagnostics.accepted_improvements, work=diagnostics.work,
                 residual_nodes=diagnostics.residual_nodes,
+                residual_fallbacks=getattr(diagnostics, "residual_fallbacks", 0),
+                truncated_node_limit=getattr(diagnostics, "truncated_node_limit", 0),
+                truncated_row_cap=getattr(diagnostics, "truncated_row_cap", 0),
+                max_residual_rows=getattr(diagnostics, "max_residual_rows", 0),
             )
             if result.stop_reason != "completed":
                 break

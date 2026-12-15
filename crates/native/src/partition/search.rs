@@ -603,7 +603,8 @@ fn construct(
     let priced = view
         .features
         .is_some_and(|features| features.row_duals.is_some());
-    for restart in 0..restarts {
+    let offset = host.budget.limits.restart_offset;
+    for restart in (0..restarts).map(|r| r + offset) {
         host.budget.tick(1)?;
         host.diagnostics.construction_attempts += 1;
         let result = (|| {

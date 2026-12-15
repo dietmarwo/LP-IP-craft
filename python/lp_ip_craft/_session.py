@@ -66,8 +66,41 @@ class DisableColumn:
     id: int
 
 
-SessionEdit = RowBounds | VariableBounds | Objective | ObjectiveOffset | AppendColumns | DisableColumn
-BasisReuse = Literal["none", "factors", "refactorized", "rebuilt"]
+@dataclass(frozen=True)
+class SessionRow:
+    """A row to append: ``lower <= sum(values[k] * x[columns[k]]) <= upper``.
+
+    ``columns`` are stable column IDs. ``id`` is a new stable row ID; the
+    original rows have IDs equal to their positions.
+    """
+
+    id: int
+    columns: Iterable[int]
+    values: Iterable[float]
+    lower: float = -inf
+    upper: float = inf
+
+
+@dataclass(frozen=True)
+class AppendRows:
+    """Append rows such as cuts (since 0.37.0). The next solve starts from the
+    retained basis with the new rows' slacks basic."""
+
+    rows: Iterable[SessionRow]
+
+
+@dataclass(frozen=True)
+class DisableRow:
+    """Relax a row to a free row until compaction (since 0.37.0)."""
+
+    id: int
+
+
+SessionEdit = (
+    RowBounds | VariableBounds | Objective | ObjectiveOffset | AppendColumns | DisableColumn
+    | AppendRows | DisableRow
+)
+BasisReuse = Literal["none", "factors", "refactorized", "rebuilt", "basis"]
 
 
 @dataclass(frozen=True)
@@ -96,14 +129,21 @@ class SessionResult:
     reuse: BasisReuse
     residuals: LpResiduals | None
     stats: SessionStats
+    #: Infeasible LP: verified Farkas row prices in row order (see the guide).
+    dual_ray: tuple[float, ...] | None = None
+    #: Positive margin min of y^T (s - A x) over the bounds, for ``dual_ray``.
+    farkas_margin: float | None = None
+    #: Unbounded LP: a verified improving recession direction.
+    primal_ray: tuple[float, ...] | None = None
 
 
 @dataclass(frozen=True)
 class Compaction:
-    """Translation from former column positions to compacted positions."""
+    """Translation from former column and row positions to compacted ones."""
 
     revision: int
     old_to_new: tuple[int | None, ...]
+    row_old_to_new: tuple[int | None, ...] = ()
 
 
 def _encode_edits(edits: Iterable[SessionEdit]) -> list[tuple]:
@@ -123,6 +163,13 @@ def _encode_edits(edits: Iterable[SessionEdit]) -> list[tuple]:
                 ])
             case DisableColumn(id):
                 return ("disable", id)
+            case AppendRows(rows):
+                return ("append_rows", [
+                    (r.id, list(r.columns), list(r.values), float(r.lower), float(r.upper))
+                    for r in rows
+                ])
+            case DisableRow(id):
+                return ("disable_row", id)
         raise TypeError(f"unsupported session edit {type(edit).__name__}")
 
     return [encode(edit) for edit in edits]
@@ -141,6 +188,9 @@ def _session_result(raw: dict) -> SessionResult:
         reuse=raw["reuse"],
         residuals=None if residuals is None else LpResiduals(**residuals),
         stats=SessionStats(**raw["stats"]),
+        dual_ray=None if raw.get("dual_ray") is None else tuple(raw["dual_ray"]),
+        farkas_margin=raw.get("farkas_margin"),
+        primal_ray=None if raw.get("primal_ray") is None else tuple(raw["primal_ray"]),
     )
 
 
@@ -192,6 +242,11 @@ class LpSession:
         return tuple(self._native.column_ids)
 
     @property
+    def row_ids(self) -> tuple[int, ...]:
+        """Stable row IDs in current row order (since 0.37.0)."""
+        return tuple(self._native.row_ids)
+
+    @property
     def model(self) -> Model:
         """An immutable snapshot in current row and column order."""
         return self._native.model
@@ -218,9 +273,9 @@ class LpSession:
         self._native.reset()
 
     def compact(self, expected_revision: int) -> Compaction:
-        """Remove disabled columns, returning the position translation."""
+        """Remove disabled columns and rows, returning the position translations."""
         raw = self._native.compact(expected_revision)
-        return Compaction(raw["revision"], tuple(raw["old_to_new"]))
+        return Compaction(raw["revision"], tuple(raw["old_to_new"]), tuple(raw["row_old_to_new"]))
 
     def close(self) -> None:
         """Release retained state. Repeated calls are safe."""

@@ -31,7 +31,7 @@ from ._native import safe_dual_bound as _safe_dual_bound
 from ._native import solve_native as _solve_native
 from ._native import solve_batch_native as _solve_batch_native
 
-__version__ = "0.36.0"
+__version__ = "0.37.0"
 
 __all__ = [
     "BACKENDS",
@@ -40,6 +40,21 @@ __all__ = [
     "BackendReport",
     "Cancellation",
     "AppendColumns",
+    "AppendRows",
+    "DisableRow",
+    "SessionRow",
+    "AssignmentLimits",
+    "AssignmentModel",
+    "AssignmentResult",
+    "KernelImprovement",
+    "Row",
+    "SelectionLimits",
+    "SelectionModel",
+    "SelectionResult",
+    "StructureReport",
+    "analyze_binary",
+    "solve_assignment",
+    "solve_selection",
     "BasisReuse",
     "Compaction",
     "DisableColumn",
@@ -655,8 +670,25 @@ from ._partition import (
     heuristic_schema,
     solve_partition,
 )
+from ._kernels import (
+    AssignmentLimits,
+    AssignmentModel,
+    AssignmentResult,
+    KernelImprovement,
+    Row,
+    SelectionLimits,
+    SelectionModel,
+    SelectionResult,
+    StructureReport,
+    analyze_binary,
+    solve_assignment,
+    solve_selection,
+)
 from ._session import (
     AppendColumns,
+    AppendRows,
+    DisableRow,
+    SessionRow,
     BasisReuse,
     Compaction,
     DisableColumn,

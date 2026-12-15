@@ -66,6 +66,11 @@ impl PyLpSession {
     }
 
     #[getter]
+    fn row_ids(&self) -> PyResult<Vec<u64>> {
+        self.with_session(|session| Ok(session.row_ids().to_vec()))
+    }
+
+    #[getter]
     fn model(&self) -> PyResult<PyModel> {
         self.with_session(|session| {
             Ok(PyModel {
@@ -137,6 +142,7 @@ impl PyLpSession {
         let out = PyDict::new(py);
         out.set_item("revision", result.revision)?;
         out.set_item("old_to_new", result.old_to_new)?;
+        out.set_item("row_old_to_new", result.row_old_to_new)?;
         Ok(out)
     }
 }

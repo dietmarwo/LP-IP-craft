@@ -52,6 +52,15 @@ set-partitioning covers from Rust construction and repair operations, driven
 directly or by a bounded JSON policy (`compile_heuristic`). See
 [the guide](https://github.com/dietmarwo/LP-IP-craft/blob/main/docs/sessions-and-policies.md).
 
+Since 0.37.0, `solve_selection` and `solve_assignment` return checked
+solutions of structured binary problems (knapsack and conflict rows with
+quadratic profits, maximum clique with a proof, bin packing, colouring,
+p-median, facility location), `analyze_binary` reports which entry point a
+binary model fits, sessions accept `AppendRows` and `DisableRow` and return
+verified rays, and `lp_ip_craft.decomposition` runs checked Benders,
+scenario, robust and bilevel loops. See
+[the kernels guide](https://github.com/dietmarwo/LP-IP-craft/blob/main/docs/kernels.md).
+
 ## Limits
 
 - A MIP needs finite bounds on all variables, continuous ones included, as

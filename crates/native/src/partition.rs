@@ -243,6 +243,13 @@ pub struct PartitionLimits {
     pub backtrack_limit: u64,
     pub improvement_iterations: usize,
     pub trace_limit: usize,
+    /// When an exact-cover repair stops at its node limit (or has more than
+    /// 64 free rows), re-solve the same neighbourhood with the bounded
+    /// residual MIP and keep the better repair.
+    pub residual_fallback: bool,
+    /// Index of the first construction restart, so that a continuation call
+    /// does not replay the deterministic early restarts.
+    pub restart_offset: usize,
     pub cancellation: CancellationToken,
 }
 
@@ -260,6 +267,8 @@ impl Default for PartitionLimits {
             backtrack_limit: 128,
             improvement_iterations: 20,
             trace_limit: 128,
+            residual_fallback: false,
+            restart_offset: 0,
             cancellation: CancellationToken::default(),
         }
     }
@@ -281,6 +290,7 @@ impl PartitionLimits {
             || self.max_residual_calls > 4096
             || self.residual_node_limit > 1_000_000
             || self.residual_iteration_limit > 1_000_000
+            || self.restart_offset > 1_000_000
         {
             return Err(invalid(
                 "a loop, trace, or residual limit exceeds the host cap",
@@ -344,6 +354,17 @@ pub struct PartitionDiagnostics {
     pub residual_nodes: u64,
     pub residual_iterations: u64,
     pub truncated_repairs: u64,
+    /// Truncations by cause: call cap, row cap, column cap (including a
+    /// capped candidate pool) and node or iteration limit.
+    pub truncated_call_cap: u64,
+    pub truncated_row_cap: u64,
+    pub truncated_column_cap: u64,
+    pub truncated_node_limit: u64,
+    /// Residual MIP re-solves after a truncated exact-cover repair.
+    pub residual_fallbacks: u64,
+    /// Largest residual neighbourhood built, in free rows and columns.
+    pub max_residual_rows: usize,
+    pub max_residual_columns: usize,
     pub rollbacks: u64,
     pub checked_candidates: u64,
     pub accepted_improvements: u64,

@@ -102,6 +102,11 @@ fn neighborhood(
         || trial.removed.len() + usize::from(trial.preferred.is_some()) > max_columns
     {
         diagnostics.truncated_repairs += 1;
+        if trial.free.len() > budget.limits.max_residual_rows {
+            diagnostics.truncated_row_cap += 1;
+        } else {
+            diagnostics.truncated_column_cap += 1;
+        }
         return Ok(None);
     }
     // Every removed incumbent column stays in the capped pool. Ejection also
@@ -148,6 +153,7 @@ fn neighborhood(
         }
     }
     diagnostics.truncated_repairs += u64::from(truncated);
+    diagnostics.truncated_column_cap += u64::from(truncated);
     let mut columns = required;
     columns.extend(ranked.into_iter().map(|candidate| candidate.column));
     columns.sort_unstable_by_key(|&column| view.id(column));
@@ -174,6 +180,15 @@ fn neighborhood(
     }))
 }
 
+/// The cheaper of two residual solutions in neighbourhood columns.
+fn cheaper(view: &View<'_>, a: Option<Vec<usize>>, b: Option<Vec<usize>>) -> Option<Vec<usize>> {
+    let cost = |columns: &[usize]| columns.iter().map(|&c| view.cost(c)).sum::<f64>();
+    match (a, b) {
+        (Some(a), Some(b)) => Some(if cost(&b) < cost(&a) { b } else { a }),
+        (a, b) => a.or(b),
+    }
+}
+
 pub(super) fn repair(
     view: &View<'_>,
     trial: &Trial,
@@ -186,19 +201,39 @@ pub(super) fn repair(
         || budget.limits.residual_node_limit == 0
     {
         diagnostics.truncated_repairs += 1;
+        diagnostics.truncated_call_cap += 1;
         return Ok(None);
     }
     diagnostics.repair_calls += 1;
     let Some(neighborhood) = neighborhood(view, trial, max_columns, budget, diagnostics)? else {
         return Ok(None);
     };
+    diagnostics.max_residual_rows = diagnostics.max_residual_rows.max(neighborhood.by_row.len());
+    diagnostics.max_residual_columns = diagnostics
+        .max_residual_columns
+        .max(neighborhood.columns.len());
+    let fallback = budget.limits.residual_fallback;
     let solution = match method {
         RepairMethod::ExactCover if neighborhood.by_row.len() <= 64 => {
-            exact(view, &neighborhood, budget, diagnostics)?
+            let truncated = diagnostics.truncated_node_limit;
+            let found = exact(view, &neighborhood, budget, diagnostics)?;
+            if fallback && diagnostics.truncated_node_limit > truncated {
+                diagnostics.residual_fallbacks += 1;
+                let mip = native(view, &neighborhood, budget, diagnostics)?;
+                cheaper(view, found, mip)
+            } else {
+                found
+            }
         }
         RepairMethod::ExactCover => {
             diagnostics.truncated_repairs += 1;
-            None
+            diagnostics.truncated_row_cap += 1;
+            if fallback {
+                diagnostics.residual_fallbacks += 1;
+                native(view, &neighborhood, budget, diagnostics)?
+            } else {
+                None
+            }
         }
         RepairMethod::ResidualMip => native(view, &neighborhood, budget, diagnostics)?,
     };
@@ -316,6 +351,7 @@ fn exact(
     let result = enumeration.visit(free, cost, budget);
     diagnostics.residual_nodes += enumeration.nodes;
     diagnostics.truncated_repairs += u64::from(enumeration.limited);
+    diagnostics.truncated_node_limit += u64::from(enumeration.limited);
     result?;
     Ok(enumeration.best.map(|(_, chosen)| {
         chosen
@@ -399,10 +435,9 @@ fn native(
     diagnostics.residual_nodes += result.nodes;
     diagnostics.residual_iterations += result.iterations;
     budget.tick(result.nodes.saturating_add(result.iterations))?;
-    diagnostics.truncated_repairs += u64::from(!matches!(
-        result.status,
-        Status::Optimal | Status::Infeasible
-    ));
+    let limited = !matches!(result.status, Status::Optimal | Status::Infeasible);
+    diagnostics.truncated_repairs += u64::from(limited);
+    diagnostics.truncated_node_limit += u64::from(limited);
     Ok(result.candidate.map(|point| {
         neighborhood
             .columns

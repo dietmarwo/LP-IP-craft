@@ -4,7 +4,8 @@ use crate::{
 };
 use lp_ip_craft::Sense;
 use lp_ip_craft_native::session::{
-    SessionColumn, SessionEdit, SessionLimits, SessionResult, SessionStats, solve_streams,
+    SessionColumn, SessionEdit, SessionLimits, SessionResult, SessionRow, SessionStats,
+    solve_streams,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -82,6 +83,22 @@ fn parse_edits(edits: &Bound<'_, PyAny>) -> PyResult<Vec<SessionEdit>> {
                         .collect::<PyResult<_>>()?,
                 ),
                 ("disable", 2) => SessionEdit::Disable(edit.get_item(1)?.extract()?),
+                ("append_rows", 2) => SessionEdit::AppendRows(
+                    edit.get_item(1)?
+                        .try_iter()?
+                        .map(|row| {
+                            let row = row?.cast_into::<PyTuple>()?;
+                            Ok(SessionRow {
+                                id: row.get_item(0)?.extract()?,
+                                columns: row.get_item(1)?.extract()?,
+                                values: floats(&row.get_item(2)?, "row values")?,
+                                lower: row.get_item(3)?.extract()?,
+                                upper: row.get_item(4)?.extract()?,
+                            })
+                        })
+                        .collect::<PyResult<_>>()?,
+                ),
+                ("disable_row", 2) => SessionEdit::DisableRow(edit.get_item(1)?.extract()?),
                 _ => return Err(PyValueError::new_err("invalid session edit")),
             })
         })
@@ -123,6 +140,9 @@ fn session_result_dict(
         Some(residuals) => out.set_item("residuals", lp_residuals_dict(py, residuals)?)?,
         None => out.set_item("residuals", py.None())?,
     }
+    out.set_item("dual_ray", result.dual_ray)?;
+    out.set_item("farkas_margin", result.farkas_margin)?;
+    out.set_item("primal_ray", result.primal_ray)?;
     Ok(out)
 }
 

@@ -13,6 +13,84 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-14
+
+Local-search kernels for structured binary problems, row edits and checked
+rays in LP sessions, and decomposition helpers, prepared for the FrontierOR
+qualification ([guide](docs/kernels.md), [agent cards](docs/agent-cards/README.md)).
+All are opt-in; `solve`, `solve_batch`, the native LP and MIP defaults, the
+exact-cover defaults and the job worker are unchanged. On generated
+instances at 10 s on 2 vCPUs the kernels proved maximum clique and bin
+packing with conflicts within 0.2 s, where CP-SAT and highspy proved neither
+and missed one packing, matched the p-median optimum that HiGHS proved, and
+led on the quadratic knapsack; HiGHS proved the knapsack with conflicts in
+about 1 s, 0.6% above the kernel. Synthetic results do not decide adoption:
+the agent cards stay provisional until the competition-scored evaluation.
+
+### Added
+
+- Selection kernel: `SelectionModel`, `Row`, `SelectionLimits` and
+  `solve_selection` in Python, `selection` in the native crate. Binary
+  decisions with general linear rows, conflicts, quadratic objective terms
+  and fixed variables; incremental activities and gains, a weighted-violation
+  feasibility walk, a tabu walk with flips, swaps against blockers, conflict
+  ejections and exact enumeration of up to 20 free variables, and restarts
+  from the best selection. `SelectionModel.from_model` turns x_i + x_j ≤ 1
+  rows into conflicts. Clique mode (`clique_edges`) adds a tabu clique
+  heuristic and an exact branch and bound with colouring bounds that reports
+  `stop_reason="proved"` (up to 16,384 vertices).
+- Assignment kernel: `AssignmentModel`, `AssignmentLimits` and
+  `solve_assignment` in Python, `assignment` in the native crate. Items to
+  bins with eligibility and costs, capacities in up to 8 dimensions, minimum
+  loads, optional items, opening costs and open-bin bounds, conflicts, class
+  limits, pair weights (sparse or dense) and a product objective. Three
+  modes: `open_set` (p-median and facility location with Whitaker's fast
+  interchange), `bin_count` (bin packing and colouring, proved at a capacity
+  and clique lower bound) and `general`.
+- Both kernels admit an incumbent only after an independent check (exact
+  128-bit integer arithmetic on integral data), never lose a feasible start,
+  stop cooperatively on time, work or cancellation, and return a trace of
+  checked improvements.
+- `analyze_binary(model)` returns a `StructureReport`: row kinds, whether
+  `solve_partition` and `SelectionModel.from_model` accept the model, and
+  exactly-one groups that look like assignments.
+- LP sessions: `AppendRows` with `SessionRow` (stable row IDs over stable
+  column IDs) and `DisableRow`. Appending rows carries the basis over with
+  the new slacks basic (`reuse == "basis"`); `compact` removes retired rows
+  and reports `row_old_to_new`. Infeasible results carry an independently
+  verified Farkas ray (`dual_ray`, `farkas_margin`), unbounded results a
+  recession direction (`primal_ray`). `LpSession.row_ids` lists the rows.
+- `lp_ip_craft.decomposition`: `ScenarioRecourse` (one retained recourse LP
+  per scenario, subgradients, Farkas feasibility cuts, cold re-evaluation),
+  `extensive_form`, `benders` (single- and multi-cut L-shaped method with a
+  session master or a caller's integer master), `adversarial_loop`,
+  `budget_counterpart` and `worst_case_activity` (Bertsimas–Sim), and
+  `follower_check` for bilevel followers. `NativeBackend` and `HighsBackend`
+  run the same loops on LP-IP-craft sessions or a persistent `highspy.Highs`.
+- Exact covers: `PartitionLimits.residual_fallback` (default off) runs the
+  native residual MIP when an exact residual enumeration is truncated and
+  keeps the cheaper repair; `restart_offset` shifts the construction
+  restarts. Diagnostics count truncated repairs by cause and report the
+  largest residual. With 20-column destroy neighbourhoods the fallback
+  lowered cover costs by 0.87% at 25 ms and 1.77% at 100 ms on 30 holdout
+  fixtures and 90 fresh matrices; with 6-column neighbourhoods it changed
+  nothing measurable ([benchmark](benchmarks/partition_program/fallback.py)).
+- Benchmarks: `benchmarks/frontieror_kernels/compare.py` (kernels against
+  CP-SAT and highspy MIP in pinned child processes),
+  `benchmarks/decomposition/bench.py` (sessions against persistent highspy
+  on scenario sweeps, Benders and follower re-solves: native was 1.56–1.61×
+  faster on follower re-solves and slower than highspy on the large sweep
+  and Benders cases) and `benchmarks/partition_program/fallback.py`, with
+  archived raw results.
+- Documentation: [Structured binary kernels and decomposition
+  helpers](docs/kernels.md), [agent cards](docs/agent-cards/README.md) and
+  [FrontierOR task notes](docs/frontieror/wp2-wp4-task-notes.md).
+
+### Changed
+
+- The package smoke test of the release workflow also runs the selection
+  and assignment kernels and a session row append on every wheel.
+
 ## [0.36.0] - 2026-12-14
 
 Two opt-in interfaces, both documented in
