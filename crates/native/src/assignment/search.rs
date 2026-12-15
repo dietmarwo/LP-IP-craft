@@ -190,8 +190,7 @@ impl<'m> State<'m> {
             if let Some(gain) = &mut self.gain {
                 gain.iter_mut().for_each(|v| *v = 0.0);
             }
-            for b in 0..m {
-                let bin = &self.members[b];
+            for bin in self.members.iter().take(m) {
                 for (a, &i) in bin.iter().enumerate() {
                     for &j in &bin[a + 1..] {
                         pair_total += model.pair(i, j);
