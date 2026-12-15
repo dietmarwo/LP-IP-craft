@@ -11,6 +11,7 @@ and `solve_batch` callers keep their usual defaults.
 | Solve related full scenarios | `solve_session_batch` | Consecutive blocks of scenarios |
 | Get a feasible partition quickly | `solve_partition` | Nonempty unit columns in CSC order, binary decisions and exact coverage |
 | Change search policy without a rebuild | `compile_heuristic` | Bounded JSON policy for the exact-cover target |
+| Append or retire cuts, read Farkas and primal rays (since 0.37.0) | `AppendRows`, `DisableRow` | Stable row IDs; see [the kernels guide](kernels.md#row-edits-and-rays-in-lp-sessions) |
 
 ## Start with a continuous model
 

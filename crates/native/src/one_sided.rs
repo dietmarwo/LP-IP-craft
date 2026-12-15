@@ -600,6 +600,24 @@ fn checked_farkas(node: &Node<'_>, prices: &[f64], budget: &Budget<'_>) -> Resul
     Ok(margin.bound.or(exact).filter(|&b| b > 0.))
 }
 
+/// Row prices whose Farkas margin is verified positive, with that margin.
+pub(crate) fn verified_farkas(
+    node: &Node<'_>,
+    lp: &Lp,
+    budget: &Budget<'_>,
+) -> Result<Option<(Vec<f64>, f64)>> {
+    let Some(mut prices) = lp.infeasibility_prices(node.model) else {
+        return Ok(None);
+    };
+    for _ in 0..2 {
+        if let Some(bound) = checked_farkas(node, &prices, budget)? {
+            return Ok(Some((prices, bound)));
+        }
+        prices.iter_mut().for_each(|y| *y = -*y);
+    }
+    Ok(None)
+}
+
 pub(crate) fn infeasible(
     node: &Node<'_>,
     lp: &Lp,

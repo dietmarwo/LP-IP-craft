@@ -1,0 +1,503 @@
+//! Maximum weight clique: tabu search with add, swap and drop moves, then an
+//! exact branch and bound with greedy colouring bounds on bitsets.
+use super::{Budget, Incumbent, Random, SelectionDiagnostics, SelectionModel};
+
+/// Exact search runs on a renumbered copy of the graph up to this size.
+const MAX_EXACT_VERTICES: usize = 16_384;
+
+#[derive(Debug)]
+pub(crate) struct Graph {
+    n: usize,
+    words: usize,
+    bits: Vec<u64>,
+    degree: Vec<usize>,
+}
+
+impl Graph {
+    pub(crate) fn new(n: usize, ptr: &[usize], adj: &[usize]) -> Self {
+        let words = n.div_ceil(64);
+        let mut bits = vec![0u64; n * words];
+        let mut degree = vec![0; n];
+        for v in 0..n {
+            for &u in &adj[ptr[v]..ptr[v + 1]] {
+                bits[v * words + u / 64] |= 1 << (u % 64);
+            }
+            degree[v] = ptr[v + 1] - ptr[v];
+        }
+        Self {
+            n,
+            words,
+            bits,
+            degree,
+        }
+    }
+
+    pub(crate) fn adjacent(&self, i: usize, j: usize) -> bool {
+        self.bits[i * self.words + j / 64] >> (j % 64) & 1 == 1
+    }
+
+    fn row(&self, v: usize) -> &[u64] {
+        &self.bits[v * self.words..(v + 1) * self.words]
+    }
+}
+
+struct Tabu<'m> {
+    model: &'m SelectionModel,
+    graph: &'m Graph,
+    weight: Vec<f64>,
+    in_clique: Vec<bool>,
+    members: Vec<usize>,
+    miss: Vec<u32>,
+    value: f64,
+    tabu: Vec<u64>,
+    iter: u64,
+}
+
+impl<'m> Tabu<'m> {
+    fn new(model: &'m SelectionModel, graph: &'m Graph) -> Self {
+        let n = graph.n;
+        Self {
+            model,
+            graph,
+            weight: model.data.costs.clone(),
+            in_clique: vec![false; n],
+            members: Vec::new(),
+            miss: vec![0; n],
+            value: 0.0,
+            tabu: vec![0; n],
+            iter: 0,
+        }
+    }
+
+    fn add(&mut self, u: usize) {
+        let row = self.graph.row(u);
+        for v in 0..self.graph.n {
+            if v != u && row[v / 64] >> (v % 64) & 1 == 0 {
+                self.miss[v] += 1;
+            }
+        }
+        self.in_clique[u] = true;
+        self.members.push(u);
+        self.value += self.weight[u];
+    }
+
+    fn remove(&mut self, u: usize, tenure: u64) {
+        let row = self.graph.row(u);
+        for v in 0..self.graph.n {
+            if v != u && row[v / 64] >> (v % 64) & 1 == 0 {
+                self.miss[v] -= 1;
+            }
+        }
+        self.in_clique[u] = false;
+        let p = self.members.iter().position(|&m| m == u).expect("member");
+        self.members.swap_remove(p);
+        self.value -= self.weight[u];
+        self.tabu[u] = self.iter + tenure;
+    }
+
+    fn clear(&mut self) {
+        for u in self.members.clone() {
+            self.remove(u, 0);
+        }
+    }
+
+    fn fixed_out(&self, v: usize) -> bool {
+        self.model.fixed(v) == Some(false)
+    }
+
+    fn x(&self) -> Vec<bool> {
+        self.in_clique.clone()
+    }
+}
+
+fn greedy(state: &mut Tabu<'_>, first: usize, random: &mut Random) {
+    state.add(first);
+    loop {
+        let mut best: Option<(f64, usize, usize)> = None;
+        for v in 0..state.graph.n {
+            if state.in_clique[v] || state.miss[v] != 0 || state.fixed_out(v) {
+                continue;
+            }
+            let key = (
+                state.weight[v],
+                state.graph.degree[v],
+                random.below(1 << 16),
+            );
+            if best.is_none_or(|b| key.0 > b.0 || (key.0 == b.0 && (key.1, key.2) > (b.1, b.2))) {
+                best = Some(key);
+            }
+        }
+        // The key's third field only breaks ties; find the vertex again.
+        let Some((w, d, _)) = best else { break };
+        let v = (0..state.graph.n)
+            .find(|&v| {
+                !state.in_clique[v]
+                    && state.miss[v] == 0
+                    && !state.fixed_out(v)
+                    && state.weight[v] == w
+                    && state.graph.degree[v] == d
+            })
+            .expect("candidate exists");
+        state.add(v);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn heuristic(
+    model: &SelectionModel,
+    graph: &Graph,
+    initial: &[bool],
+    seeded: bool,
+    budget: &mut Budget<'_>,
+    random: &mut Random,
+    incumbent: &mut Incumbent<'_>,
+    diagnostics: &mut SelectionDiagnostics,
+    stop_after_stall: Option<u64>,
+) {
+    let n = graph.n;
+    let mut state = Tabu::new(model, graph);
+    if model.data.fixed.contains(&Some(true)) {
+        // Fixed members are kept in every clique.
+        for v in 0..n {
+            if model.fixed(v) == Some(true) {
+                if state.miss[v] != 0 {
+                    return;
+                }
+                state.add(v);
+            }
+        }
+    }
+    let base: Vec<usize> = state.members.clone();
+    if seeded {
+        for (v, &wanted) in initial.iter().enumerate().take(n) {
+            if wanted && !state.in_clique[v] && state.miss[v] == 0 && !state.fixed_out(v) {
+                state.add(v);
+            }
+        }
+    }
+    if state.members.len() == base.len() {
+        let first = (0..n)
+            .filter(|&v| !state.in_clique[v] && state.miss[v] == 0 && !state.fixed_out(v))
+            .max_by_key(|&v| (graph.degree[v], usize::MAX - v));
+        if let Some(first) = first {
+            greedy(&mut state, first, random);
+        }
+    } else {
+        // Extend the seeded clique greedily.
+        let next =
+            (0..n).find(|&v| !state.in_clique[v] && state.miss[v] == 0 && !state.fixed_out(v));
+        if let Some(v) = next {
+            let members = state.members.clone();
+            state.clear();
+            for &u in &members {
+                if u != v {
+                    state.add(u);
+                }
+            }
+            greedy(&mut state, v, random);
+        }
+    }
+    let mut best_value = f64::NEG_INFINITY;
+    let mut since_best: u64 = 0;
+    let mut since_restart: u64 = 0;
+    let restart_after = 4000 + 4 * n as u64;
+    loop {
+        state.iter += 1;
+        diagnostics.iterations += 1;
+        if !budget.tick(1 + n as u64 / 64) {
+            return;
+        }
+        if state.value > best_value {
+            best_value = state.value;
+            since_best = 0;
+            since_restart = 0;
+            if state.value > -incumbent.value || incumbent.x.is_none() {
+                incumbent.offer(&state.x(), "clique_search", budget, diagnostics);
+            }
+        } else {
+            since_best += 1;
+            since_restart += 1;
+        }
+        if stop_after_stall.is_some_and(|limit| since_best >= limit) {
+            return;
+        }
+        if since_restart >= restart_after {
+            diagnostics.perturbations += 1;
+            since_restart = 0;
+            state.clear();
+            for &v in &base {
+                state.add(v);
+            }
+            let candidates: Vec<usize> = (0..n)
+                .filter(|&v| !state.in_clique[v] && state.miss[v] == 0 && !state.fixed_out(v))
+                .collect();
+            if let Some(&first) = candidates.get(random.below(candidates.len().max(1))) {
+                greedy(&mut state, first, random);
+            }
+            continue;
+        }
+        let tenure = 7 + random.below(10) as u64;
+        // Add the best admissible vertex.
+        let mut add: Option<(f64, usize)> = None;
+        let mut swap: Option<(f64, usize, usize)> = None;
+        for v in 0..n {
+            if state.in_clique[v] || state.fixed_out(v) {
+                continue;
+            }
+            let tabu = state.tabu[v] > state.iter;
+            if state.miss[v] == 0 {
+                if !tabu
+                    && add.is_none_or(|(w, _)| {
+                        state.weight[v] > w || (state.weight[v] == w && random.below(2) == 0)
+                    })
+                {
+                    add = Some((state.weight[v], v));
+                }
+            } else if state.miss[v] == 1 {
+                let u = *state
+                    .members
+                    .iter()
+                    .find(|&&u| !graph.adjacent(u, v))
+                    .expect("one missing member");
+                if model.fixed(u) == Some(true) {
+                    continue;
+                }
+                let delta = state.weight[v] - state.weight[u];
+                let aspiration = state.value + delta > best_value;
+                if (!tabu || aspiration)
+                    && swap
+                        .is_none_or(|(d, _, _)| delta > d || (delta == d && random.below(2) == 0))
+                {
+                    swap = Some((delta, v, u));
+                }
+            }
+        }
+        if let Some((_, v)) = add {
+            state.add(v);
+            continue;
+        }
+        let drop = state
+            .members
+            .iter()
+            .copied()
+            .filter(|&u| model.fixed(u) != Some(true))
+            .min_by(|&a, &b| state.weight[a].total_cmp(&state.weight[b]));
+        match (swap, drop) {
+            (Some((delta, v, u)), Some(d)) if delta >= -state.weight[d] => {
+                state.remove(u, tenure);
+                state.add(v);
+            }
+            (Some((_, v, u)), None) => {
+                state.remove(u, tenure);
+                state.add(v);
+            }
+            (_, Some(d)) => state.remove(d, tenure),
+            (None, None) => return,
+        }
+    }
+}
+
+/// Exact search state on the renumbered graph.
+struct Exact {
+    n: usize,
+    words: usize,
+    bits: Vec<u64>,
+    weight: Vec<f64>,
+    original: Vec<usize>,
+    best: f64,
+    best_set: Vec<usize>,
+    current: Vec<usize>,
+    integral: bool,
+    complete: bool,
+}
+
+impl Exact {
+    fn neighbours(&self, v: usize) -> &[u64] {
+        &self.bits[v * self.words..(v + 1) * self.words]
+    }
+
+    fn prunes(&self, value: f64) -> bool {
+        if self.integral {
+            value <= self.best
+        } else {
+            value < self.best - 1e-9 * self.best.abs().max(1.0)
+        }
+    }
+
+    /// Greedy colouring of p: vertices in class order with cumulative bounds.
+    fn colour(&self, p: &[u64], order: &mut Vec<usize>, bound: &mut Vec<f64>) {
+        order.clear();
+        bound.clear();
+        let mut uncoloured = p.to_vec();
+        let mut total = 0.0;
+        while uncoloured.iter().any(|&w| w != 0) {
+            let mut available = uncoloured.clone();
+            let mut class_max: f64 = 0.0;
+            let start = order.len();
+            while let Some(word) = available.iter().position(|&w| w != 0) {
+                let v = word * 64 + available[word].trailing_zeros() as usize;
+                available[word] &= !(1 << (v % 64));
+                uncoloured[word] &= !(1 << (v % 64));
+                for (a, &b) in available.iter_mut().zip(self.neighbours(v)) {
+                    *a &= !b;
+                }
+                class_max = class_max.max(self.weight[v]);
+                order.push(v);
+            }
+            total += class_max;
+            bound.extend(std::iter::repeat_n(total, order.len() - start));
+        }
+    }
+
+    fn expand(&mut self, value: f64, p: Vec<u64>, budget: &mut Budget<'_>, nodes: &mut u64) {
+        *nodes += 1;
+        if !budget.tick(1 + self.words as u64) {
+            self.complete = false;
+            return;
+        }
+        let mut order = Vec::new();
+        let mut bound = Vec::new();
+        self.colour(&p, &mut order, &mut bound);
+        let mut p = p;
+        for k in (0..order.len()).rev() {
+            if self.prunes(value + bound[k]) {
+                return;
+            }
+            let v = order[k];
+            let next: Vec<u64> = p
+                .iter()
+                .zip(self.neighbours(v))
+                .map(|(&a, &b)| a & b)
+                .collect();
+            let w = value + self.weight[v];
+            self.current.push(v);
+            if next.iter().all(|&x| x == 0) {
+                if !self.prunes(w) {
+                    self.best = w;
+                    self.best_set = self.current.clone();
+                }
+            } else {
+                self.expand(w, next, budget, nodes);
+            }
+            self.current.pop();
+            if !self.complete {
+                return;
+            }
+            p[v / 64] &= !(1 << (v % 64));
+        }
+    }
+}
+
+/// Returns `(proved, upper bound)` in the original sense.
+pub(super) fn solve(
+    model: &SelectionModel,
+    initial: &[bool],
+    seeded: bool,
+    budget: &mut Budget<'_>,
+    random: &mut Random,
+    incumbent: &mut Incumbent<'_>,
+    diagnostics: &mut SelectionDiagnostics,
+) -> (bool, Option<f64>) {
+    let graph = model.graph.as_ref().expect("clique mode has a graph");
+    let n = graph.n;
+    let exact = budget.limits.clique_exact && n <= MAX_EXACT_VERTICES;
+    let stall = exact.then_some(2000 + 2 * n as u64);
+    heuristic(
+        model,
+        graph,
+        initial,
+        seeded,
+        budget,
+        random,
+        incumbent,
+        diagnostics,
+        stall,
+    );
+    if !exact || budget.stopped().is_some() {
+        return (false, None);
+    }
+    // Vertices allowed in the search: not fixed out. Fixed-in vertices are
+    // handled by restricting to their common neighbourhood.
+    let forced: Vec<usize> = (0..n).filter(|&v| model.fixed(v) == Some(true)).collect();
+    let mut allowed: Vec<usize> = (0..n)
+        .filter(|&v| model.fixed(v).is_none())
+        .filter(|&v| forced.iter().all(|&f| graph.adjacent(f, v)))
+        .collect();
+    allowed.sort_unstable_by(|&a, &b| graph.degree[b].cmp(&graph.degree[a]).then(a.cmp(&b)));
+    let k = allowed.len();
+    let words = k.div_ceil(64).max(1);
+    let mut bits = vec![0u64; k * words];
+    for (a, &u) in allowed.iter().enumerate() {
+        for (b, &v) in allowed.iter().enumerate() {
+            if a != b && graph.adjacent(u, v) {
+                bits[a * words + b / 64] |= 1 << (b % 64);
+            }
+        }
+    }
+    budget.tick((k * k / 64) as u64);
+    let forced_weight: f64 = forced.iter().map(|&v| model.data.costs[v]).sum();
+    let incumbent_value = if incumbent.x.is_some() {
+        incumbent.objective
+    } else {
+        f64::NEG_INFINITY
+    };
+    let mut exact = Exact {
+        n: k,
+        words,
+        bits,
+        weight: allowed.iter().map(|&v| model.data.costs[v]).collect(),
+        original: allowed.clone(),
+        best: incumbent_value - forced_weight,
+        best_set: Vec::new(),
+        current: Vec::new(),
+        integral: model.integral,
+        complete: true,
+    };
+    let mut root = vec![0u64; words];
+    for v in 0..exact.n {
+        root[v / 64] |= 1 << (v % 64);
+    }
+    let mut order = Vec::new();
+    let mut bound = Vec::new();
+    exact.colour(&root, &mut order, &mut bound);
+    let root_bound = forced_weight + bound.last().copied().unwrap_or(0.0);
+    let mut nodes = 0;
+    if exact.n > 0 {
+        exact.expand(0.0, root, budget, &mut nodes);
+    }
+    diagnostics.clique_nodes += nodes;
+    if !exact.best_set.is_empty() {
+        let mut x = vec![false; n];
+        for &v in &forced {
+            x[v] = true;
+        }
+        for &v in &exact.best_set {
+            x[exact.original[v]] = true;
+        }
+        incumbent.offer(&x, "clique_exact", budget, diagnostics);
+    }
+    if exact.complete {
+        if incumbent.x.is_none()
+            && forced
+                .iter()
+                .all(|&a| forced.iter().all(|&b| a == b || graph.adjacent(a, b)))
+        {
+            // Only the forced vertices (possibly none) form the optimum.
+            let mut x = vec![false; n];
+            for &v in &forced {
+                x[v] = true;
+            }
+            incumbent.offer(&x, "clique_exact", budget, diagnostics);
+        }
+        let proved = incumbent.x.as_ref().map(|_| incumbent.objective);
+        return (proved.is_some(), proved);
+    }
+    (
+        false,
+        Some(root_bound.max(if incumbent.x.is_some() {
+            incumbent.objective
+        } else {
+            f64::NEG_INFINITY
+        })),
+    )
+}

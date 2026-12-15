@@ -37,6 +37,21 @@ in optimization-jobs. It routes between fast-cma-es, fcmaes-rust,
 LP-IP-craft and SQP-craft and covers installation, the job API and the MCP
 server.
 
+## Structured binary kernels, session rows and decomposition (since 0.37.0)
+
+Read [Structured binary kernels and decomposition helpers](docs/kernels.md)
+and the [agent cards](docs/agent-cards/README.md) before using them.
+`solve_selection` (binary rows, conflicts, quadratic profits, clique mode)
+and `solve_assignment` (items to bins) are heuristics: report
+`stop_reason="proved"` as optimal only where the guide says a proof exists,
+and every other result as the best checked point found within the limit.
+The agent cards are provisional: run a MIP or CP-SAT control next to them
+until the competition-scored evaluation adopts a kernel for a class. For
+knapsack rows with conflicts, a MIP proved the synthetic optimum faster.
+`LpSession` accepts `AppendRows` and `DisableRow` and returns verified
+`dual_ray` and `primal_ray`; `lp_ip_craft.decomposition` takes a native or
+highspy backend.
+
 ## Opt-in sessions and exact-cover interfaces (since 0.36.0)
 
 Read [Persistent LP sessions and programmable exact covers](docs/sessions-and-policies.md)

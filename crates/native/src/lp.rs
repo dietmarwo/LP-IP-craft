@@ -215,6 +215,11 @@ fn pow2(v: f64) -> f64 {
 }
 
 impl Lp {
+    /// Structural columns and rows of this working LP.
+    pub(crate) fn dimensions(&self) -> (usize, usize) {
+        (self.n, self.m)
+    }
+
     /// Checks the basis ordering before using retained factors. The pricing
     /// scratch arrays can mark the current basic columns without allocating.
     pub(crate) fn session_basis_valid(&mut self) -> bool {

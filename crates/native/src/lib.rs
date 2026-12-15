@@ -4,6 +4,7 @@
 //! independently checked results.
 #![forbid(unsafe_code)]
 mod active;
+pub mod assignment;
 mod balance_chain;
 mod batch;
 mod binary_enumeration;
@@ -93,6 +94,7 @@ pub mod replay;
 mod restart_progress;
 mod root;
 mod root_fix;
+pub mod selection;
 pub use root_fix::{Deduction, DeductionReason, RootDeductionReplay, replay_root_deductions};
 mod root_incumbent;
 mod root_policy;

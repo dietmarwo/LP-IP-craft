@@ -51,6 +51,12 @@ class PartitionLimits:
     backtrack_limit: int = 128
     improvement_iterations: int = 20
     trace_limit: int = 128
+    #: Re-solve an exact-cover repair that hit its node limit with the
+    #: bounded residual MIP and keep the better repair (since 0.37.0).
+    residual_fallback: bool = False
+    #: Index of the first construction restart; a continuation call skips
+    #: the deterministic early restarts (since 0.37.0).
+    restart_offset: int = 0
 
 
 @dataclass(frozen=True)
@@ -71,6 +77,13 @@ class PartitionDiagnostics:
     residual_nodes: int
     residual_iterations: int
     truncated_repairs: int
+    truncated_call_cap: int
+    truncated_row_cap: int
+    truncated_column_cap: int
+    truncated_node_limit: int
+    residual_fallbacks: int
+    max_residual_rows: int
+    max_residual_columns: int
     rollbacks: int
     checked_candidates: int
     accepted_improvements: int

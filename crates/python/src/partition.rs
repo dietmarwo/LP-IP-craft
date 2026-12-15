@@ -247,6 +247,8 @@ struct LimitsFields {
     backtrack_limit: u64,
     improvement_iterations: usize,
     trace_limit: usize,
+    residual_fallback: bool,
+    restart_offset: usize,
 }
 
 fn parse_limits(
@@ -266,6 +268,8 @@ fn parse_limits(
             backtrack_limit: limits.backtrack_limit,
             improvement_iterations: limits.improvement_iterations,
             trace_limit: limits.trace_limit,
+            residual_fallback: limits.residual_fallback,
+            restart_offset: limits.restart_offset,
             ..PartitionLimits::default()
         },
         None => PartitionLimits::default(),
@@ -461,6 +465,13 @@ fn partition_result_dict(py: Python<'_>, result: PartitionResult) -> PyResult<Bo
     diagnostics.set_item("residual_nodes", d.residual_nodes)?;
     diagnostics.set_item("residual_iterations", d.residual_iterations)?;
     diagnostics.set_item("truncated_repairs", d.truncated_repairs)?;
+    diagnostics.set_item("truncated_call_cap", d.truncated_call_cap)?;
+    diagnostics.set_item("truncated_row_cap", d.truncated_row_cap)?;
+    diagnostics.set_item("truncated_column_cap", d.truncated_column_cap)?;
+    diagnostics.set_item("truncated_node_limit", d.truncated_node_limit)?;
+    diagnostics.set_item("residual_fallbacks", d.residual_fallbacks)?;
+    diagnostics.set_item("max_residual_rows", d.max_residual_rows)?;
+    diagnostics.set_item("max_residual_columns", d.max_residual_columns)?;
     diagnostics.set_item("rollbacks", d.rollbacks)?;
     diagnostics.set_item("checked_candidates", d.checked_candidates)?;
     diagnostics.set_item("accepted_improvements", d.accepted_improvements)?;

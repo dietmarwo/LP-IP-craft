@@ -45,6 +45,21 @@ pub struct SessionColumn {
     pub upper: f64,
 }
 
+/// A row appended to the session, `lower <= sum values[k] x[columns[k]] <= upper`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionRow {
+    /// New stable row ID; original rows have IDs equal to their positions.
+    pub id: u64,
+    /// Stable IDs of active columns.
+    pub columns: Vec<u64>,
+    /// Finite coefficients.
+    pub values: Vec<f64>,
+    /// Lower endpoint, possibly negative infinity.
+    pub lower: f64,
+    /// Upper endpoint, possibly positive infinity.
+    pub upper: f64,
+}
+
 /// One edit in an atomic revision. Edits are applied in their supplied order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionEdit {
@@ -79,6 +94,11 @@ pub enum SessionEdit {
     Append(Vec<SessionColumn>),
     /// Permanently retire a column by fixing it at zero.
     Disable(u64),
+    /// Extend the matrix with rows, such as cuts. The next solve starts from
+    /// the retained basis with the new rows' slacks basic.
+    AppendRows(Vec<SessionRow>),
+    /// Permanently retire a row by relaxing it to a free row.
+    DisableRow(u64),
 }
 
 /// Optional per-call limits. Each limit can tighten the settings supplied at construction.
@@ -116,6 +136,9 @@ pub enum BasisReuse {
     Refactorized,
     /// Constructed a fresh working LP.
     Rebuilt,
+    /// Constructed a fresh LP after appended rows and started it from the
+    /// retained basis, with the new rows' slacks basic.
+    Basis,
 }
 
 impl BasisReuse {
@@ -126,6 +149,7 @@ impl BasisReuse {
             Self::Factors => "factors",
             Self::Refactorized => "refactorized",
             Self::Rebuilt => "rebuilt",
+            Self::Basis => "basis",
         }
     }
 }
@@ -160,6 +184,15 @@ pub struct SessionResult {
     pub reuse: BasisReuse,
     /// Original-coordinate residuals for the returned optimal pair.
     pub residuals: Option<LpResiduals>,
+    /// Infeasible LP: row prices `y` in dense row order whose Farkas margin,
+    /// the minimum of `y^T (s - A x)` over the variable bounds and the row
+    /// bounds on `s`, was verified positive.
+    pub dual_ray: Option<Vec<f64>>,
+    /// The verified positive Farkas margin of `dual_ray`.
+    pub farkas_margin: Option<f64>,
+    /// Unbounded LP: a verified improving recession direction in dense
+    /// column order.
+    pub primal_ray: Option<Vec<f64>>,
     /// Lifetime statistics at the end of this call.
     pub stats: SessionStats,
 }
@@ -171,6 +204,8 @@ pub struct Compaction {
     pub revision: u64,
     /// Old dense index to new dense index. Retired columns map to `None`.
     pub old_to_new: Vec<Option<usize>>,
+    /// Old row position to new row position. Retired rows map to `None`.
+    pub row_old_to_new: Vec<Option<usize>>,
 }
 
 /// A mutable continuous LP with stable row order and stable column IDs.
@@ -190,6 +225,11 @@ pub struct LpSession {
     pending: bool,
     objective_changed: bool,
     stats: SessionStats,
+    row_ids: Vec<u64>,
+    row_positions: HashMap<u64, Option<usize>>,
+    disabled_rows: Vec<bool>,
+    /// Basis of the last working LP, carried over appended rows.
+    carried: Option<crate::lp::Basis>,
 }
 
 impl LpSession {
@@ -210,7 +250,16 @@ impl LpSession {
         settings.presolve = false;
         settings.one_sided_mip = true; // retain a recession direction for independent verification
         let ids: Vec<_> = (0..model.n() as u64).collect();
+        let row_ids: Vec<u64> = (0..model.m() as u64).collect();
         Ok(Self {
+            row_positions: row_ids
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| (id, Some(i)))
+                .collect(),
+            disabled_rows: vec![false; model.m()],
+            row_ids,
+            carried: None,
             positions: ids
                 .iter()
                 .enumerate()
@@ -239,6 +288,11 @@ impl LpSession {
         &self.ids
     }
 
+    /// Current stable row IDs in dense row order.
+    pub fn row_ids(&self) -> &[u64] {
+        &self.row_ids
+    }
+
     /// Current edit revision.
     pub fn revision(&self) -> u64 {
         self.revision
@@ -252,6 +306,7 @@ impl LpSession {
     /// Discards numerical state. The current model, revision and counters are retained.
     pub fn reset(&mut self) {
         self.lp = None;
+        self.carried = None;
     }
 
     fn next_revision(&self, expected: u64) -> Result<u64> {
@@ -278,13 +333,94 @@ impl LpSession {
         let mut objective = self.model.objective().to_vec();
         let mut offset = self.model.objective_offset();
         let mut disabled = self.disabled.clone();
+        let mut disabled_rows = self.disabled_rows.clone();
         let mut appended = Vec::new();
         let mut new_positions = HashMap::new();
+        let mut new_rows: Vec<PendingRow> = Vec::new();
+        let mut new_row_ids: HashMap<u64, usize> = HashMap::new();
 
         for edit in edits {
             match edit {
                 SessionEdit::RowBounds { row, lower, upper } => {
-                    set_interval(&mut rows, *row, *lower, *upper, "row bounds")?;
+                    if disabled_rows.get(*row).copied().unwrap_or(false) {
+                        return Err(Error::InvalidInput(format!("row {row} is retired")));
+                    }
+                    if *row >= rows.len() {
+                        let k = row - rows.len();
+                        let Some(entry) = new_rows.get_mut(k) else {
+                            return Err(Error::InvalidInput(format!(
+                                "row bounds: index {row} out of range"
+                            )));
+                        };
+                        let mut bounds = Bounds::new(vec![entry.2], vec![entry.3]);
+                        set_interval(&mut bounds, 0, *lower, *upper, "row bounds")?;
+                        (entry.2, entry.3) = (bounds.lower[0], bounds.upper[0]);
+                    } else {
+                        set_interval(&mut rows, *row, *lower, *upper, "row bounds")?;
+                    }
+                }
+                SessionEdit::AppendRows(list) => {
+                    for row in list {
+                        if self.row_positions.contains_key(&row.id)
+                            || new_row_ids.insert(row.id, new_rows.len()).is_some()
+                        {
+                            return Err(Error::InvalidInput(format!(
+                                "row ID {} has already been assigned",
+                                row.id
+                            )));
+                        }
+                        if row.columns.len() != row.values.len()
+                            || row.values.iter().any(|v| !v.is_finite())
+                        {
+                            return Err(Error::InvalidInput(format!(
+                                "invalid sparse row {}",
+                                row.id
+                            )));
+                        }
+                        let mut bounds = Bounds::new(vec![0.0], vec![0.0]);
+                        set_interval(&mut bounds, 0, row.lower, row.upper, "appended row")?;
+                        let mut entries = Vec::with_capacity(row.columns.len());
+                        for (&id, &value) in row.columns.iter().zip(&row.values) {
+                            let j = column_position(id, &self.positions, &new_positions)?;
+                            if disabled[j] {
+                                return Err(Error::InvalidInput(format!(
+                                    "column ID {id} is retired"
+                                )));
+                            }
+                            if value != 0.0 {
+                                entries.push((j, value));
+                            }
+                        }
+                        entries.sort_unstable_by_key(|e| e.0);
+                        if entries.windows(2).any(|w| w[0].0 == w[1].0) {
+                            return Err(Error::InvalidInput(format!(
+                                "row {} repeats a column",
+                                row.id
+                            )));
+                        }
+                        new_rows.push((row.id, entries, bounds.lower[0], bounds.upper[0]));
+                    }
+                }
+                SessionEdit::DisableRow(id) => {
+                    let position = self
+                        .row_positions
+                        .get(id)
+                        .copied()
+                        .flatten()
+                        .map(Some)
+                        .or_else(|| new_row_ids.get(id).map(|&k| Some(rows.len() + k)))
+                        .flatten()
+                        .ok_or_else(|| {
+                            Error::InvalidInput(format!("unknown or compacted row ID {id}"))
+                        })?;
+                    if position < rows.len() {
+                        rows.lower[position] = f64::NEG_INFINITY;
+                        rows.upper[position] = f64::INFINITY;
+                        disabled_rows[position] = true;
+                    } else {
+                        let entry = &mut new_rows[position - rows.len()];
+                        (entry.2, entry.3) = (f64::NEG_INFINITY, f64::INFINITY);
+                    }
                 }
                 SessionEdit::VariableBounds { id, lower, upper } => {
                     let j = column_position(*id, &self.positions, &new_positions)?;
@@ -330,8 +466,41 @@ impl LpSession {
         }
 
         let old_n = self.model.n();
+        let old_m = self.model.m();
         let changed = objective != self.model.objective();
-        if appended.is_empty() {
+        if !new_rows.is_empty() {
+            let mut matrix = if appended.is_empty() {
+                self.model.matrix().clone()
+            } else {
+                append_matrix(self.model.matrix(), &appended)
+            };
+            let mut rows = rows;
+            for (_, entries, lower, upper) in &new_rows {
+                matrix = append_row(&matrix, entries);
+                rows.lower.push(*lower);
+                rows.upper.push(*upper);
+                disabled_rows.push(lower.is_infinite() && upper.is_infinite() && *lower < 0.0);
+            }
+            let model = Model::new(ModelData {
+                sense: self.model.sense(),
+                objective,
+                objective_offset: offset,
+                variables,
+                kinds: vec![VariableKind::Continuous; matrix.cols()],
+                matrix,
+                rows,
+            })?;
+            // Carry the basis only when the columns did not change; the
+            // appended rows enter with their slacks basic.
+            self.carried = match self.lp.as_mut() {
+                Some(working) if appended.is_empty() && working.dimensions() == (old_n, old_m) => {
+                    Some(working.snapshot())
+                }
+                _ => None,
+            };
+            self.lp = None;
+            self.model = model;
+        } else if appended.is_empty() {
             self.model
                 .replace_lp_data(objective, offset, variables, rows)?;
         } else {
@@ -350,6 +519,11 @@ impl LpSession {
             self.positions.insert(column.id, Some(j));
             self.ids.push(column.id);
         }
+        for (i, (id, ..)) in (old_m..).zip(&new_rows) {
+            self.row_positions.insert(*id, Some(i));
+            self.row_ids.push(*id);
+        }
+        self.disabled_rows = disabled_rows;
         self.disabled = disabled;
         self.pending = true;
         self.objective_changed |= changed;
@@ -369,10 +543,19 @@ impl LpSession {
                 keep.push(j);
             }
         }
-        if keep.len() == self.ids.len() {
+        let mut keep_rows = Vec::new();
+        let mut row_old_to_new = vec![None; self.row_ids.len()];
+        for (i, &disabled) in self.disabled_rows.iter().enumerate() {
+            if !disabled {
+                row_old_to_new[i] = Some(keep_rows.len());
+                keep_rows.push(i);
+            }
+        }
+        if keep.len() == self.ids.len() && keep_rows.len() == self.row_ids.len() {
             return Ok(Compaction {
                 revision: self.revision,
                 old_to_new,
+                row_old_to_new,
             });
         }
         if keep.is_empty() {
@@ -384,8 +567,8 @@ impl LpSession {
         let mut indptr = vec![0];
         let mut indices = Vec::new();
         let mut values = Vec::new();
-        for offsets in a.pattern.indptr.windows(2) {
-            for e in offsets[0]..offsets[1] {
+        for &i in &keep_rows {
+            for e in a.pattern.indptr[i]..a.pattern.indptr[i + 1] {
                 if let Some(j) = old_to_new[a.pattern.indices[e]] {
                     indices.push(j);
                     values.push(a.values[e]);
@@ -394,8 +577,10 @@ impl LpSession {
             indptr.push(indices.len());
         }
         let select = |xs: &[f64]| keep.iter().map(|&j| xs[j]).collect();
-        let matrix = CsrMatrix::new(a.rows(), keep.len(), indptr, indices, values);
+        let select_rows = |xs: &[f64]| keep_rows.iter().map(|&i| xs[i]).collect();
+        let matrix = CsrMatrix::new(keep_rows.len(), keep.len(), indptr, indices, values);
         let bounds = self.model.variables();
+        let rows = self.model.rows();
         self.model = Model::new(ModelData {
             sense: self.model.sense(),
             objective: select(self.model.objective()),
@@ -403,18 +588,24 @@ impl LpSession {
             variables: Bounds::new(select(&bounds.lower), select(&bounds.upper)),
             kinds: vec![VariableKind::Continuous; keep.len()],
             matrix,
-            rows: self.model.rows().clone(),
+            rows: Bounds::new(select_rows(&rows.lower), select_rows(&rows.upper)),
         })?;
         for (&id, &position) in self.ids.iter().zip(&old_to_new) {
             self.positions.insert(id, position);
         }
+        for (&id, &position) in self.row_ids.iter().zip(&row_old_to_new) {
+            self.row_positions.insert(id, position);
+        }
         self.ids = keep.iter().map(|&j| self.ids[j]).collect();
+        self.row_ids = keep_rows.iter().map(|&i| self.row_ids[i]).collect();
         self.disabled = vec![false; keep.len()];
+        self.disabled_rows = vec![false; keep_rows.len()];
         self.reset();
         self.revision = next;
         Ok(Compaction {
             revision: next,
             old_to_new,
+            row_old_to_new,
         })
     }
 
@@ -464,12 +655,14 @@ impl LpSession {
         ];
         let mut result = SolveResult::empty(Status::Unknown, "", report);
         let mut residuals = None;
+        let mut rays = Rays::default();
         let mut reuse = BasisReuse::None;
         if let Some(status) = budget.stop() {
             result.status = status;
         } else {
             let mut lp = self.lp.take();
             let mut recovery = false;
+            let mut carried_start = false;
             loop {
                 if let Some(status) = budget.stop() {
                     result.status = status;
@@ -516,7 +709,13 @@ impl LpSession {
                         result.status = status;
                         break;
                     }
-                    lp = Some(built?);
+                    let mut built = built?;
+                    if let Some(basis) = self.carried.take().filter(|_| !recovery) {
+                        built.restore(&basis);
+                        reuse = BasisReuse::Basis;
+                        carried_start = true;
+                    }
+                    lp = Some(built);
                 }
                 result.backend.conversion_seconds += setup.elapsed().as_secs_f64();
                 if let Some(status) = budget.stop() {
@@ -532,8 +731,9 @@ impl LpSession {
                 let raw = if recovery {
                     working.polish_residuals(&mut budget)
                 } else {
-                    working.solve(&mut budget, !warm)
+                    working.solve(&mut budget, !warm && !carried_start)
                 };
+                carried_start = false;
                 result.backend.solve_seconds += solve.elapsed().as_secs_f64();
                 let refactors = working.stats.refactors - previous_refactors;
                 self.stats.refactors += refactors;
@@ -554,7 +754,8 @@ impl LpSession {
                 };
                 result.status = status;
                 let check = Instant::now();
-                residuals = self.check_result(working, &mut result, &budget);
+                rays = Rays::default();
+                residuals = self.check_result(working, &mut result, &budget, &mut rays);
                 result.backend.check_seconds += check.elapsed().as_secs_f64();
                 if let Some(status) = budget.stop() {
                     result.status = status;
@@ -563,6 +764,7 @@ impl LpSession {
                     result.duals = None;
                     result.best_bound = None;
                     residuals = None;
+                    rays = Rays::default();
                 }
                 if result.status != Status::NumericalFailure || recovery {
                     break;
@@ -598,11 +800,17 @@ impl LpSession {
         result.backend.time_budget_exceeded = settings
             .time_limit_seconds
             .is_some_and(|t| result.backend.total_seconds > t);
+        if !matches!(result.status, Status::Infeasible | Status::Unbounded) {
+            rays = Rays::default();
+        }
         Ok(SessionResult {
             revision: self.revision,
             result,
             reuse,
             residuals,
+            dual_ray: rays.dual,
+            farkas_margin: rays.margin,
+            primal_ray: rays.primal,
             stats: self.stats,
         })
     }
@@ -612,6 +820,7 @@ impl LpSession {
         lp: &Lp,
         result: &mut SolveResult,
         budget: &Budget<'_>,
+        rays: &mut Rays,
     ) -> Option<LpResiduals> {
         match result.status {
             Status::Optimal => {
@@ -628,8 +837,16 @@ impl LpSession {
                     #[cfg(feature = "decision-capture")]
                     index: 0,
                 };
-                if !one_sided::infeasible(&node, lp, budget, None).unwrap_or(false) {
-                    result.status = Status::NumericalFailure;
+                match one_sided::verified_farkas(&node, lp, budget) {
+                    Ok(Some((prices, margin))) => {
+                        rays.dual = Some(prices);
+                        rays.margin = Some(margin);
+                    }
+                    _ => {
+                        if !one_sided::infeasible(&node, lp, budget, None).unwrap_or(false) {
+                            result.status = Status::NumericalFailure;
+                        }
+                    }
                 }
             }
             Status::Unbounded => {
@@ -644,6 +861,7 @@ impl LpSession {
                 }) {
                     result.candidate = Some(point);
                     result.evaluation = Some(evaluation);
+                    rays.primal = lp.recession().map(<[f64]>::to_vec);
                 } else {
                     result.status = Status::NumericalFailure;
                 }
@@ -679,6 +897,29 @@ impl LpSession {
         result.duals = Some(duals);
         Some(residuals)
     }
+}
+
+/// An appended row: stable ID, (column position, value) entries, bounds.
+type PendingRow = (u64, Vec<(usize, f64)>, f64, f64);
+
+#[derive(Default)]
+struct Rays {
+    dual: Option<Vec<f64>>,
+    margin: Option<f64>,
+    primal: Option<Vec<f64>>,
+}
+
+/// The matrix with one more row of sorted `(column, value)` entries.
+fn append_row(old: &CsrMatrix, entries: &[(usize, f64)]) -> CsrMatrix {
+    let mut indptr = old.pattern.indptr.clone();
+    let mut indices = old.pattern.indices.clone();
+    let mut values = old.values.clone();
+    for &(j, v) in entries {
+        indices.push(j);
+        values.push(v);
+    }
+    indptr.push(indices.len());
+    CsrMatrix::new(old.rows() + 1, old.cols(), indptr, indices, values)
 }
 
 fn tighter<T: PartialOrd + Copy>(original: Option<T>, limit: Option<T>) -> Option<T> {

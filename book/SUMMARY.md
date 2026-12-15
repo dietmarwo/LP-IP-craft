@@ -7,6 +7,7 @@
 
 - [Native API](docs/api.md)
 - [Persistent LP sessions and programmable exact covers](docs/sessions-and-policies.md)
+- [Structured binary kernels and decomposition helpers](docs/kernels.md)
 - [Rust crate: model and checks](crates/core/README.md)
 - [Rust crate: native solver](crates/native/README.md)
 - [Python package](python/README.md)
@@ -34,6 +35,12 @@
 # Jobs and agents
 
 - [AI context for modeling](ai-context.md)
+- [Agent cards for FrontierOR](docs/agent-cards/README.md)
+  - [Selection kernel](docs/agent-cards/selection.md)
+  - [Assignment kernel](docs/agent-cards/assignment.md)
+  - [Exact cover](docs/agent-cards/partition.md)
+  - [Repeated LP solves and decomposition](docs/agent-cards/decomposition.md)
+  - [FrontierOR task notes](docs/frontieror/wp2-wp4-task-notes.md)
 - [Shared job API](docs/job-api.md)
   - [Jobs from checked model artifacts](tutorials/job-api/README.md)
   - [Job API validation](docs/job-api/VALIDATION.md)
