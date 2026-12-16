@@ -23,6 +23,22 @@ such as (#5) are pull requests.
   supports retained HiGHS models and the native MIP backend. It reports
   per-slice traces under wall and node limits. See the
   [neighbourhood card](docs/agent-cards/neighbourhood.md).
+- `benchmarks/neighbourhood`: generators for lot sizing, network design and
+  facility location and a paired runner against plain HiGHS.
+- `benchmarks/frontieror_kernels/conflict_start.py`: one-row conflict knapsacks
+  where HiGHS runs first and hands a checked incumbent to the selection kernel.
+
+### Results
+
+- Neighbourhood driver, 504 runs at 10, 60 and 300 s, every run checked and on
+  time. The better arm at 60 s, relax-and-fix, was 0.114% better than plain
+  HiGHS on average (paired 95% interval −0.497% to +0.799%; 8 wins, 38 ties,
+  26 losses). It missed the adoption gate of 0.3% with an interval above zero,
+  and plain HiGHS matched or beat both arms on every 300 s case. Start with
+  full-model HiGHS; the driver stays opt-in.
+- Conflict starts, 12 cases at 10 s with 50 to 500 items: HiGHS first won 9 and
+  tied 3, because HiGHS proved every optimum; the kernel alone fell up to 5%
+  short at 500 items. No evidence beyond 500 items or other conflict densities.
 
 ## [0.37.0] - 2026-12-14
 
