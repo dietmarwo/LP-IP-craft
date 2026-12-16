@@ -34,16 +34,23 @@ from dataclasses import dataclass, field
 from itertools import combinations
 
 from ._native import Model
-from ._session import AppendRows, LpSession, RowBounds, SessionLimits, SessionRow
+from ._session import (
+    AppendRows,
+    LpSession,
+    RowBounds,
+    SessionLimits,
+    SessionRow,
+    VariableBounds,
+)
 
 __all__ = [
     "AdversarialResult",
     "BackendSolution",
-    "HighsBackend",
-    "NativeBackend",
     "BendersResult",
     "CounterpartMap",
     "FollowerCheck",
+    "HighsBackend",
+    "NativeBackend",
     "RecourseEvaluation",
     "Scenario",
     "ScenarioRecourse",
@@ -97,29 +104,95 @@ class BackendSolution:
     row_duals: tuple[float, ...] | None = None
     #: Unverified infeasibility prices; callers check the sign themselves.
     farkas: tuple[float, ...] | None = None
+    reduced_costs: tuple[float, ...] | None = None
+    best_bound: float | None = None
+    nodes: int | None = None
 
 
 class NativeBackend:
-    """A retained LP on :class:`~lp_ip_craft.LpSession`."""
+    """A retained LP session or, in MIP mode, a mutable model for cold solves."""
 
     name = "native"
 
-    def __init__(self, model: Model) -> None:
+    def __init__(self, model: Model, *, mip: bool = False) -> None:
+        self._mip = mip
+        if mip:
+            self._model = model
+            self._lower, self._upper, self._kinds = model.lower, model.upper, model.kinds
+            self._row_lower, self._row_upper = model.row_lower, model.row_upper
+            self._indptr, self._indices, self._values = model.indptr, model.indices, model.values
+            self._costs = model.objective
+            return
         self.session = LpSession(model)
         self._next_id = model.m
 
     def set_row_bounds(self, rows: Sequence[int], lower: Sequence[float], upper: Sequence[float]) -> None:
+        if self._mip:
+            for row, lo, up in zip(rows, lower, upper):
+                self._row_lower[row], self._row_upper[row] = lo, up
+            return
         edits = [RowBounds(int(r), float(lo), float(up)) for r, lo, up in zip(rows, lower, upper)]
         self.session.apply(edits, self.session.revision)
 
     def add_rows(self, rows: Sequence[tuple[Sequence[int], Sequence[float], float, float]]) -> None:
+        if self._mip:
+            for cols, vals, lo, up in rows:
+                self._indices.extend(cols)
+                self._values.extend(vals)
+                self._indptr.append(len(self._indices))
+                self._row_lower.append(lo)
+                self._row_upper.append(up)
+            return
         batch = []
         for cols, vals, lo, up in rows:
             batch.append(SessionRow(self._next_id, list(cols), list(vals), lo, up))
             self._next_id += 1
         self.session.apply([AppendRows(batch)], self.session.revision)
 
-    def solve(self, time_limit_seconds: float | None = None) -> BackendSolution:
+    def set_column_bounds(self, columns, lower, upper) -> None:
+        if self._mip:
+            for col, lo, up in zip(columns, lower, upper):
+                self._lower[col], self._upper[col] = lo, up
+            return
+        edits = [VariableBounds(int(c), float(lo), float(up)) for c, lo, up in zip(columns, lower, upper)]
+        self.session.apply(edits, self.session.revision)
+
+    def set_integrality(self, columns, kinds) -> None:
+        for col, kind in zip(columns, kinds):
+            self._kinds[col] = kind
+
+    def _solve_mip(self, time_limit_seconds, start, cutoff, node_limit) -> BackendSolution:
+        from . import NativeOptions, solve
+
+        before = time.monotonic()
+        model = self._model
+        data = {"row_lower": self._row_lower, "row_upper": self._row_upper, "indptr": self._indptr,
+                    "indices": self._indices, "values": self._values}
+        if cutoff is not None and any(self._costs):
+            cols, costs, lo, up = _objective_row(self._costs, model.sense, model.objective_offset, cutoff)
+            data = {"row_lower": [*self._row_lower, lo], "row_upper": [*self._row_upper, up],
+                        "indptr": [*self._indptr, self._indptr[-1] + len(cols)],
+                        "indices": [*self._indices, *cols], "values": [*self._values, *costs]}
+        active = Model(objective=self._costs, objective_offset=model.objective_offset, sense=model.sense,
+                       kinds=self._kinds, lower=self._lower, upper=self._upper, **data)
+        if time_limit_seconds is not None:
+            time_limit_seconds -= time.monotonic() - before
+            if time_limit_seconds <= 0:
+                return BackendSolution("time_limit")
+        out = solve(active, backend="native", start=start, backend_options=NativeOptions(
+            time_limit_seconds=time_limit_seconds, node_limit=node_limit))
+        return BackendSolution(
+            out.status, None if out.evaluation is None else out.evaluation.objective,
+            None if out.candidate is None else tuple(out.candidate),
+            None if out.duals is None else tuple(out.duals.row_duals),
+            reduced_costs=None if out.duals is None else tuple(out.duals.reduced_costs),
+            best_bound=out.best_bound, nodes=out.nodes,
+        )
+
+    def solve(self, time_limit_seconds: float | None = None, *, start=None, cutoff=None,
+              node_limit: int | None = None) -> BackendSolution:
+        if self._mip:
+            return self._solve_mip(time_limit_seconds, start, cutoff, node_limit)
         limits = None if time_limit_seconds is None else SessionLimits(time_limit_seconds=max(0.0, time_limit_seconds))
         out = self.session.solve(limits)
         result = out.result
@@ -132,20 +205,30 @@ class NativeBackend:
         return BackendSolution(result.status)
 
     def close(self) -> None:
-        self.session.close()
+        if not self._mip:
+            self.session.close()
+
+
+def _objective_row(objective, sense, offset, cutoff):
+    cols = [index for index, coef in enumerate(objective) if coef]
+    costs = [objective[index] for index in cols]
+    if sense == "maximize":
+        return cols, costs, cutoff - offset, math.inf
+    return cols, costs, -math.inf, cutoff - offset
 
 
 class HighsBackend:
     """A retained LP on a persistent ``highspy.Highs`` (presolve off, so
-    warm starts and dual rays are available)."""
+    warm starts and dual rays are available), or an editable MIP."""
 
     name = "highspy"
 
-    def __init__(self, model: Model) -> None:
+    def __init__(self, model: Model, *, mip: bool = False) -> None:
         import highspy
         import numpy as np
 
         self._hs, self._np = highspy, np
+        self._mip = mip
         h = highspy.Highs()
         h.setOptionValue("output_flag", False)
         h.setOptionValue("presolve", "off")
@@ -163,8 +246,23 @@ class HighsBackend:
         lp.a_matrix_.start_ = np.array(model.indptr, dtype=np.int32)
         lp.a_matrix_.index_ = np.array(model.indices, dtype=np.int32)
         lp.a_matrix_.value_ = np.array(model.values, dtype=float)
+        if mip:
+            from . import DEFAULT_FEASIBILITY_TOLERANCE, DEFAULT_INTEGRALITY_TOLERANCE
+
+            h.setOptionValue("presolve", "choose")
+            h.setOptionValue("parallel", "off")
+            h.setOptionValue("mip_feasibility_tolerance",
+                             min(DEFAULT_FEASIBILITY_TOLERANCE, DEFAULT_INTEGRALITY_TOLERANCE))
+            lp.integrality_ = [highspy.HighsVarType.kContinuous if k == "continuous"
+                               else highspy.HighsVarType.kInteger for k in model.kinds]
         h.passModel(lp)
         self.h = h
+        if mip:
+            self._cutoff_cols, self._cutoff_costs, _, _ = _objective_row(
+                model.objective, model.sense, model.objective_offset, model.objective_offset)
+            self._sense, self._offset = model.sense, model.objective_offset
+            self._columns = np.arange(model.n, dtype=np.int32)
+            self._cutoff_row = None
 
     def _bounds(self, values):
         inf = self._hs.kHighsInf
@@ -185,7 +283,75 @@ class HighsBackend:
                        len(index), np.array(starts, dtype=np.int32), np.array(index, dtype=np.int32),
                        np.array(value, dtype=float))
 
-    def solve(self, time_limit_seconds: float | None = None) -> BackendSolution:
+    def set_column_bounds(self, columns, lower, upper) -> None:
+        np = self._np
+        status = self.h.changeColsBounds(len(columns), np.array(columns, dtype=np.int32),
+                                         self._bounds(lower), self._bounds(upper))
+        if status == self._hs.HighsStatus.kError:
+            raise RuntimeError("HiGHS rejected the column bounds")
+
+    def set_integrality(self, columns, kinds) -> None:
+        np, hs = self._np, self._hs
+        values = [hs.HighsVarType.kContinuous if kind == "continuous" else hs.HighsVarType.kInteger
+                  for kind in kinds]
+        status = self.h.changeColsIntegrality(len(columns), np.array(columns, dtype=np.int32),
+                                              np.array(values, dtype=np.uint8))
+        if status == hs.HighsStatus.kError:
+            raise RuntimeError("HiGHS rejected the column kinds")
+
+    def _solve_mip(self, time_limit_seconds, start, cutoff, node_limit) -> BackendSolution:
+        hs, h, np = self._hs, self.h, self._np
+        before = time.monotonic()
+        if cutoff is not None:
+            limit = cutoff - self._offset
+            lo, up = (limit, math.inf) if self._sense == "maximize" else (-math.inf, limit)
+            if self._cutoff_row is None and self._cutoff_cols:
+                self._cutoff_row = h.getNumRow()
+                self.add_rows([(self._cutoff_cols, self._cutoff_costs, lo, up)])
+            elif self._cutoff_row is not None:
+                self.set_row_bounds([self._cutoff_row], [lo], [up])
+        elif self._cutoff_row is not None:
+            self.set_row_bounds([self._cutoff_row], [-math.inf], [math.inf])
+        # A previous solution, including one from a relaxed window, must not
+        # act as a partial MIP start after the integrality pattern changes.
+        h.clearSolver()
+        if start is not None:
+            h.setSolution(len(self._columns), self._columns, np.asarray(start, dtype=float))
+        h.setOptionValue("mip_max_nodes", 2_147_483_647 if node_limit is None else node_limit)
+        if time_limit_seconds is not None:
+            time_limit_seconds -= time.monotonic() - before
+            if time_limit_seconds <= 0:
+                return BackendSolution("time_limit")
+        h.setOptionValue("time_limit", math.inf if time_limit_seconds is None else time_limit_seconds)
+        if h.run() == hs.HighsStatus.kError:
+            raise RuntimeError("HiGHS failed to solve the neighbourhood model")
+        status = h.getModelStatus()
+        info = h.getInfo()
+        point = h.getSolution()
+        status_names = {
+            hs.HighsModelStatus.kOptimal: "optimal",
+            hs.HighsModelStatus.kInfeasible: "infeasible",
+            hs.HighsModelStatus.kUnbounded: "unbounded",
+            hs.HighsModelStatus.kTimeLimit: "time_limit",
+        }
+        feasible = point.value_valid and info.primal_solution_status == hs.SolutionStatus.kSolutionStatusFeasible
+        bound = info.mip_dual_bound
+        if status == hs.HighsModelStatus.kOptimal and point.dual_valid:
+            bound = info.objective_function_value
+        return BackendSolution(
+            status_names.get(status, str(status)),
+            info.objective_function_value if feasible else None,
+            tuple(point.col_value) if feasible else None,
+            tuple(point.row_dual) if point.dual_valid else None,
+            reduced_costs=tuple(point.col_dual) if point.dual_valid else None,
+            best_bound=bound if math.isfinite(bound) else None,
+            nodes=info.mip_node_count,
+        )
+
+    def solve(self, time_limit_seconds: float | None = None, *, start=None, cutoff=None,
+              node_limit: int | None = None) -> BackendSolution:
+        if self._mip:
+            return self._solve_mip(time_limit_seconds, start, cutoff, node_limit)
         hs = self._hs
         self.h.setOptionValue("time_limit", math.inf if time_limit_seconds is None else max(0.0, time_limit_seconds))
         self.h.run()
@@ -205,11 +371,11 @@ class HighsBackend:
         self.h.clear()
 
 
-def _backend(kind, model: Model):
+def _backend(kind, model: Model, *, mip: bool = False):
     if kind == "native":
-        return NativeBackend(model)
+        return NativeBackend(model, mip=mip)
     if kind == "highspy":
-        return HighsBackend(model)
+        return HighsBackend(model, mip=mip)
     if callable(kind):
         return kind(model)
     raise ValueError("backend must be 'native', 'highspy' or a callable(model)")

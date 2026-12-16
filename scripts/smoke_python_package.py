@@ -5,6 +5,8 @@ from importlib.metadata import version
 
 
 def main() -> None:
+    import time
+
     # Run outside the checkout, so the test cannot import the source tree.
     os.chdir(tempfile.mkdtemp(prefix="lp-ip-craft-smoke-"))
     import lp_ip_craft
@@ -82,6 +84,20 @@ def main() -> None:
         cut = session.solve()
         assert abs(cut.result.evaluation.objective + 5.5) < 1e-7 and cut.reuse == "basis", cut
     summary += f", selection={picked.objective}, bins={packed.objective}, cut={cut.result.evaluation.objective}"
+
+    # Since 0.38.0: a checked native neighbourhood improvement.
+    from lp_ip_craft import evaluate, neighbourhood
+
+    mip = Model(sense="maximize", objective=[2.0, 1.0], objective_offset=5.0,
+                lower=[0.0, 0.0], upper=[1.0, 1.0], kinds=["binary", "binary"],
+                row_lower=[0.0], row_upper=[1.0], indptr=[0, 2], indices=[0, 1], values=[1.0, 1.0])
+    improved = neighbourhood.fix_and_optimize(
+        mip, neighbourhood.Blocks(mip, [(0, 1)]), start=(0, 1), backend="native",
+        deadline=time.monotonic() + 2.0, slice_nodes=32,
+    )
+    assert improved.status == "feasible" and improved.objective == 7.0, improved
+    assert improved.x is not None and evaluate(mip, improved.x).feasible_candidate, improved
+    summary += f", neighbourhood={improved.objective}"
     print(f"lp-ip-craft {installed}: {summary}")
 
 

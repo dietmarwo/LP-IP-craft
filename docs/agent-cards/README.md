@@ -12,6 +12,7 @@ WP2/WP4/WP6 plan of 14 December 2026 and the
 | [Assignment](assignment.md) | `solve_assignment` | Provisional |
 | [Exact cover](partition.md) | `solve_partition` | Provisional for FrontierOR |
 | [Decomposition](decomposition.md) | `LpSession`, `lp_ip_craft.decomposition` | Backend decided per workload (WP6D) |
+| [Neighbourhood search](neighbourhood.md) | `lp_ip_craft.neighbourhood` | Opt-in |
 
 The package must be installable in the sandbox: list `lp-ip-craft` with the
 version that contains the entry point (0.37.0 for the kernels) among the
