@@ -25,7 +25,7 @@ from ._native import (
 )
 
 Sense = Literal["minimize", "maximize"]
-StopReason = Literal["proved", "time_limit", "work_limit", "cancelled"]
+StopReason = Literal["proved", "completed", "time_limit", "work_limit", "cancelled"]
 
 
 def _flat(values) -> list:

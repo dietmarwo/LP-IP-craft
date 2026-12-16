@@ -27,6 +27,14 @@ such as (#5) are pull requests.
 
 ### Changed
 
+- Exact clique search now uses an explicit stack. Sparse quadratic clique
+  search restarts after a stall, retaining fixed vertices and the incumbent.
+- Finite kernel searches can now return `completed` before reaching a limit.
+  Rust callers with exhaustive matches on `SelectionStopReason` or
+  `AssignmentStopReason` must handle `Completed`. This result carries no
+  proof. A checked colouring that matches a certified lower bound keeps
+  its proof at a work or time limit. Colouring eligibility errors now
+  identify the failed condition.
 - Fractional-weight bitset clique search now hands off to exact search when
   the checked incumbent stops improving. Proof status and bounds can change on
   such inputs; the returned selections were unchanged in review.

@@ -31,9 +31,11 @@ these entry points.
   and a `Cancellation` stop the search between moves; time is polled every
   16 work ticks. Under a work limit and a fixed seed the run is deterministic.
 - **Status.** `status` is `"feasible"` or `"no_incumbent"`. `stop_reason` is
-  `"proved"`, `"time_limit"`, `"work_limit"` or `"cancelled"`. Only
-  `"proved"` claims optimality, and only clique mode, the all-fixed case and
-  the bin-count mode at its lower bound produce it.
+  `"proved"`, `"completed"`, `"time_limit"`, `"work_limit"` or `"cancelled"`.
+  A finite search that ends before exhausting its budget can return
+  `"completed"`. Only `"proved"` claims optimality. A checked colouring that
+  meets a certified lower bound retains its proof if the next step hits a
+  work or time limit.
 
 ## Selection kernel
 
@@ -77,7 +79,9 @@ search orders vertices by degeneracy, uses a greedy clique and local
 improvement for the incumbent, and prunes neighbourhoods with core numbers
 or sums of vertex weights. If `clique_exact=True`, each remaining
 neighbourhood is searched using bitset branch and bound. Small degeneracy
-keeps those local bitsets small.
+keeps those local bitsets small. Both exact paths use an explicit search stack.
+Deep paths retain the candidate bitsets and reconstruct the colouring when
+a surviving branch needs it.
 
 ```python
 model = lp.SelectionModel(
@@ -88,7 +92,9 @@ result = lp.solve_selection(model, limits=lp.SelectionLimits(time_limit_seconds=
 
 In sparse mode, optional `quadratic=[(i, j, weight), ...]` terms add signed
 edge weights to the vertex objective. Only adjacent vertices can both be
-selected. These terms use a feasible tabu search. The result has
+selected. The feasible tabu search restarts after 64 rounds without a
+checked improvement. Each restart retains forced vertices, clears tabu
+tenures and seeds the clique with a compatible active vertex. The result has
 `bound=None` and no optimality claim. For relaxed cliques, use a checked
 clique as a starting point for model-specific repair.
 

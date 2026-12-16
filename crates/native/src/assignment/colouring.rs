@@ -535,3 +535,150 @@ pub(super) fn run(
         budget.stop(AssignmentStopReason::Proved);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assignment::{
+        AssignmentData, AssignmentLimits, AssignmentMode, solve_assignment_with_mode,
+    };
+
+    fn data(n: usize, m: usize, conflicts: Vec<(usize, usize)>) -> AssignmentData {
+        AssignmentData {
+            model_id: "colouring-test".into(),
+            item_ids: (0..n as u64).collect(),
+            bin_ids: (0..m as u64).collect(),
+            open_cost: vec![1.0; m],
+            max_open: m,
+            conflicts,
+            ..AssignmentData::default()
+        }
+    }
+
+    #[test]
+    fn exact_colouring_raises_the_clique_bound_on_an_odd_cycle() {
+        let n = 7;
+        let edges: Vec<_> = (0..n).map(|v| (v, (v + 1) % n)).collect();
+        let model = AssignmentModel::new(data(n, n, edges.clone())).unwrap();
+        for mode in [AssignmentMode::Colouring, AssignmentMode::ColouringTabu] {
+            let result =
+                solve_assignment_with_mode(&model, None, &AssignmentLimits::default(), 1, mode)
+                    .unwrap();
+            assert_eq!(result.stop_reason, AssignmentStopReason::Proved);
+            assert_eq!(result.objective, Some(3.0));
+            assert_eq!(result.diagnostics.lower_bound, Some(3.0));
+            let assignment = result.assignment.unwrap();
+            assert!(assignment.iter().all(Option::is_some));
+            assert!(edges.iter().all(|&(u, v)| assignment[u] != assignment[v]));
+        }
+    }
+
+    #[test]
+    fn colouring_work_limit_retains_a_checked_incumbent() {
+        let n = 7;
+        let model =
+            AssignmentModel::new(data(n, n, (0..n).map(|v| (v, (v + 1) % n)).collect())).unwrap();
+        let limits = AssignmentLimits {
+            // Clique scans and DSATUR cost 84 units, leaving only four exact-search nodes.
+            max_work: 89,
+            time_limit_seconds: None,
+            ..AssignmentLimits::default()
+        };
+        let result =
+            solve_assignment_with_mode(&model, None, &limits, 1, AssignmentMode::Colouring)
+                .unwrap();
+        assert_eq!(result.stop_reason, AssignmentStopReason::WorkLimit);
+        assert_eq!(result.objective, Some(3.0));
+        assert_eq!(result.diagnostics.lower_bound, Some(2.0));
+    }
+
+    #[test]
+    fn sparse_colouring_restores_a_path_attached_to_a_clique() {
+        let n = 8193;
+        let mut edges = vec![(0, 1), (1, 2), (2, 0)];
+        edges.extend((3..n).map(|v| (v - 1, v)));
+        let model = AssignmentModel::new(data(n, n, edges.clone())).unwrap();
+        let result = solve_assignment_with_mode(
+            &model,
+            None,
+            &AssignmentLimits::default(),
+            1,
+            AssignmentMode::Auto,
+        )
+        .unwrap();
+        assert_eq!(result.stop_reason, AssignmentStopReason::Proved);
+        assert_eq!(result.objective, Some(3.0));
+        let assignment = result.assignment.unwrap();
+        assert!(assignment.iter().all(Option::is_some));
+        assert!(edges.iter().all(|&(u, v)| assignment[u] != assignment[v]));
+    }
+
+    #[test]
+    fn tabu_moves_keep_conflict_counts_and_active_vertices_consistent() {
+        let n = 7;
+        let edges: Vec<_> = (0..n).map(|v| (v, (v + 1) % n)).collect();
+        let model = AssignmentModel::new(data(n, n, edges.clone())).unwrap();
+        let mut state = Tabu::new(&model, vec![0; n], 2);
+        let mut random = Random::new(1);
+        let mut best = state.conflicts;
+        for _ in 0..32 {
+            state.step(&model, best, &mut random);
+            best = best.min(state.conflicts);
+            let mut conflicts = 0;
+            let mut active = vec![false; n];
+            for &(u, v) in &edges {
+                if state.colour[u] == state.colour[v] {
+                    conflicts += 1;
+                    active[u] = true;
+                    active[v] = true;
+                }
+            }
+            assert_eq!(state.conflicts, conflicts);
+            for (v, conflicted) in active.into_iter().enumerate() {
+                if conflicted {
+                    assert_eq!(state.active[state.position[v]], v);
+                } else {
+                    assert_eq!(state.position[v], usize::MAX);
+                }
+            }
+            assert_eq!(
+                state.active.len(),
+                state.position.iter().filter(|&&p| p != usize::MAX).count()
+            );
+        }
+        assert_eq!(best, 1);
+    }
+
+    #[test]
+    fn colouring_reports_the_failed_requirement() {
+        let base = data(2, 2, vec![(0, 1)]);
+        let mut maximize = base.clone();
+        maximize.maximize = true;
+        let mut optional = base.clone();
+        optional.optional = vec![true, false];
+        let mut eligibility = base.clone();
+        eligibility.item_ptr = vec![0, 1, 2];
+        eligibility.pair_bin = vec![0, 1];
+        eligibility.pair_cost = vec![0.0, 0.0];
+        let mut costs = base;
+        costs.open_cost = vec![2.0; 2];
+
+        for (input, expected) in [
+            (maximize, "minimize the number of colours"),
+            (optional, "every vertex must be mandatory"),
+            (eligibility, "every vertex can take every colour"),
+            (costs, "opening cost of one for every colour"),
+        ] {
+            let model = AssignmentModel::new(input).unwrap();
+            let error = solve_assignment_with_mode(
+                &model,
+                None,
+                &AssignmentLimits::default(),
+                1,
+                AssignmentMode::Colouring,
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+}

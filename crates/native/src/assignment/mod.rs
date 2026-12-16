@@ -93,21 +93,32 @@ pub struct AssignmentData {
 }
 
 impl AssignmentData {
-    fn is_colouring(&self) -> bool {
-        !self.maximize
-            && self.dimensions == 0
-            && self.item_ptr.is_empty()
-            && self.dense_cost.is_empty()
-            && self.min_open == 0
-            && self.max_open >= self.bin_ids.len()
-            && self.optional.iter().all(|&value| !value)
-            && self.open_cost.len() == self.bin_ids.len()
-            && self.open_cost.iter().all(|&cost| cost == 1.0)
-            && self.classes.is_empty()
-            && self.pair_weights.is_empty()
-            && self.dense_pair_weights.is_empty()
-            && self.product_a.is_empty()
-            && self.product_b.is_empty()
+    fn colouring_ineligibility(&self) -> Option<&'static str> {
+        if self.maximize {
+            Some("the objective must minimize the number of colours")
+        } else if self.dimensions != 0 {
+            Some("load dimensions are unsupported")
+        } else if !self.item_ptr.is_empty() {
+            Some("use implicit eligibility so every vertex can take every colour")
+        } else if !self.dense_cost.is_empty() {
+            Some("omit dense assignment costs")
+        } else if self.min_open != 0 || self.max_open < self.bin_ids.len() {
+            Some("opening bounds must allow any number of colours")
+        } else if self.optional.iter().any(|&value| value) {
+            Some("every vertex must be mandatory")
+        } else if self.open_cost.len() != self.bin_ids.len()
+            || self.open_cost.iter().any(|&cost| cost != 1.0)
+        {
+            Some("supply an opening cost of one for every colour")
+        } else if !self.classes.is_empty() {
+            Some("class constraints are unsupported")
+        } else if !self.pair_weights.is_empty() || !self.dense_pair_weights.is_empty() {
+            Some("same-bin pair weights are unsupported")
+        } else if !self.product_a.is_empty() || !self.product_b.is_empty() {
+            Some("product objective terms are unsupported")
+        } else {
+            None
+        }
     }
 }
 
@@ -281,7 +292,8 @@ impl AssignmentModel {
         }
         let sign = if data.maximize { -1.0 } else { 1.0 };
         // Eligibility and costs.
-        let implicit_colouring = n.saturating_mul(m) > MAX_DENSE_PAIRS && data.is_colouring();
+        let implicit_colouring =
+            n.saturating_mul(m) > MAX_DENSE_PAIRS && data.colouring_ineligibility().is_none();
         let (elig_ptr, elig_bin, elig_cost_raw) = if implicit_colouring {
             (Vec::new(), Vec::new(), Vec::new())
         } else if data.item_ptr.is_empty() {
@@ -730,6 +742,8 @@ impl Default for AssignmentLimits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssignmentStopReason {
     Proved,
+    /// The finite search ended without a proof or an exhausted limit.
+    Completed,
     TimeLimit,
     WorkLimit,
     Cancelled,
@@ -739,6 +753,7 @@ impl AssignmentStopReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Proved => "proved",
+            Self::Completed => "completed",
             Self::TimeLimit => "time_limit",
             Self::WorkLimit => "work_limit",
             Self::Cancelled => "cancelled",
@@ -936,10 +951,14 @@ pub fn solve_assignment_with_mode(
     } else {
         mode
     };
-    if mode != AssignmentMode::Auto && !model.data.is_colouring() {
-        return Err(invalid(
-            "colouring requires a pure conflict graph with unit opening costs",
-        ));
+    let ineligibility = match mode {
+        AssignmentMode::Auto => None,
+        _ => model.data.colouring_ineligibility(),
+    };
+    if let Some(reason) = ineligibility {
+        return Err(invalid(format!(
+            "colouring requires a pure conflict graph: {reason}"
+        )));
     }
     if limits
         .time_limit_seconds
@@ -1030,7 +1049,17 @@ pub fn solve_assignment_with_mode(
         );
     }
     diagnostics.work = budget.work;
-    let stop_reason = budget.stopped().unwrap_or(AssignmentStopReason::WorkLimit);
+    // A checked colouring and a matching certified bound already prove the
+    // optimum, even if the next construction step hit its work or time cap.
+    let stop_reason = if mode != AssignmentMode::Auto
+        && incumbent.assign.is_some()
+        && diagnostics.lower_bound == Some(incumbent.objective)
+        && budget.stopped() != Some(AssignmentStopReason::Cancelled)
+    {
+        AssignmentStopReason::Proved
+    } else {
+        budget.stopped().unwrap_or(AssignmentStopReason::Completed)
+    };
     let assignment = incumbent.assign.as_ref().map(|assign| {
         assign
             .iter()
