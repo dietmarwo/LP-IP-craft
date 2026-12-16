@@ -13,6 +13,12 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+### Changed
+
+- Releases: macOS jobs no longer gate the PyPI upload during the FrontierOR
+  competition. Linux and Windows wheels and the source distribution are
+  published as soon as they pass; macOS wheels follow when their jobs succeed.
+
 ## [0.38.0] - 2026-12-16
 
 ### Added
