@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
+from array import array
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -57,6 +58,20 @@ class Row:
     upper: float = math.inf
 
 
+def _graph_endpoints(edges: Iterable[tuple[int, int]], *, compact: bool):
+    if compact:
+        first, second = array("I"), array("I")
+        for i, j in edges:
+            try:
+                first.append(i)
+                second.append(j)
+            except (OverflowError, TypeError) as exc:
+                raise ValueError("edges require nonnegative integer endpoint positions") from exc
+        return first, second
+    edges = list(edges)
+    return [edge[0] for edge in edges], [edge[1] for edge in edges]
+
+
 class SelectionModel:
     """Binary decisions with linear rows, conflicts and quadratic terms.
 
@@ -65,7 +80,9 @@ class SelectionModel:
     be selected. ``quadratic`` adds ``q * x_i * x_j`` to the objective.
     ``clique_edges`` switches to clique mode: the selection must be a clique
     of that graph, the objective maximizes nonnegative vertex weights, and an
-    exact branch and bound can prove optimality. Positions index variables;
+    exact branch and bound can prove optimality. ``clique_mode="sparse"``
+    uses adjacency lists and supports heuristic quadratic edge objectives.
+    Positions index variables;
     ``ids`` label them in results (default: positions).
     """
 
@@ -77,6 +94,7 @@ class SelectionModel:
         rows: Iterable[Row] = (),
         conflicts: Iterable[tuple[int, int]] = (),
         clique_edges: Iterable[tuple[int, int]] | None = None,
+        clique_mode: Literal["bitset", "sparse"] = "bitset",
         quadratic: Iterable[tuple[int, int, float]] = (),
         fixed: Sequence[int | None] | Mapping[int, int] | None = None,
         ids: Sequence[int] | None = None,
@@ -98,7 +116,9 @@ class SelectionModel:
             row_lower.append(float(row.lower))
             row_upper.append(float(row.upper))
         clique = clique_edges is not None
-        edges = list(clique_edges if clique else conflicts)
+        edge_i, edge_j = _graph_endpoints(
+            clique_edges if clique else conflicts, compact=clique_mode == "sparse",
+        )
         quad = list(quadratic)
         if fixed is None:
             fixed_list: list[int] = []
@@ -111,8 +131,8 @@ class SelectionModel:
         self.sense = sense
         self._native = selection_model_native(
             model_id, _sense(sense), self.ids, costs, row_ptr, row_index, row_value,
-            row_lower, row_upper, [e[0] for e in edges], [e[1] for e in edges], clique,
-            [q[0] for q in quad], [q[1] for q in quad], [q[2] for q in quad], fixed_list,
+            row_lower, row_upper, edge_i, edge_j, clique,
+            [q[0] for q in quad], [q[1] for q in quad], [q[2] for q in quad], fixed_list, clique_mode,
         )
         self.model_id = model_id
 
@@ -291,7 +311,7 @@ class AssignmentModel:
             flat_c = [float(c) for c in _flat(capacities)]
         flat_lo = [] if min_loads is None else [float(c) for c in _flat(min_loads)]
         lo, hi = (0, m) if open_bins is None else open_bins
-        conflicts = list(conflicts)
+        conflict_u, conflict_v = _graph_endpoints(conflicts, compact=n * m > 20_000_000)
         pair_i, pair_j, pair_w = [], [], []
         for i, j, w in pair_weights or ():
             pair_i.append(int(i))
@@ -308,7 +328,7 @@ class AssignmentModel:
             unassigned_cost=[] if unassigned_costs is None else [float(c) for c in unassigned_costs],
             open_cost=[] if open_costs is None else [float(c) for c in open_costs],
             min_open=int(lo), max_open=int(hi),
-            conflict_u=[c[0] for c in conflicts], conflict_v=[c[1] for c in conflicts],
+            conflict_u=conflict_u, conflict_v=conflict_v,
             classes=[] if classes is None else [int(c) for c in classes],
             max_classes=[] if max_classes is None else [int(c) for c in max_classes],
             pair_i=pair_i, pair_j=pair_j, pair_w=pair_w, dense_pair_weights=dense_pairs,
@@ -379,18 +399,21 @@ def solve_assignment(
     seed: int = 0,
     limits: AssignmentLimits | None = None,
     cancel: Cancellation | None = None,
+    mode: Literal["auto", "colouring", "colouring_tabu"] = "auto",
 ) -> AssignmentResult:
     """Search for a checked assignment. ``start`` holds a bin ID or None per item.
 
     ``diagnostics['mode']`` names the search: ``open_set`` (uncapacitated
     location), ``bin_count`` (minimize the number of bins: packing,
-    colouring) or ``general``. ``stop_reason="proved"`` in ``bin_count``
-    mode means the bin count met a lower bound.
+    colouring) or ``general``. Opt into ``mode="colouring"`` for pure
+    conflict graphs with unit opening costs. ``mode="colouring_tabu"``
+    disables crossover. In these modes and in ``bin_count``,
+    ``stop_reason="proved"`` means the bin count met a lower bound.
     """
     limits = limits or AssignmentLimits()
     raw = solve_assignment_native(
         model._native, None if start is None else list(start), seed,
-        limits.time_limit_seconds, limits.max_work, limits.trace_limit, cancel,
+        limits.time_limit_seconds, limits.max_work, limits.trace_limit, cancel, mode,
     )
     assignment = raw["assignment"]
     return AssignmentResult(

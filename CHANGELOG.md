@@ -15,6 +15,16 @@ such as (#5) are pull requests.
 
 ### Changed
 
+- Fractional-weight bitset clique search now hands off to exact search when
+  the checked incumbent stops improving.
+
+- Opt-in graph colouring for pure conflict assignments, including TabuCol,
+  partition crossover, sparse greedy construction and checked lower bounds.
+  On large graphs, vertices that open high-numbered colours seed an additional
+  clique search to tighten the lower bound.
+- Opt-in sparse selection cliques with degeneracy-ordered exact search for
+  vertex weights and a tabu heuristic for quadratic edge weights.
+
 - Releases: macOS jobs no longer gate the PyPI upload during the FrontierOR
   competition. Linux and Windows wheels and the source distribution are
   published as soon as they pass; macOS wheels follow when their jobs succeed.

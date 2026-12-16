@@ -9,6 +9,7 @@
 //! variable order, exactly in 128-bit integers when all data are integral.
 mod clique;
 mod search;
+mod sparse_clique;
 
 use std::fmt;
 use std::time::Instant;
@@ -63,6 +64,15 @@ pub struct SelectionData {
     pub fixed: Vec<Option<bool>>,
 }
 
+/// Graph storage for maximum clique. The sparse mode also accepts
+/// quadratic edge objectives, for which it runs a heuristic search.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CliqueMode {
+    #[default]
+    Bitset,
+    Sparse,
+}
+
 /// A validated, immutable model with derived search structures.
 #[derive(Debug)]
 pub struct SelectionModel {
@@ -115,6 +125,13 @@ fn integral(value: f64) -> bool {
 
 impl SelectionModel {
     pub fn new(data: SelectionData) -> Result<Self, SelectionError> {
+        Self::new_with_clique_mode(data, CliqueMode::Bitset)
+    }
+
+    pub fn new_with_clique_mode(
+        data: SelectionData,
+        mode: CliqueMode,
+    ) -> Result<Self, SelectionError> {
         let n = data.costs.len();
         if data.model_id.is_empty() || data.model_id.len() > 4096 {
             return Err(invalid("model_id must contain 1 to 4096 bytes"));
@@ -187,16 +204,20 @@ impl SelectionModel {
         {
             return Err(invalid("quadratic terms must be finite and in range"));
         }
+        if mode == CliqueMode::Sparse && !data.clique {
+            return Err(invalid("sparse clique mode requires clique edges"));
+        }
         if data.clique {
             if !data.maximize || data.costs.iter().any(|&c| c < 0.0) {
                 return Err(invalid("clique mode maximizes nonnegative vertex weights"));
             }
-            if m > 0 || !data.quadratic.is_empty() {
-                return Err(invalid(
-                    "clique mode accepts no rows and no quadratic terms",
-                ));
+            if m > 0 {
+                return Err(invalid("clique mode accepts no rows"));
             }
-            if n > MAX_CLIQUE_VERTICES {
+            if mode == CliqueMode::Bitset && !data.quadratic.is_empty() {
+                return Err(invalid("quadratic clique objectives require sparse mode"));
+            }
+            if mode == CliqueMode::Bitset && n > MAX_CLIQUE_VERTICES {
                 return Err(invalid(format!(
                     "clique mode accepts at most {MAX_CLIQUE_VERTICES} vertices"
                 )));
@@ -231,15 +252,14 @@ impl SelectionModel {
                 next[j] += 1;
             }
         }
-        let pairs: Vec<_> = data.conflicts.iter().map(|&(i, j)| (i, j, 1.0)).collect();
-        let (conf_ptr, conf_adj, _) = csr_symmetric(n, &pairs);
+        let (conf_ptr, conf_adj) = crate::graph::undirected_csr(n, &data.conflicts);
         let (q_ptr, q_adj, q_value) = csr_symmetric(n, &off_diagonal);
         let integral = data.costs.iter().copied().all(integral)
             && data.row_value.iter().copied().all(integral)
             && data.row_lower.iter().copied().all(integral)
             && data.row_upper.iter().copied().all(integral)
             && data.quadratic.iter().all(|&(_, _, q)| integral(q));
-        let graph = if data.clique {
+        let graph = if data.clique && mode == CliqueMode::Bitset {
             Some(clique::Graph::new(n, &conf_ptr, &conf_adj))
         } else {
             None
@@ -324,11 +344,15 @@ impl SelectionModel {
                 }
             }
         }
-        if let Some(graph) = &self.graph {
+        if self.data.clique {
             let chosen: Vec<usize> = (0..n).filter(|&j| x[j]).collect();
             for (a, &i) in chosen.iter().enumerate() {
                 for &j in &chosen[a + 1..] {
-                    if !graph.adjacent(i, j) {
+                    let adjacent = self.graph.as_ref().map_or_else(
+                        || self.adjacent_conflict(i, j),
+                        |graph| graph.adjacent(i, j),
+                    );
+                    if !adjacent {
                         return Err(format!(
                             "vertices {} and {} are not adjacent",
                             self.data.ids[i], self.data.ids[j]
@@ -755,6 +779,16 @@ pub fn solve_selection(
     let mut proved = false;
     if model.graph.is_some() {
         (proved, bound) = clique::solve(
+            model,
+            &initial,
+            seeded,
+            &mut budget,
+            &mut random,
+            &mut incumbent,
+            &mut diagnostics,
+        );
+    } else if model.data.clique {
+        (proved, bound) = sparse_clique::solve(
             model,
             &initial,
             seeded,

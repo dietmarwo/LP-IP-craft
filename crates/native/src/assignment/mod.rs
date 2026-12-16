@@ -9,6 +9,7 @@
 //! linear assignment sums. Every returned assignment is checked against the
 //! original data and its objective is recomputed in item order, exactly in
 //! 128-bit integers when all data are integral.
+mod colouring;
 mod open_set;
 mod search;
 
@@ -91,6 +92,25 @@ pub struct AssignmentData {
     pub product_b: Vec<f64>,
 }
 
+impl AssignmentData {
+    fn is_colouring(&self) -> bool {
+        !self.maximize
+            && self.dimensions == 0
+            && self.item_ptr.is_empty()
+            && self.dense_cost.is_empty()
+            && self.min_open == 0
+            && self.max_open >= self.bin_ids.len()
+            && self.optional.iter().all(|&value| !value)
+            && self.open_cost.len() == self.bin_ids.len()
+            && self.open_cost.iter().all(|&cost| cost == 1.0)
+            && self.classes.is_empty()
+            && self.pair_weights.is_empty()
+            && self.dense_pair_weights.is_empty()
+            && self.product_a.is_empty()
+            && self.product_b.is_empty()
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum Pairs {
     None,
@@ -112,6 +132,7 @@ pub struct AssignmentModel {
     /// Internal minimization cost per item–bin pair when dense; `INFINITY`
     /// marks an ineligible pair.
     pub(crate) cost: Option<Vec<f64>>,
+    implicit_colouring: bool,
     /// Eligible bins per item, sorted, with internal costs.
     pub(crate) elig_ptr: Vec<usize>,
     pub(crate) elig_bin: Vec<usize>,
@@ -260,7 +281,10 @@ impl AssignmentModel {
         }
         let sign = if data.maximize { -1.0 } else { 1.0 };
         // Eligibility and costs.
-        let (elig_ptr, elig_bin, elig_cost_raw) = if data.item_ptr.is_empty() {
+        let implicit_colouring = n.saturating_mul(m) > MAX_DENSE_PAIRS && data.is_colouring();
+        let (elig_ptr, elig_bin, elig_cost_raw) = if implicit_colouring {
+            (Vec::new(), Vec::new(), Vec::new())
+        } else if data.item_ptr.is_empty() {
             if n.saturating_mul(m) > MAX_DENSE_PAIRS {
                 return Err(invalid(
                     "all-eligible models are limited to 2*10^7 item-bin pairs",
@@ -331,21 +355,7 @@ impl AssignmentModel {
         } else {
             data.unassigned_cost.iter().map(|c| sign * c).collect()
         };
-        let mut conf: Vec<(usize, usize)> = data
-            .conflicts
-            .iter()
-            .flat_map(|&(i, j)| [(i, j), (j, i)])
-            .collect();
-        conf.sort_unstable();
-        conf.dedup();
-        let mut conf_ptr = vec![0; n + 1];
-        for &(i, _) in &conf {
-            conf_ptr[i + 1] += 1;
-        }
-        for i in 0..n {
-            conf_ptr[i + 1] += conf_ptr[i];
-        }
-        let conf_adj = conf.iter().map(|&(_, j)| j).collect();
+        let (conf_ptr, conf_adj) = crate::graph::undirected_csr(n, &data.conflicts);
         let pairs = if !data.dense_pair_weights.is_empty() {
             Pairs::Dense(data.dense_pair_weights.iter().map(|w| sign * w).collect())
         } else if !data.pair_weights.is_empty() {
@@ -408,6 +418,7 @@ impl AssignmentModel {
             m,
             sign,
             cost,
+            implicit_colouring,
             elig_ptr,
             elig_bin,
             elig_cost,
@@ -451,6 +462,9 @@ impl AssignmentModel {
 
     /// Internal cost of item i in bin b, `None` when ineligible.
     pub(crate) fn cost(&self, i: usize, b: usize) -> Option<f64> {
+        if self.implicit_colouring {
+            return Some(0.0);
+        }
         match &self.cost {
             Some(dense) => {
                 let c = dense[i * self.m + b];
@@ -889,6 +903,15 @@ impl<'m> Incumbent<'m> {
     }
 }
 
+/// Select a dedicated graph search for pure conflict graphs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AssignmentMode {
+    #[default]
+    Auto,
+    ColouringTabu,
+    Colouring,
+}
+
 /// Search for a checked assignment. `start` gives a bin ID or `None` per
 /// item; a feasible start is never lost, an infeasible one seeds the search.
 pub fn solve_assignment(
@@ -897,6 +920,27 @@ pub fn solve_assignment(
     limits: &AssignmentLimits,
     seed: u64,
 ) -> Result<AssignmentResult, AssignmentError> {
+    solve_assignment_with_mode(model, start, limits, seed, AssignmentMode::Auto)
+}
+
+/// Search using an explicitly selected assignment mode.
+pub fn solve_assignment_with_mode(
+    model: &AssignmentModel,
+    start: Option<&[Option<u64>]>,
+    limits: &AssignmentLimits,
+    seed: u64,
+    mode: AssignmentMode,
+) -> Result<AssignmentResult, AssignmentError> {
+    let mode = if mode == AssignmentMode::Auto && model.implicit_colouring {
+        AssignmentMode::Colouring
+    } else {
+        mode
+    };
+    if mode != AssignmentMode::Auto && !model.data.is_colouring() {
+        return Err(invalid(
+            "colouring requires a pure conflict graph with unit opening costs",
+        ));
+    }
     if limits
         .time_limit_seconds
         .is_some_and(|t| !t.is_finite() || t < 0.0)
@@ -945,7 +989,22 @@ pub fn solve_assignment(
         }
     }
     let mut random = Random::new(seed);
-    if model.open_set_eligible() {
+    if mode != AssignmentMode::Auto {
+        let memetic = mode == AssignmentMode::Colouring;
+        diagnostics.mode = if memetic {
+            "colouring"
+        } else {
+            "colouring_tabu"
+        };
+        colouring::run(
+            model,
+            memetic,
+            &mut budget,
+            &mut random,
+            &mut incumbent,
+            &mut diagnostics,
+        );
+    } else if model.open_set_eligible() {
         diagnostics.mode = "open_set";
         open_set::run(
             model,
