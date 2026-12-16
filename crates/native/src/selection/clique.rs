@@ -320,6 +320,19 @@ struct Exact {
     keep_best: bool,
 }
 
+/// Retain the colouring of shallow ancestors. Deeper ancestors can rebuild it
+/// from their entry candidates if their remaining branches survive the bound.
+const RETAINED_COLOURINGS: usize = 64;
+
+struct ExactFrame {
+    value: f64,
+    p: Vec<u64>,
+    entry: Option<Vec<u64>>,
+    colour: Vec<(usize, f64)>,
+    remaining: usize,
+    next_bound: Option<f64>,
+}
+
 impl Exact {
     fn neighbours(&self, v: usize) -> &[u64] {
         &self.bits[v * self.words..(v + 1) * self.words]
@@ -334,15 +347,14 @@ impl Exact {
     }
 
     /// Greedy colouring of p: vertices in class order with cumulative bounds.
-    fn colour(&self, p: &[u64], order: &mut Vec<usize>, bound: &mut Vec<f64>) {
-        order.clear();
-        bound.clear();
+    fn colour(&self, p: &[u64], colour: &mut Vec<(usize, f64)>) {
+        colour.clear();
         let mut uncoloured = p.to_vec();
         let mut total = 0.0;
         while uncoloured.iter().any(|&w| w != 0) {
             let mut available = uncoloured.clone();
             let mut class_max: f64 = 0.0;
-            let start = order.len();
+            let start = colour.len();
             while let Some(word) = available.iter().position(|&w| w != 0) {
                 let v = word * 64 + available[word].trailing_zeros() as usize;
                 available[word] &= !(1 << (v % 64));
@@ -351,48 +363,84 @@ impl Exact {
                     *a &= !b;
                 }
                 class_max = class_max.max(self.weight[v]);
-                order.push(v);
+                colour.push((v, 0.0));
             }
             total += class_max;
-            bound.extend(std::iter::repeat_n(total, order.len() - start));
+            for (_, bound) in &mut colour[start..] {
+                *bound = total;
+            }
         }
     }
 
     fn expand(&mut self, value: f64, p: Vec<u64>, budget: &mut Budget<'_>, nodes: &mut u64) {
-        *nodes += 1;
-        if !budget.tick(1 + self.words as u64) {
-            self.complete = false;
-            return;
-        }
-        let mut order = Vec::new();
-        let mut bound = Vec::new();
-        self.colour(&p, &mut order, &mut bound);
-        let mut p = p;
-        for k in (0..order.len()).rev() {
-            if self.prunes(value + bound[k]) {
-                return;
+        let mut stack = Vec::<ExactFrame>::new();
+        let mut child = Some((value, p));
+        let mut spare_colour = Vec::new();
+        loop {
+            if let Some((value, p)) = child.take() {
+                *nodes += 1;
+                if !budget.tick(1 + self.words as u64) {
+                    self.complete = false;
+                    self.current.clear();
+                    return;
+                }
+                let mut colour = std::mem::take(&mut spare_colour);
+                self.colour(&p, &mut colour);
+                stack.push(ExactFrame {
+                    value,
+                    entry: (stack.len() >= RETAINED_COLOURINGS).then(|| p.clone()),
+                    remaining: colour.len(),
+                    next_bound: colour.last().map(|&(_, bound)| bound),
+                    p,
+                    colour,
+                });
             }
-            let v = order[k];
-            let next: Vec<u64> = p
+            let spill = stack.len() > RETAINED_COLOURINGS;
+            let Some(frame) = stack.last_mut() else {
+                return;
+            };
+            if frame
+                .next_bound
+                .is_none_or(|bound| self.prunes(frame.value + bound))
+            {
+                let finished = stack.pop().expect("active frame");
+                if finished.colour.capacity() > spare_colour.capacity() {
+                    spare_colour = finished.colour;
+                }
+                self.current.pop();
+                continue;
+            }
+            if frame.colour.is_empty() {
+                frame.colour = std::mem::take(&mut spare_colour);
+                self.colour(
+                    frame.entry.as_ref().expect("spilled colouring"),
+                    &mut frame.colour,
+                );
+            }
+            frame.remaining -= 1;
+            let v = frame.colour[frame.remaining].0;
+            frame.next_bound = frame.remaining.checked_sub(1).map(|k| frame.colour[k].1);
+            let next: Vec<u64> = frame
+                .p
                 .iter()
                 .zip(self.neighbours(v))
                 .map(|(&a, &b)| a & b)
                 .collect();
-            let w = value + self.weight[v];
+            frame.p[v / 64] &= !(1 << (v % 64));
+            let w = frame.value + self.weight[v];
             self.current.push(v);
             if next.iter().all(|&x| x == 0) {
                 if (!self.keep_best || w > self.best) && !self.prunes(w) {
                     self.best = w;
-                    self.best_set = self.current.clone();
+                    self.best_set.clone_from(&self.current);
                 }
+                self.current.pop();
             } else {
-                self.expand(w, next, budget, nodes);
+                if spill {
+                    spare_colour = std::mem::take(&mut frame.colour);
+                }
+                child = Some((w, next));
             }
-            self.current.pop();
-            if !self.complete {
-                return;
-            }
-            p[v / 64] &= !(1 << (v % 64));
         }
     }
 }
@@ -467,10 +515,9 @@ pub(super) fn solve(
     for v in 0..exact.n {
         root[v / 64] |= 1 << (v % 64);
     }
-    let mut order = Vec::new();
-    let mut bound = Vec::new();
-    exact.colour(&root, &mut order, &mut bound);
-    let root_bound = forced_weight + bound.last().copied().unwrap_or(0.0);
+    let mut colour = Vec::new();
+    exact.colour(&root, &mut colour);
+    let root_bound = forced_weight + colour.last().map_or(0.0, |&(_, bound)| bound);
     let mut nodes = 0;
     if exact.n > 0 {
         exact.expand(0.0, root, budget, &mut nodes);
@@ -558,4 +605,61 @@ pub(super) fn solve_neighbourhood(
     }
     let chosen = exact.best_set.iter().map(|&v| exact.original[v]).collect();
     (chosen, exact.complete)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::selection::SelectionLimits;
+
+    #[test]
+    fn deep_clique_resumes_a_tied_branch_on_a_small_stack() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024)
+            .spawn(|| {
+                let n: usize = 384;
+                let words = n.div_ceil(64);
+                let mut bits = vec![u64::MAX; n * words];
+                for v in 0..n {
+                    bits[v * words + v / 64] &= !(1 << (v % 64));
+                }
+                bits[words] &= !(1 << 2);
+                bits[2 * words] &= !(1 << 1);
+                let expected: Vec<usize> = (3..n).rev().chain([2, 0]).collect();
+                let charge = 1 + words as u64;
+                for max_work in [u64::MAX, n as u64 * charge] {
+                    let mut exact = Exact {
+                        n,
+                        words,
+                        bits: bits.clone(),
+                        weight: vec![0.5; n],
+                        original: (0..n).collect(),
+                        best: 0.0,
+                        best_set: Vec::new(),
+                        current: Vec::new(),
+                        integral: false,
+                        complete: true,
+                        keep_best: true,
+                    };
+                    let limits = SelectionLimits {
+                        time_limit_seconds: None,
+                        max_work,
+                        ..Default::default()
+                    };
+                    let mut budget = Budget::new(&limits);
+                    let mut nodes = 0;
+                    exact.expand(0.0, vec![u64::MAX; words], &mut budget, &mut nodes);
+
+                    assert_eq!(exact.best_set, expected);
+                    assert_eq!(exact.best, (n - 1) as f64 * 0.5);
+                    assert_eq!(nodes, n as u64);
+                    assert_eq!(budget.work, nodes * charge);
+                    assert_eq!(exact.complete, max_work == u64::MAX);
+                    assert!(exact.current.is_empty());
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 }

@@ -201,3 +201,29 @@ def test_heuristic_edge_weights_against_enumeration(seed):
     assert result.stop_reason != "proved"
     assert result.bound is None
     assert result.objective == model.check(result.selected_ids) == expected
+
+
+def test_colouring_start_meets_bound_before_dsatur_runs_out_of_work():
+    # A triangle needs nine units for the three greedy clique searches.
+    model = lp.AssignmentModel(3, 3, open_costs=[1] * 3, conflicts=[(0, 1), (0, 2), (1, 2)])
+    limits = lp.AssignmentLimits(time_limit_seconds=None, max_work=10)
+    result = lp.solve_assignment(model, start=[0, 1, 2], limits=limits, mode="colouring")
+    assert result.diagnostics["lower_bound"] == model.check(result.assignment) == 3
+    assert result.stop_reason == "proved"
+    cold = lp.solve_assignment(model, limits=limits, mode="colouring")
+    assert cold.assignment is None
+    assert cold.stop_reason == "work_limit"
+
+
+@pytest.mark.parametrize("quadratic", [[], [(0, 1, 1.0)]])
+def test_sparse_natural_finish_is_distinct_from_exhausting_work(quadratic):
+    model = lp.SelectionModel(
+        [1, 2, 3], sense="maximize", clique_edges=[(0, 1), (1, 2)],
+        clique_mode="sparse", quadratic=quadratic,
+    )
+    for work, reason in [(10, "work_limit"), (1_000_000, "completed")]:
+        limits = lp.SelectionLimits(max_work=work, time_limit_seconds=None, clique_exact=False)
+        result = lp.solve_selection(model, start=[1, 2], limits=limits)
+        assert result.stop_reason == reason
+        assert result.bound is None
+        assert model.check(result.selected_ids) == result.objective == 5

@@ -94,3 +94,43 @@ pub(crate) fn core_order(
     }
     Some((order, core))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csr_sorts_and_deduplicates_both_directions() {
+        let (ptr, adj) = undirected_csr(6, &[(3, 0), (0, 3), (4, 2), (2, 0), (2, 4), (3, 0)]);
+        assert_eq!(ptr, [0, 2, 2, 4, 5, 6, 6]);
+        assert_eq!(adj, [2, 3, 0, 4, 0, 2]);
+        assert_eq!(undirected_csr(0, &[]), (vec![0], vec![]));
+    }
+
+    #[test]
+    fn core_order_respects_the_active_subgraph() {
+        let (ptr, adj) =
+            undirected_csr(7, &[(0, 1), (1, 2), (2, 0), (2, 3), (3, 4), (0, 5), (3, 5)]);
+        let active = [true, true, true, true, true, false, true];
+        let (order, core) = core_order(&ptr, &adj, &active, |_| true).unwrap();
+        assert_eq!(core, [2, 2, 2, 1, 1, 0, 0]);
+        assert!(order.windows(2).all(|pair| core[pair[0]] <= core[pair[1]]));
+        let mut vertices = order;
+        vertices.sort_unstable();
+        assert_eq!(vertices, [0, 1, 2, 3, 4, 6]);
+    }
+
+    #[test]
+    fn core_order_can_stop_during_initialization_or_peeling() {
+        let (ptr, adj) = undirected_csr(3, &[(0, 1), (1, 2)]);
+        for rejected_call in [1, 4] {
+            let mut calls = 0;
+            let result = core_order(&ptr, &adj, &[true; 3], |_| {
+                calls += 1;
+                calls < rejected_call
+            });
+            assert!(result.is_none());
+            assert_eq!(calls, rejected_call);
+        }
+    }
+}

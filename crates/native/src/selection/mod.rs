@@ -487,6 +487,8 @@ impl Default for SelectionLimits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectionStopReason {
     Proved,
+    /// The finite search ended without a proof or an exhausted limit.
+    Completed,
     TimeLimit,
     WorkLimit,
     Cancelled,
@@ -496,6 +498,7 @@ impl SelectionStopReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Proved => "proved",
+            Self::Completed => "completed",
             Self::TimeLimit => "time_limit",
             Self::WorkLimit => "work_limit",
             Self::Cancelled => "cancelled",
@@ -811,7 +814,7 @@ pub fn solve_selection(
     let stop_reason = if proved {
         SelectionStopReason::Proved
     } else {
-        budget.stopped().unwrap_or(SelectionStopReason::WorkLimit)
+        budget.stopped().unwrap_or(SelectionStopReason::Completed)
     };
     diagnostics.work = budget.work;
     let selected_ids = incumbent.x.as_ref().map(|x| {

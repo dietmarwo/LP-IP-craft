@@ -11,12 +11,12 @@ fn offer(
     budget: &Budget<'_>,
     incumbent: &mut Incumbent<'_>,
     diagnostics: &mut SelectionDiagnostics,
-) {
+) -> bool {
     let mut x = vec![false; model.n()];
     for &v in members {
         x[v] = true;
     }
-    incumbent.offer(&x, source, budget, diagnostics);
+    incumbent.offer(&x, source, budget, diagnostics)
 }
 
 fn weight(model: &SelectionModel, vertices: &[usize]) -> f64 {
@@ -307,11 +307,49 @@ fn local_search(
     } else {
         32
     };
+    const RESTART_AFTER: usize = 64;
+    let mut last_progress = 0;
     for round in 1..=rounds {
         if !budget.tick(1 + candidates.len() as u64) {
             return;
         }
         diagnostics.iterations += 1;
+        if quadratic && round - last_progress >= RESTART_AFTER && !candidates.is_empty() {
+            // Restart from the forced clique with a random active vertex, even
+            // when reaching that vertex from the current clique would lose value.
+            if !budget.tick(n as u64) {
+                return;
+            }
+            members.retain(|&v| {
+                let keep = model.fixed(v) == Some(true);
+                selected[v] = keep;
+                keep
+            });
+            tabu.fill(0);
+            let first = candidates[random.below(candidates.len())];
+            members.push(first);
+            selected[first] = true;
+            value = 0.0;
+            for (j, &v) in members.iter().enumerate() {
+                if !budget.tick(1 + j as u64) {
+                    return;
+                }
+                value += gain(model, v, &members[..j], true);
+            }
+            diagnostics.perturbations += 1;
+            last_progress = round;
+            if value > incumbent.objective {
+                offer(
+                    model,
+                    &members,
+                    "clique_tabu",
+                    budget,
+                    incumbent,
+                    diagnostics,
+                );
+            }
+            continue;
+        }
         let mut best_move: Option<(f64, Option<usize>, Option<usize>)> = None;
         let mut prefer = |delta: f64, add: Option<usize>, drop: Option<usize>| {
             if best_move.is_none_or(|(d, _, _)| delta > d || (delta == d && random.below(2) == 0)) {
@@ -364,18 +402,95 @@ fn local_search(
             tabu[v] = round + tenure;
         }
         value += delta;
-        if value > incumbent.objective {
-            offer(
+        if value > incumbent.objective
+            && offer(
                 model,
                 &members,
                 "clique_tabu",
                 budget,
                 incumbent,
                 diagnostics,
-            );
+            )
+            && quadratic
+        {
+            last_progress = round;
         }
     }
-    if !budget.limits.clique_exact || quadratic {
-        budget.stop(SelectionStopReason::WorkLimit);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{CliqueMode, SelectionData, SelectionLimits, solve_selection};
+    use super::*;
+
+    fn trap() -> SelectionModel {
+        // The starting clique has many blockers for either vertex of the
+        // profitable pair. Adding back a dropped vertex beats dropping another.
+        let data = SelectionData {
+            model_id: "quadratic restart trap".into(),
+            maximize: true,
+            ids: (0..14).collect(),
+            costs: [vec![1.0; 11], vec![0.0, 0.0, 1_000.0]].concat(),
+            row_ptr: vec![0],
+            conflicts: (1..11)
+                .flat_map(|v| (0..v).map(move |u| (u, v)))
+                .chain([(0, 11), (0, 12), (11, 12), (0, 13)])
+                .collect(),
+            clique: true,
+            quadratic: vec![(11, 12, 50.0)],
+            fixed: [vec![Some(true)], vec![None; 12], vec![Some(false)]].concat(),
+            ..SelectionData::default()
+        };
+        SelectionModel::new_with_clique_mode(data, CliqueMode::Sparse).unwrap()
+    }
+
+    #[test]
+    fn quadratic_restart_escapes_trap_and_respects_fixed_vertices() {
+        let model = trap();
+        let start: Vec<_> = (0..11).collect();
+        let limits = SelectionLimits {
+            time_limit_seconds: None,
+            ..SelectionLimits::default()
+        };
+        let result = solve_selection(&model, Some(&start), &limits, 17).unwrap();
+        assert_eq!(result.selected_ids, Some(vec![0, 11, 12]));
+        assert_eq!(result.objective, Some(51.0));
+        assert_eq!(result.bound, None);
+        assert_eq!(result.stop_reason, SelectionStopReason::Completed);
+        assert!(result.diagnostics.perturbations > 0);
+        assert_eq!(result.diagnostics.rejected_candidates, 0);
+
+        let repeated = solve_selection(&model, Some(&start), &limits, 17).unwrap();
+        assert_eq!(result.selected_ids, repeated.selected_ids);
+        assert_eq!(result.diagnostics, repeated.diagnostics);
+        assert_eq!(
+            result
+                .trace
+                .iter()
+                .map(|entry| (entry.objective, entry.work))
+                .collect::<Vec<_>>(),
+            repeated
+                .trace
+                .iter()
+                .map(|entry| (entry.objective, entry.work))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn quadratic_work_limit_preserves_checked_start() {
+        let model = trap();
+        let start: Vec<_> = (0..11).collect();
+        let limits = SelectionLimits {
+            time_limit_seconds: None,
+            max_work: 100,
+            ..SelectionLimits::default()
+        };
+        let result = solve_selection(&model, Some(&start), &limits, 17).unwrap();
+        assert_eq!(result.selected_ids, Some(start));
+        assert_eq!(result.objective, Some(11.0));
+        assert_eq!(result.bound, None);
+        assert_eq!(result.stop_reason, SelectionStopReason::WorkLimit);
+        assert_eq!(result.diagnostics.perturbations, 0);
     }
 }
