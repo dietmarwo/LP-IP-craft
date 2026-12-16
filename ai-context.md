@@ -37,6 +37,19 @@ in optimization-jobs. It routes between fast-cma-es, fcmaes-rust,
 LP-IP-craft and SQP-craft and covers installation, the job API and the MCP
 server.
 
+## Opt-in MILP neighbourhood search (since 0.38.0)
+
+Read the [neighbourhood card](docs/agent-cards/neighbourhood.md) first.
+`lp_ip_craft.neighbourhood` improves a checked incumbent of a linear MIP by
+fixing all integer columns outside one block, a pair of adjacent blocks, a
+random combination or the columns where the LP and the incumbent disagree
+(RINS); `relax_and_fix` builds a start and `kernel_search` grows a kernel
+from the LP support. It is a heuristic: it gives no bound for the full
+problem, and a failed window says nothing about infeasibility. Every
+returned `x` passed `lp.evaluate` on the original model. On the generated
+benchmark it did not beat plain HiGHS at 10, 60 or 300 s, so compare it
+with a full-model solve at the same budget before relying on it.
+
 ## Structured binary kernels, session rows and decomposition (since 0.37.0)
 
 Read [Structured binary kernels and decomposition helpers](docs/kernels.md)
