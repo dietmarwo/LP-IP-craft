@@ -13,6 +13,17 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-16
+
+### Added
+
+- Opt-in Python MILP neighbourhood search with `Blocks`, `suggest_blocks`,
+  `relax_and_fix`, `fix_and_optimize` and `kernel_search`. The driver
+  returns independently checked incumbents, keeps a checked start, and
+  supports retained HiGHS models and the native MIP backend. It reports
+  per-slice traces under wall and node limits. See the
+  [neighbourhood card](docs/agent-cards/neighbourhood.md).
+
 ## [0.37.0] - 2026-12-14
 
 Local-search kernels for structured binary problems, row edits and checked

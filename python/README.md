@@ -52,6 +52,10 @@ set-partitioning covers from Rust construction and repair operations, driven
 directly or by a bounded JSON policy (`compile_heuristic`). See
 [the guide](https://github.com/dietmarwo/LP-IP-craft/blob/main/docs/sessions-and-policies.md).
 
+Since 0.38.0, `lp_ip_craft.neighbourhood` offers opt-in relax-and-fix,
+fix-and-optimize, RINS and kernel search. See the
+[neighbourhood card](https://github.com/dietmarwo/LP-IP-craft/blob/main/docs/agent-cards/neighbourhood.md).
+
 Since 0.37.0, `solve_selection` and `solve_assignment` return checked
 solutions of structured binary problems (knapsack and conflict rows with
 quadratic profits, maximum clique with a proof, bin packing, colouring,
