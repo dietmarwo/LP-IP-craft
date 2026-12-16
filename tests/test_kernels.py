@@ -73,6 +73,26 @@ def test_clique_mode_proves_and_reports_the_bound():
     assert all(frozenset((a, b)) in adjacency for a, b in itertools.combinations(chosen, 2))
 
 
+def test_fractional_bitset_clique_enters_exact_search():
+    rng = random.Random(8)
+    n = 13
+    edges = {e for e in itertools.combinations(range(n), 2) if rng.random() < 0.5}
+    weights = [rng.randrange(28) / 3 for _ in range(n)]
+    optimum = max(
+        math.fsum(weights[v] for v in group)
+        for size in range(n + 1)
+        for group in itertools.combinations(range(n), size)
+        if all(e in edges for e in itertools.combinations(group, 2))
+    )
+    model = lp.SelectionModel(weights, sense="maximize", clique_edges=edges)
+    result = lp.solve_selection(
+        model, limits=lp.SelectionLimits(time_limit_seconds=None, max_work=10_000),
+    )
+    assert result.stop_reason == "proved"
+    assert result.diagnostics["clique_nodes"] > 0
+    assert model.check(result.selected_ids) == result.objective == result.bound == optimum
+
+
 def test_selection_start_survives_and_reports_infeasible_starts():
     model = lp.SelectionModel([5, 4, 3], sense="maximize", rows=[lp.Row([0, 1, 2], [3, 2, 2], upper=4)],
                               conflicts=[(1, 2)], ids=[1, 2, 3])

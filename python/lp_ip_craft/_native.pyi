@@ -251,7 +251,7 @@ def selection_model_native(
     row_ptr: Iterable[int], row_index: Iterable[int], row_value: Iterable[float],
     row_lower: Iterable[float], row_upper: Iterable[float],
     conflict_u: Iterable[int], conflict_v: Iterable[int], clique: bool,
-    quad_i: Iterable[int], quad_j: Iterable[int], quad_q: Iterable[float], fixed: Iterable[int],
+    quad_i: Iterable[int], quad_j: Iterable[int], quad_q: Iterable[float], fixed: Iterable[int], clique_mode: str = "bitset",
 ) -> _SelectionModel: ...
 def solve_selection_native(
     model: _SelectionModel, start: list[int] | None, seed: int, time_limit_seconds: float | None,
@@ -262,6 +262,6 @@ def assignment_model_native(fields: object) -> _AssignmentModel: ...
 def solve_assignment_native(
     model: _AssignmentModel, start: list[int | None] | None, seed: int,
     time_limit_seconds: float | None, max_work: int, trace_limit: int,
-    cancel: Cancellation | None = None,
+    cancel: Cancellation | None = None, mode: str = "auto",
 ) -> dict[str, Any]: ...
 def check_assignment_native(model: _AssignmentModel, assignment: list[int | None]) -> float: ...

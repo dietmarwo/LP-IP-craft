@@ -13,8 +13,23 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+### Added
+
+- Graph colouring for pure conflict assignments with `mode="colouring"` or
+  `mode="colouring_tabu"`: DSATUR, TabuCol, partition crossover, sparse greedy
+  construction and checked lower bounds. On large graphs, vertices that open
+  high-numbered colours seed an additional clique search to tighten the lower
+  bound. `mode="auto"` also selects it for pure colouring models above
+  2*10^7 item-bin pairs, which were rejected before.
+- Opt-in sparse selection cliques (`clique_mode="sparse"`) with
+  degeneracy-ordered exact search for vertex weights and a tabu heuristic for
+  quadratic edge weights.
+
 ### Changed
 
+- Fractional-weight bitset clique search now hands off to exact search when
+  the checked incumbent stops improving. Proof status and bounds can change on
+  such inputs; the returned selections were unchanged in review.
 - Releases: macOS jobs no longer gate the PyPI upload during the FrontierOR
   competition. Linux and Windows wheels and the source distribution are
   published as soon as they pass; macOS wheels follow when their jobs succeed.
