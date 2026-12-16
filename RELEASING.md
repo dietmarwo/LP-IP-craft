@@ -82,6 +82,15 @@ git push origin "v$version"
 
 The tag must equal `v` plus the version; both workflows refuse any other.
 
+GitHub's macOS runners are often unavailable. Until the end of the FrontierOR
+competition (February 2027) no macOS job gates the PyPI release: the `release`
+job uploads the Linux and Windows wheels and the source distribution as soon as
+they pass, and `release-macos` later adds each macOS wheel whose `macos` job
+built and smoke-tested it. A failed or cancelled macOS job only leaves its
+wheel out. Re-run it later ("Re-run failed jobs"); that also re-runs
+`release-macos`, and the upload skips files already on PyPI. After the
+competition, decide whether macOS should block the release again.
+
 ## Post-release verification
 
 ```bash
