@@ -23,6 +23,9 @@ such as (#5) are pull requests.
   supports retained HiGHS models and the native MIP backend. It reports
   per-slice traces under wall and node limits. See the
   [neighbourhood card](docs/agent-cards/neighbourhood.md).
+- `decomposition.NativeBackend` and `HighsBackend` accept keyword-only `mip=True`
+  and gain `set_column_bounds` and `set_integrality`; `solve` takes optional
+  `start`, `cutoff` and `node_limit`. Calls without the new keywords behave as before.
 - `benchmarks/neighbourhood`: generators for lot sizing, network design and
   facility location and a paired runner against plain HiGHS.
 - `benchmarks/frontieror_kernels/conflict_start.py`: one-row conflict knapsacks
