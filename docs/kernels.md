@@ -64,12 +64,33 @@ state is recomputed from scratch.
 `SelectionModel.from_model(model)` converts a binary `Model`; rows of the
 form x_i + x_j ≤ 1 become conflicts.
 
-**Clique mode.** `clique_edges` requires `sense="maximize"`, nonnegative
-costs, no rows or quadratic terms, and at most 32,768 vertices. A tabu
-heuristic with add, swap and drop moves finds a large clique; then, for
-graphs up to 16,384 vertices and with `clique_exact=True`, a branch and bound
-with greedy colouring bounds proves it (weighted colour bounds for weighted
-vertices). A proved result has `bound == objective`.
+**Clique mode.** Pass `clique_edges` and `sense="maximize"` with
+nonnegative vertex costs and no rows. The default `clique_mode="bitset"`
+accepts up to 32,768 vertices. It runs tabu search with add, swap and drop
+moves. With `clique_exact=True` and at most 16,384 vertices, it follows with
+branch and bound using weighted colouring bounds. A proved result has
+`bound == objective`.
+
+Pass `clique_mode="sparse"` to store adjacency lists for graphs up to two
+million vertices, subject to the selection model's entry limit. The sparse
+search orders vertices by degeneracy, uses a greedy clique and local
+improvement for the incumbent, and prunes neighbourhoods with core numbers
+or sums of vertex weights. If `clique_exact=True`, each remaining
+neighbourhood is searched using bitset branch and bound. Small degeneracy
+keeps those local bitsets small.
+
+```python
+model = lp.SelectionModel(
+    vertex_weights, sense="maximize", clique_edges=edges, clique_mode="sparse",
+)
+result = lp.solve_selection(model, limits=lp.SelectionLimits(time_limit_seconds=10))
+```
+
+In sparse mode, optional `quadratic=[(i, j, weight), ...]` terms add signed
+edge weights to the vertex objective. Only adjacent vertices can both be
+selected. These terms use a feasible tabu search. The result has
+`bound=None` and no optimality claim. For relaxed cliques, use a checked
+clique as a starting point for model-specific repair.
 
 ## Assignment kernel
 
@@ -87,7 +108,7 @@ pmed = lp.AssignmentModel(n, n, costs=distance, open_bins=(p, p))
 ```
 
 `assignment[i]` is the bin ID of item `i`, or `None` for an unassigned
-optional item. The kernel picks one of three modes and reports it in
+optional item. With `mode="auto"`, the kernel picks a search and reports it in
 `diagnostics["mode"]`:
 
 | Mode | Used when | Search |
@@ -95,6 +116,35 @@ optional item. The kernel picks one of three modes and reports it in
 | `open_set` | Only costs and an open-bin count or opening costs: no capacities, conflicts, classes, pair or product terms, no optional items | Greedy opening, then Whitaker's fast interchange on nearest and second-nearest open bins, with drop moves and random swap kicks |
 | `bin_count` | Unit opening costs and nothing else in the objective (bin packing, colouring) | First-fit start; after each feasible state the emptiest bin is closed and its items repaired; stops as proved at the lower bound (capacity sum and a greedy clique of conflicts) |
 | `general` | Everything else | Relocate and swap moves with analytic deltas for pair and product terms, close-bin moves, a weighted-violation repair and kicks from the best assignment |
+
+### Graph colouring
+
+For a pure conflict graph, give every vertex access to every colour,
+require every vertex to take a colour, and use unit opening costs.
+Pass `mode="colouring"` to run DSATUR and TabuCol with two-parent partition
+crossover, or `mode="colouring_tabu"` to run the same search without
+crossover. Up to 20 vertices, the mode can prove the chromatic number by
+enumerating colourings. Above 8,192 vertices, a sparse greedy pass peels
+vertices that can be coloured after the remaining core. When a search
+finds a colouring with fewer colours, it tries the next smaller palette.
+The search returns its best checked colouring if the next tabu pass would
+need more than 16 million vertex-colour entries.
+
+```python
+model = lp.AssignmentModel(
+    n, n, open_costs=[1] * n, conflicts=conflict_edges,
+)
+result = lp.solve_assignment(
+    model, mode="colouring", limits=lp.AssignmentLimits(time_limit_seconds=10),
+)
+```
+
+The lower bound is in `diagnostics["lower_bound"]`. If the feasible colour
+count equals the bound, the stop reason is `"proved"`. Above the assignment
+kernel's all-eligible table limit, a pure conflict graph uses implicit
+eligibility and `mode="auto"` selects the sparse-capable colouring search.
+Selective colouring, where each cluster contributes one chosen vertex,
+is outside the graph colouring mode.
 
 ## Structure report
 

@@ -309,6 +309,7 @@ struct Exact {
     current: Vec<usize>,
     integral: bool,
     complete: bool,
+    keep_best: bool,
 }
 
 impl Exact {
@@ -372,7 +373,7 @@ impl Exact {
             let w = value + self.weight[v];
             self.current.push(v);
             if next.iter().all(|&x| x == 0) {
-                if !self.prunes(w) {
+                if (!self.keep_best || w > self.best) && !self.prunes(w) {
                     self.best = w;
                     self.best_set = self.current.clone();
                 }
@@ -452,6 +453,7 @@ pub(super) fn solve(
         current: Vec::new(),
         integral: model.integral,
         complete: true,
+        keep_best: false,
     };
     let mut root = vec![0u64; words];
     for v in 0..exact.n {
@@ -500,4 +502,52 @@ pub(super) fn solve(
             f64::NEG_INFINITY
         })),
     )
+}
+
+/// Run the same bitset branch and bound on the neighbours of one root.
+pub(super) fn solve_neighbourhood(
+    model: &SelectionModel,
+    vertices: &[usize],
+    fixed_weight: f64,
+    best: f64,
+    integral: bool,
+    budget: &mut Budget<'_>,
+    nodes: &mut u64,
+) -> (Vec<usize>, bool) {
+    let n = vertices.len();
+    let words = n.div_ceil(64);
+    let mut bits = vec![0; n * words];
+    for (a, &u) in vertices.iter().enumerate() {
+        if !budget.tick(1 + words as u64) {
+            return (Vec::new(), false);
+        }
+        for (b, &v) in vertices.iter().enumerate().skip(a + 1) {
+            if model.adjacent_conflict(u, v) {
+                bits[a * words + b / 64] |= 1 << (b % 64);
+                bits[b * words + a / 64] |= 1 << (a % 64);
+            }
+        }
+    }
+    let mut exact = Exact {
+        n,
+        words,
+        bits,
+        weight: vertices.iter().map(|&v| model.data.costs[v]).collect(),
+        original: vertices.to_vec(),
+        best,
+        best_set: Vec::new(),
+        current: Vec::new(),
+        integral,
+        complete: true,
+        keep_best: true,
+    };
+    let mut root = vec![u64::MAX; words];
+    if n % 64 != 0 {
+        root[words - 1] = (1 << (n % 64)) - 1;
+    }
+    if n > 0 {
+        exact.expand(fixed_weight, root, budget, nodes);
+    }
+    let chosen = exact.best_set.iter().map(|&v| exact.original[v]).collect();
+    (chosen, exact.complete)
 }

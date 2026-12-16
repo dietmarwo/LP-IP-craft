@@ -1,10 +1,11 @@
 //! Bindings for the selection and assignment kernels.
 use crate::{Cancellation, floats, indices, reject_text};
 use lp_ip_craft_native::assignment::{
-    AssignmentData, AssignmentLimits, AssignmentModel, AssignmentResult, solve_assignment,
+    AssignmentData, AssignmentLimits, AssignmentMode, AssignmentModel, AssignmentResult,
+    solve_assignment_with_mode,
 };
 use lp_ip_craft_native::selection::{
-    SelectionData, SelectionLimits, SelectionModel, SelectionResult, solve_selection,
+    CliqueMode, SelectionData, SelectionLimits, SelectionModel, SelectionResult, solve_selection,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -105,7 +106,7 @@ impl PySelectionModel {
 }
 
 #[pyfunction]
-#[pyo3(signature = (model_id, maximize, ids_, costs, row_ptr, row_index, row_value, row_lower, row_upper, conflict_u, conflict_v, clique, quad_i, quad_j, quad_q, fixed))]
+#[pyo3(signature = (model_id, maximize, ids_, costs, row_ptr, row_index, row_value, row_lower, row_upper, conflict_u, conflict_v, clique, quad_i, quad_j, quad_q, fixed, clique_mode="bitset"))]
 #[allow(clippy::too_many_arguments)]
 fn selection_model_native(
     py: Python<'_>,
@@ -125,6 +126,7 @@ fn selection_model_native(
     quad_j: &Bound<'_, PyAny>,
     quad_q: &Bound<'_, PyAny>,
     fixed: &Bound<'_, PyAny>,
+    clique_mode: &str,
 ) -> PyResult<PySelectionModel> {
     let fixed: Vec<i64> = fixed
         .try_iter()?
@@ -154,8 +156,13 @@ fn selection_model_native(
         quadratic: triples(quad_i, quad_j, quad_q, "quadratic")?,
         fixed,
     };
+    let mode = match clique_mode {
+        "bitset" => CliqueMode::Bitset,
+        "sparse" => CliqueMode::Sparse,
+        _ => return Err(PyValueError::new_err("unknown clique mode")),
+    };
     let model = py
-        .detach(|| SelectionModel::new(data))
+        .detach(|| SelectionModel::new_with_clique_mode(data, mode))
         .map_err(|err| PyValueError::new_err(err.to_string()))?;
     Ok(PySelectionModel {
         inner: Arc::new(model),
@@ -331,7 +338,7 @@ fn assignment_model_native(
 }
 
 #[pyfunction]
-#[pyo3(signature = (model, start, seed, time_limit_seconds, max_work, trace_limit, cancel=None))]
+#[pyo3(signature = (model, start, seed, time_limit_seconds, max_work, trace_limit, cancel=None, mode="auto"))]
 #[allow(clippy::too_many_arguments)]
 fn solve_assignment_native<'py>(
     py: Python<'py>,
@@ -342,7 +349,14 @@ fn solve_assignment_native<'py>(
     max_work: u64,
     trace_limit: usize,
     cancel: Option<&Bound<'py, Cancellation>>,
+    mode: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let mode = match mode {
+        "auto" => AssignmentMode::Auto,
+        "colouring_tabu" => AssignmentMode::ColouringTabu,
+        "colouring" => AssignmentMode::Colouring,
+        _ => return Err(PyValueError::new_err("unknown assignment mode")),
+    };
     let model = Arc::clone(&model.get().inner);
     let mut limits = AssignmentLimits {
         time_limit_seconds,
@@ -354,7 +368,7 @@ fn solve_assignment_native<'py>(
         limits.cancellation = cancel.get().inner.clone();
     }
     let result = py
-        .detach(|| solve_assignment(&model, start.as_deref(), &limits, seed))
+        .detach(|| solve_assignment_with_mode(&model, start.as_deref(), &limits, seed, mode))
         .map_err(|err| PyValueError::new_err(err.to_string()))?;
     assignment_dict(py, result)
 }

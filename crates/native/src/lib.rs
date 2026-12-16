@@ -38,6 +38,7 @@ mod fix_propagate;
 mod frontier;
 mod ft;
 mod gate_reduction;
+mod graph;
 mod group_conflicts;
 mod grouped;
 mod heuristic_budget;

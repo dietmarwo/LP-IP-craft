@@ -13,6 +13,11 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+- Opt-in graph colouring for pure conflict assignments, including TabuCol,
+  partition crossover, sparse greedy construction and checked lower bounds.
+- Opt-in sparse selection cliques with degeneracy-ordered exact search for
+  vertex weights and a tabu heuristic for quadratic edge weights.
+
 ## [0.38.0] - 2026-12-16
 
 ### Added
