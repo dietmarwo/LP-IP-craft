@@ -52,6 +52,12 @@ set-partitioning covers from Rust construction and repair operations, driven
 directly or by a bounded JSON policy (`compile_heuristic`). See
 [the guide](https://github.com/dietmarwo/LP-IP-craft/blob/main/docs/sessions-and-policies.md).
 
+Since 0.39.0, `solve_assignment(..., mode="colouring")` colours pure
+conflict graphs with a checked clique lower bound, `SelectionModel` accepts
+`clique_mode="sparse"` for graphs up to two million vertices, and a search
+that ends on its own reports `stop_reason == "completed"` (no proof). See
+[the kernels guide](https://github.com/dietmarwo/LP-IP-craft/blob/main/docs/kernels.md#graph-colouring).
+
 Since 0.38.0, `lp_ip_craft.neighbourhood` offers opt-in relax-and-fix,
 fix-and-optimize, RINS and kernel search. See the
 [neighbourhood card](https://github.com/dietmarwo/LP-IP-craft/blob/main/docs/agent-cards/neighbourhood.md).

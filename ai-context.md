@@ -61,6 +61,13 @@ and every other result as the best checked point found within the limit.
 The agent cards are provisional: run a MIP or CP-SAT control next to them
 until the competition-scored evaluation adopts a kernel for a class. For
 knapsack rows with conflicts, a MIP proved the synthetic optimum faster.
+Since 0.39.0, `solve_assignment(mode="colouring")` colours pure conflict
+graphs and `clique_mode="sparse"` searches cliques in graphs up to two million
+vertices ([graph colouring](docs/kernels.md#graph-colouring)). A colouring is
+proved only when its colour count equals a checked clique bound or a complete
+enumeration; `stop_reason="completed"` means the search ended on its own and
+claims no proof. Rust code that matches `SelectionStopReason` or
+`AssignmentStopReason` exhaustively must handle `Completed`.
 `LpSession` accepts `AppendRows` and `DisableRow` and returns verified
 `dual_ray` and `primal_ray`; `lp_ip_craft.decomposition` takes a native or
 highspy backend.

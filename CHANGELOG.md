@@ -13,6 +13,11 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-16
+
+Graph colouring and sparse cliques in the binary kernels. The Rust stop-reason
+enums gain a variant, so this is a minor release (see Changed).
+
 ### Added
 
 - Graph colouring for pure conflict assignments with `mode="colouring"` or
@@ -42,6 +47,19 @@ such as (#5) are pull requests.
 - Releases: macOS jobs no longer gate the PyPI upload during the FrontierOR
   competition. Linux and Windows wheels and the source distribution are
   published as soon as they pass; macOS wheels follow when their jobs succeed.
+
+### Results
+
+- Review of #90 (local build, Linux, Python 3.12), 0 failures: 400 random
+  colourings against exact enumeration; colourings above 8,192 vertices whose
+  bound never exceeded the maximum clique; 500 cliques against enumeration,
+  every `proved` correct; 40 sparse-versus-bitset comparisons; 150 quadratic
+  cases, never infeasible and never claimed optimal. On 40 fixed-work cases of
+  the existing APIs, 36 were identical including trace hashes; the other 4 were
+  fractional bitset cliques with the same selections and objectives and a
+  changed proof status.
+- No competition-scored comparison yet: the kernels are not adopted by a
+  FrontierOR guide.
 
 ## [0.38.0] - 2026-12-16
 

@@ -98,6 +98,18 @@ def main() -> None:
     assert improved.status == "feasible" and improved.objective == 7.0, improved
     assert improved.x is not None and evaluate(mip, improved.x).feasible_candidate, improved
     summary += f", neighbourhood={improved.objective}"
+
+    # Since 0.39.0: graph colouring and a sparse clique.
+    cycle = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 4)]
+    coloured = solve_assignment(AssignmentModel(5, 5, open_costs=[1] * 5, conflicts=cycle), mode="colouring",
+                                limits=AssignmentLimits(time_limit_seconds=None, max_work=1_000_000))
+    # An odd cycle needs three colours; up to 20 vertices the mode proves it by enumeration.
+    assert coloured.objective == 3.0 and coloured.stop_reason == "proved", coloured
+    triangle = SelectionModel([1, 1, 1, 1], sense="maximize", clique_edges=[(0, 1), (0, 2), (1, 2), (2, 3)],
+                              clique_mode="sparse")
+    clique = solve_selection(triangle, limits=SelectionLimits(time_limit_seconds=None, max_work=100_000))
+    assert clique.objective == 3.0 and sorted(clique.selected_ids) == [0, 1, 2], clique
+    summary += f", colours={coloured.objective}, clique={clique.objective}"
     print(f"lp-ip-craft {installed}: {summary}")
 
 
