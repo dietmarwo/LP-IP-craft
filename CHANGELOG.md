@@ -13,6 +13,8 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+- Add opt-in Python `neighbourhood.repair_backbone` for bounded site and arc closures, flow reassignment and expanding block exchanges.
+
 ## [0.39.0] - 2026-12-16
 
 Graph colouring and sparse cliques in the binary kernels. The Rust stop-reason

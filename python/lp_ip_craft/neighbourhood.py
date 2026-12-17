@@ -20,6 +20,7 @@ __all__ = [
     "fix_and_optimize",
     "kernel_search",
     "relax_and_fix",
+    "repair_backbone",
     "suggest_blocks",
 ]
 
@@ -350,6 +351,75 @@ def fix_and_optimize(
                 if signature == editor.integer_set and out.status == "optimal":
                     search.stop = "neighbourhoods_exhausted"
                     break
+    return search.result()
+
+
+def repair_backbone(
+    model: Model, blocks: Blocks, *, start: Iterable[float], deadline: float,
+    radius: int = 2, backend="highspy", reserve: float | None = None,
+    slice_seconds: float = 0.25, max_slices: int = 32,
+    on_incumbent: Callable[[tuple[float, ...], float], None] | None = None,
+) -> Result:
+    """Try closing costly sites or arcs and reassign flow under the original rows.
+
+    Order binary blocks geographically, topologically or by period. An initial
+    solve keeps the backbone fixed and optimizes continuous recourse. Each
+    subsequent closure can reopen neighbours up to `radius` blocks away. When
+    no improving closure is found, free the anchor too for a warm exchange.
+    A restricted failure never proves anything about the original problem.
+    """
+    groups = _groups(model, blocks)
+    radius = operator.index(radius)
+    if radius < 0:
+        raise ValueError("radius must be nonnegative")
+    kinds = model.kinds
+    owner = {j: i for i, group in enumerate(groups) for j in group}
+    if any(kinds[j] != "binary" for j in owner):
+        raise ValueError("backbone blocks require binary opening decisions")
+    search = _Search(model, start, deadline, reserve, slice_seconds, None, max_slices, on_incumbent)
+    if search.x is None:
+        search.stop = "invalid_start"
+        return search.result()
+    if not search.permit():
+        return search.result()
+
+    sign = 1 if model.sense == "minimize" else -1
+    costs, lower = model.objective, model.lower
+    targets = sorted((j for j in owner if lower[j] <= 0 and sign * costs[j] > 0),
+                     key=lambda j: (-sign * costs[j], j))
+    with _Editor(model, backend) as editor:
+        if len(editor.integers) < model.n:
+            editor.neighbourhood(set(), search.x)
+            search.solve(editor, "reassign", 0, start=search.x, cutoff=search.objective)
+        for anchor in targets:
+            if not search.permit():
+                break
+            if round(search.x[anchor]) != 1:
+                continue
+            center = owner[anchor]
+            active = set()
+            for distance in range(min(radius, max(center, len(groups) - center - 1)) + 1):
+                if not search.permit():
+                    return search.result()
+                for i in (center - distance, center + distance):
+                    if 0 <= i < len(groups):
+                        active.update(groups[i])
+                active.discard(anchor)
+                fixed = {j: round(search.x[j]) for j in editor.integers if j not in active}
+                fixed[anchor] = 0
+                editor.change(fixed)
+                # The incumbent violates this temporary closure. Use its cost
+                # as a cutoff, then restore a compatible start for exchange.
+                out = search.solve(editor, "close", len(active), cutoff=search.objective)
+                if out is None:
+                    return search.result()
+                if search.trace[-1].improved:
+                    break
+            if not search.permit():
+                break
+            active.add(anchor)
+            editor.neighbourhood(active, search.x)
+            search.solve(editor, "exchange", len(active), start=search.x, cutoff=search.objective)
     return search.result()
 
 
