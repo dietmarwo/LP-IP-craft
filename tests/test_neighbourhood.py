@@ -224,3 +224,48 @@ def test_reserve_keeps_start_without_building_backend():
     out = nb.fix_and_optimize(model, nb.Blocks(model, [[0]]), start=[1],
                               backend=backend, deadline=time.monotonic() + 0.19)
     assert (out.status, out.stop_reason, out.x, out.trace) == ("feasible", "deadline", (1,), ())
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("sense,sign", [("minimize", 1), ("maximize", -1)])
+def test_backbone_progressive_reopening(backend, sense, sign):
+    # A single unit of demand. Closing the expensive site alone is infeasible.
+    model = model_from_rows([10*sign, 2*sign, 0, 0], ["binary"]*2 + ["continuous"]*2,
+                            [({0: -1, 2: 1}, -math.inf, 0), ({1: -1, 3: 1}, -math.inf, 0),
+                             ({2: 1, 3: 1}, 1, 1)], sense=sense, offset=7)
+    blocks = nb.Blocks(model, [[0], [1]])
+    start = (1, 0, 1, 0)
+    args = dict(start=start, backend=backend, deadline=time.monotonic()+8)
+    narrow = nb.repair_backbone(model, blocks, radius=0, **args)
+    assert narrow.x == start
+    published = []
+    answer = nb.repair_backbone(model, blocks, radius=1, on_incumbent=lambda x, v: published.append(v), **args)
+    assert answer.x == (0, 1, 0, 1)
+    assert published == [7 + 2 * sign]
+    assert [s.size for s in answer.trace if s.kind == "close"][:2] == [0, 1]
+    assert lp.evaluate(model, answer.x).feasible_candidate
+
+
+def test_backbone_preserves_floor_and_rejects_invalid_model_use():
+    model = model_from_rows([1, 2], ["binary", "integer"], [({0: 1, 1: 1}, 1, 1)])
+    groups = nb.Blocks(model, [[0]])
+    result = nb.repair_backbone(model, groups, start=(1, 0), deadline=0)
+    assert result.x == (1, 0) and result.stop_reason == "deadline" and not result.trace
+    assert nb.repair_backbone(model, groups, start=[0, 0], deadline=0).stop_reason == "invalid_start"
+    with pytest.raises(ValueError, match="binary"):
+        nb.repair_backbone(model, nb.Blocks(model, [[1]]), start=(1, 0), deadline=0)
+    with pytest.raises(ValueError, match="radius"):
+        nb.repair_backbone(model, groups, start=(1, 0), radius=-1, deadline=0)
+
+
+@pytest.mark.parametrize("make,args", [(facility_location, (8, 12)), (network_design, (6, 4)),
+                                       (lot_sizing, (3, 5))])
+@HIGHSPY
+def test_backbone_keeps_original_cost_and_feasibility(make, args):
+    case = make(41, *args)
+    out = nb.repair_backbone(case.model, case.blocks, start=case.start, max_slices=6,
+                             deadline=time.monotonic() + 4)
+    checked = lp.evaluate(case.model, out.x)
+    assert checked.feasible_candidate and checked.objective == out.objective
+    assert checked.objective <= lp.evaluate(case.model, case.start).objective
+    assert len(out.trace) <= 6

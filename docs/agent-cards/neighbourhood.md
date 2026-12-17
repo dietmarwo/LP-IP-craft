@@ -76,3 +76,30 @@ solve for each slice. No search state is shared between calls. Measure the
 end-to-end result against full-model HiGHS or an independent bound at the
 same wall budget. The [generated benchmark](../../benchmarks/neighbourhood/README.md)
 records both kinds of comparison.
+
+## Repair a feasible site, arc or setup backbone
+
+The source checkout adds an opt-in Python helper. Supply the full original
+linear MIP including flow conservation, capacity links and the original
+objective offset. Start with a feasible assignment from an open-site plan
+or a connected network. Group binary decisions by region, origin or period
+and put likely substitutes next to each other.
+
+```python
+result = nb.repair_backbone(
+    model, nb.Blocks(model, groups), start=incumbent,
+    deadline=time.monotonic() + 2, radius=2, max_slices=12,
+    slice_seconds=0.15, backend="highspy",
+)
+```
+
+The first slice reassigns continuous flows at fixed integer decisions.
+The driver then closes costly active binaries in decreasing order of
+avoidable fixed cost. Each unsuccessful closure releases more adjacent
+blocks up to the radius. The exchange slice also releases the anchor
+and passes the current checked incumbent to the backend. Continuous
+columns stay free throughout. Integer columns omitted from the groups
+remain fixed. Respect the absolute deadline and leave an output reserve.
+Read `result.trace` for the released column counts. The result is a
+checked heuristic incumbent. Obtain a global bound from a separate
+full-model solve. This helper does not change solver defaults.
