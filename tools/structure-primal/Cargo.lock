@@ -101,11 +101,11 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "lp-ip-craft"
-version = "0.38.0"
+version = "0.39.0"
 
 [[package]]
 name = "lp-ip-craft-native"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "lp-ip-craft",
  "rayon",
