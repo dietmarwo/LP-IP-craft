@@ -103,3 +103,11 @@ remain fixed. Respect the absolute deadline and leave an output reserve.
 Read `result.trace` for the released column counts. The result is a
 checked heuristic incumbent. Obtain a global bound from a separate
 full-model solve. This helper does not change solver defaults.
+
+The driver stops after `max_slices` slices (default 32), which can come well
+before the deadline: on generated cases with a 3-second deadline it used
+0.1 to 0.8 seconds. Raise `max_slices` or call it again from the returned
+incumbent to use the remaining time. In review, on 12 generated facility,
+network-design and lot-sizing cases at 3 seconds, it matched
+`fix_and_optimize` on 5, was better on 3 and worse on 4. Compare both on
+your model before choosing one.
