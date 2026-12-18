@@ -367,7 +367,8 @@ def repair_backbone(
     solve keeps the backbone fixed and optimizes continuous recourse. Each
     subsequent closure can reopen neighbours up to `radius` blocks away. When
     no improving closure is found, free the anchor too for a warm exchange.
-    Optionally stop after consecutive non-improving slices.
+    With `max_stale_slices=k`, stop with `diminishing_returns` once the last
+    `k` slices (the reassignment and each closure radius count) did not improve.
     A restricted failure never proves anything about the original problem.
     """
     groups = _groups(model, blocks)
