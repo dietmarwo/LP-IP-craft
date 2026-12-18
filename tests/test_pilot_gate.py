@@ -39,6 +39,15 @@ def evidence(modules):
     return manifest, rows
 
 
+@pytest.fixture
+def pilot(modules):
+    # The launcher locks receipts and reads RSS with POSIX-only modules.
+    pytest.importorskip("fcntl")
+    pytest.importorskip("resource")
+    import pilot
+    return pilot
+
+
 def summary(modules, evidence):
     _, gate = modules
     manifest, rows = evidence
@@ -88,9 +97,7 @@ def test_legacy_receipts_are_exploratory(modules, evidence):
     assert report["cold_unmeasured_rows"] == 48
 
 
-def test_phase_clock_nested_checks_are_exclusive(modules, monkeypatch):
-    import pilot
-
+def test_phase_clock_nested_checks_are_exclusive(pilot, monkeypatch):
     ticks = iter((0., 1., 2., 4., 8., 9.))
     monkeypatch.setattr(pilot.time, "monotonic", lambda: next(ticks))
     clock = pilot.PhaseClock()
@@ -104,9 +111,7 @@ def test_phase_clock_nested_checks_are_exclusive(modules, monkeypatch):
     assert breakdown["other"] == 2.
 
 
-def test_launcher_enforces_cold_timeout_and_records_failure(modules, monkeypatch, tmp_path):
-    import pilot
-
+def test_launcher_enforces_cold_timeout_and_records_failure(pilot, monkeypatch, tmp_path):
     monkeypatch.setattr(pilot,"identify",lambda family: {})
     expected = dict(elapsed=8., late=False, objective=1., domain_objective=1.)
 

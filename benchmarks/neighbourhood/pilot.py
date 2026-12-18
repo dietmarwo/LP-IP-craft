@@ -18,7 +18,6 @@ import sys
 import time
 from contextlib import contextmanager
 
-import highspy
 import lp_ip_craft as lp
 
 from lp_ip_craft.decomposition import HighsBackend
@@ -284,6 +283,9 @@ def solve(family, ordinal, seed, budget, arm, share, stratum):
 
 
 def identify(family):
+    # Imported here so the tests of the launcher and clock run without highspy.
+    import highspy
+
     here = Path(__file__).resolve().parent
     sources = [here / name for name in ("pilot.py", "campaign.py", "freeze_manifest.py", "pilot_gate.py", "generators.py", "run.py", MODULES[family] + ".py")]
     package = Path(lp.__file__).resolve().parent
