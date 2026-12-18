@@ -75,3 +75,92 @@ and 8 wins, 38 ties and 26 losses. The +0.300% threshold and positive
 lower interval endpoint were both missed, so the driver is opt-in.
 The largest network-design sizes account for the network mean gain at
 60 s. Plain HiGHS matched or beat both driver arms on every 300 s case.
+
+## Structured MILP pilot
+
+Use the `pilot` mode with an installed native LP-IP-craft wheel and highspy.
+Run each timed lane on an exclusive CPU. For example, from the repository
+root, the source-profile 10-second network development comparison is:
+
+```bash
+python benchmarks/neighbourhood/run.py pilot --family network_design \
+  --arms H0 H1 H2_RF H2_FO H3_32 H3_EARLY N1 N1_RANDOM N2 N3 N3_COST \
+  --cpu 4 --out /tmp/network-pilot --seed 845230 --budget 10 \
+  --ordinals 0 1 2 3 4 5 6 7 --share .25
+python benchmarks/neighbourhood/pilot_gate.py --in /tmp/network-pilot \
+  --candidate N1 --baselines H0 H1 N1_RANDOM H2_FO --budget 10
+```
+
+H0 starts a full-model solve without an incumbent. H1 checks the first full
+HiGHS incumbent and makes it the start of a second full-model solve. H2_RF
+and H2_FO retain the historical restricted search protocols. H3_32 and
+H3_EARLY use backbone repair before returning to the full model. H4_FO uses
+the H2_FO seed and search inside the structured time allowance, then gives
+the full model the remaining time and retains the best checked incumbent.
+N1 uses commodity paths, N2 adds cut substitutes, and N3 uses fractional
+openings and reduced costs. N1_RANDOM and N3_COST control for block size and
+the contribution of the relaxation, respectively.
+
+Every accepted candidate passes the original
+model and a separate family checker. Only a full-model solve contributes a
+global bound. The receipts identify the native wheel, source policy, generated
+input and run settings. Resume requires the same identity. Freeze a source
+tree while workers are using it.
+
+A network stratum can be selected with `--stratum source`, `dense` or
+`tight_cut` (degree four on the source profile and degree seven for the
+dense profile when the node count permits). The separate `sparse` profile is
+useful for cases below the proposed opening-arc boundary. Use
+`--split selection` and new seed namespaces for variant selection. The
+proposed large-network predicate requires the supported fixed-charge
+contract, at least 100 nodes, 36 commodities and 400 directed opening arcs.
+It is an experimental input-feature hypothesis. Select independent
+large instances in each stratum before looking at performance. Compare
+H4_FO with both H0 and H1, and include N1 when comparing alternative
+structured methods. H2_FO supplies a historical reference but gives
+its remaining budget to restricted search.
+
+The analysis helper reports shared-success paired savings and keeps missing
+or late witnesses in the operational outcomes. Its objective gate applies
+only to preregistered confirmation data with all required strata and provides
+one part of qualification. Cold timing, retention of a checked incumbent,
+repeatability and a full-model exit also need evidence before dispatch changes.
+
+### Confirmation identity and accounting
+
+A pilot budget starts before model generation and includes conversion, phases
+of search, checked callbacks and backend cleanup. The independent cold limit
+also covers interpreter startup, imports, serialization and process exit.
+Pass `--budget 9.5 --cold-limit 10` when reserving half a second for this
+outer overhead. With no explicit cold limit, the budget is also the cold limit.
+Use the sum of exclusive phase times for the worker measurement. `other`
+covers residual worker bookkeeping and `cold_overhead_s` is the non-worker
+remainder. Older receipts have no enforceable cold boundary and cannot qualify.
+
+H4_FO uses the historical fix-and-optimize search within the structured share.
+It keeps that search's deadline, slice limit and neighborhood selection rules.
+Its policy does not implement the two-stale-sweep rule used by the explicitly
+swept family-specific challenger arms.
+
+Freeze one candidate and both full-model controls for a single-family
+confirmation. A plan JSON holds `family`, `budget`, `cold_limit`, the
+`confirmation` split, `share`, `threads` (1), `cpu`, `arms` (H0, H1 and the
+candidate), `minimum` (8 or 32 for each stratum), `public_stratum`, and
+`pairs` with a `stratum`, `seed` and `ordinal` per case. From a committed
+source tree, freeze the plan with
+
+```bash
+python benchmarks/neighbourhood/freeze_manifest.py plan.json frozen.json \
+  --prior /tmp/development-receipts /tmp/selection-receipts
+```
+
+Supply all earlier receipt directories for the seed and input disjointness
+checks. Keep the manifest outside the receipts directory and register its
+digest before running. Pass `--split confirmation --manifest frozen.json`
+to each pilot lane and the analysis helper, with the same budget and process
+settings. Use a fresh output directory for that manifest. The analyzer checks
+the exact pair roster and receipt build identity, including both arms when a
+pair is entirely absent. Confirmation retains first attempts, including failed
+receipts. The objective gate requires two original-model and domain-checked
+on-time witnesses per planned comparison. The timing, memory and independent
+reliability gates still apply separately before changing dispatch.

@@ -14,6 +14,7 @@ such as (#5) are pull requests.
 ## [Unreleased]
 
 - Add opt-in Python `neighbourhood.repair_backbone` for bounded site and arc closures, flow reassignment and expanding block exchanges.
+  `max_stale_slices=k` (default `None`, off) stops it with `stop_reason="diminishing_returns"` after `k` consecutive non-improving slices.
 
 ## [0.39.0] - 2026-12-16
 

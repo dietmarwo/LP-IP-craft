@@ -107,7 +107,11 @@ full-model solve. This helper does not change solver defaults.
 The driver stops after `max_slices` slices (default 32), which can come well
 before the deadline: on generated cases with a 3-second deadline it used
 0.1 to 0.8 seconds. Raise `max_slices` or call it again from the returned
-incumbent to use the remaining time. In review, on 12 generated facility,
+incumbent to use the remaining time. `max_stale_slices=k` (default `None`)
+stops earlier, with `stop_reason="diminishing_returns"`, once the last `k`
+slices did not improve the incumbent. The reassignment slice and every
+closure radius count, and the check runs before each slice, so a small `k`
+can end an anchor before its exchange slice. In review, on 12 generated facility,
 network-design and lot-sizing cases at 3 seconds, it matched
 `fix_and_optimize` on 5, was better on 3 and worse on 4. Compare both on
 your model before choosing one.
