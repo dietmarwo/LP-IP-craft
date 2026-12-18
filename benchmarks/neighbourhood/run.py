@@ -334,6 +334,10 @@ def report(out, seed):
 
 
 def main():
+    if sys.argv[1:2] == ["pilot"]:
+        from pilot import main as pilot_main
+
+        return pilot_main(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
     run = sub.add_parser("run")

@@ -357,6 +357,7 @@ def fix_and_optimize(
 def repair_backbone(
     model: Model, blocks: Blocks, *, start: Iterable[float], deadline: float,
     radius: int = 2, backend="highspy", reserve: float | None = None,
+    max_stale_slices: int | None = None,
     slice_seconds: float = 0.25, max_slices: int = 32,
     on_incumbent: Callable[[tuple[float, ...], float], None] | None = None,
 ) -> Result:
@@ -366,12 +367,19 @@ def repair_backbone(
     solve keeps the backbone fixed and optimizes continuous recourse. Each
     subsequent closure can reopen neighbours up to `radius` blocks away. When
     no improving closure is found, free the anchor too for a warm exchange.
+    Optionally stop after consecutive non-improving slices.
     A restricted failure never proves anything about the original problem.
     """
     groups = _groups(model, blocks)
     radius = operator.index(radius)
     if radius < 0:
         raise ValueError("radius must be nonnegative")
+    if max_stale_slices is not None:
+        if isinstance(max_stale_slices, bool):
+            raise TypeError("max_stale_slices must be an integer")
+        max_stale_slices = operator.index(max_stale_slices)
+        if max_stale_slices < 1:
+            raise ValueError("max_stale_slices must be positive")
     kinds = model.kinds
     owner = {j: i for i, group in enumerate(groups) for j in group}
     if any(kinds[j] != "binary" for j in owner):
@@ -380,7 +388,15 @@ def repair_backbone(
     if search.x is None:
         search.stop = "invalid_start"
         return search.result()
-    if not search.permit():
+
+    def permit():
+        if max_stale_slices is not None and len(search.trace) >= max_stale_slices:
+            if not any(row.improved for row in search.trace[-max_stale_slices:]):
+                search.stop = "diminishing_returns"
+                return False
+        return search.permit()
+
+    if not permit():
         return search.result()
 
     sign = 1 if model.sense == "minimize" else -1
@@ -392,14 +408,14 @@ def repair_backbone(
             editor.neighbourhood(set(), search.x)
             search.solve(editor, "reassign", 0, start=search.x, cutoff=search.objective)
         for anchor in targets:
-            if not search.permit():
+            if not permit():
                 break
             if round(search.x[anchor]) != 1:
                 continue
             center = owner[anchor]
             active = set()
             for distance in range(min(radius, max(center, len(groups) - center - 1)) + 1):
-                if not search.permit():
+                if not permit():
                     return search.result()
                 for i in (center - distance, center + distance):
                     if 0 <= i < len(groups):
@@ -415,7 +431,7 @@ def repair_backbone(
                     return search.result()
                 if search.trace[-1].improved:
                     break
-            if not search.permit():
+            if not permit():
                 break
             active.add(anchor)
             editor.neighbourhood(active, search.x)

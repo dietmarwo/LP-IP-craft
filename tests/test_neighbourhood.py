@@ -238,6 +238,10 @@ def test_backbone_progressive_reopening(backend, sense, sign):
     args = dict(start=start, backend=backend, deadline=time.monotonic()+8)
     narrow = nb.repair_backbone(model, blocks, radius=0, **args)
     assert narrow.x == start
+    early = nb.repair_backbone(model, blocks, radius=1, max_stale_slices=1, **args)
+    assert early.x == start
+    assert early.stop_reason == "diminishing_returns"
+    assert len(early.trace) == 1 and not early.trace[0].improved
     published = []
     answer = nb.repair_backbone(model, blocks, radius=1, on_incumbent=lambda x, v: published.append(v), **args)
     assert answer.x == (0, 1, 0, 1)
@@ -250,6 +254,9 @@ def test_backbone_preserves_floor_and_rejects_invalid_model_use():
     model = model_from_rows([1, 2], ["binary", "integer"], [({0: 1, 1: 1}, 1, 1)])
     groups = nb.Blocks(model, [[0]])
     result = nb.repair_backbone(model, groups, start=(1, 0), deadline=0)
+    for bad, error in ((0, ValueError), (-1, ValueError), (1.25, TypeError), (True, TypeError)):
+        with pytest.raises(error):
+            nb.repair_backbone(model, groups, start=(1, 0), deadline=0, max_stale_slices=bad)
     assert result.x == (1, 0) and result.stop_reason == "deadline" and not result.trace
     assert nb.repair_backbone(model, groups, start=[0, 0], deadline=0).stop_reason == "invalid_start"
     with pytest.raises(ValueError, match="binary"):
