@@ -68,9 +68,17 @@ mismatches. Extra keys in the policy mapping are allowed.
 
 ## Search limits
 
-The solver first checks the zero-order policy. Its cost is the fallback even
-when `time_limit=0`. An instance with initial stock above cold capacity has
-no feasible policy, and the solver raises `ValueError`.
+The solver first checks the zero-order policy or the policy passed via
+`starting_plan`. The start uses the same format as `evaluate`. Include both
+order matrices, and optionally include their `objective_value`. The solver
+raises `ValueError` for an invalid start even when `time_limit=0`, and it never
+mutates the caller's plan. An instance with initial stock above cold capacity
+has no feasible policy and also raises `ValueError`.
+
+```python
+improved = perishable.solve(instance, time_limit=1.0, seed=1, starting_plan=plan)
+assert improved["objective_value"] <= plan["objective_value"]
+```
 
 For trees with at most 15 decision nodes and five items, the solver attempts
 exact enumeration with memoized conditional states and a capped portion of
@@ -78,14 +86,15 @@ the search time. Larger or interrupted searches use coordinate moves and
 joint changes to a supplier's regular order, which can cross fee and rebate
 thresholds. With time remaining, the search explores different visiting
 orders and rebuilds selected orders, including express decisions and supplier
-bundles. The solver checks the returned candidate and provides no bound or
-optimality status, and it does not accept a starting policy: keep your own
-incumbent and compare it with the returned `objective_value`. The time limit
-is in seconds and cooperative. Input preparation and the first full policy
-check cannot be interrupted; their cost grows with `2**days` times the number
-of items (about 0.1 s at 12 days and 1.5 s at 16 days with ten items in
-CPython), so a hard deadline still needs an outer supervisor. Searches that
-stop before the limit return early; the result does not report why.
+bundles. The solver retains the best checked policy if the time expires
+or an optional improvement step fails. At `time_limit=0` it returns the
+checked initial policy. It provides no bound or optimality status.
+
+The time limit is in seconds and cooperative. Input preparation and full
+policy checks cannot be interrupted. Their cost grows with `2**days` times
+the number of items (about 0.1 s at 12 days and 1.5 s at 16 days with ten
+items in CPython), so use an outer supervisor for a hard deadline. Searches
+can return early. The result does not report a stop reason.
 
 The module is not imported by `import lp_ip_craft`; use
 `from lp_ip_craft import perishable`.

@@ -13,6 +13,12 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+### Added
+
+- `lp_ip_craft.perishable.solve` accepts a checked `starting_plan` and
+  returns a plan with objective no higher than the start. The solver retains
+  the best checked policy if an optional search step fails.
+
 ## [0.41.0] - 2026-12-19
 
 One opt-in, pure-Python module for perishable inventory on a demand scenario

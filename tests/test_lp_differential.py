@@ -110,9 +110,18 @@ def replay(trace):
             previous = observed.get("objective")
 
 
+@pytest.fixture(scope="module")
+def isolated_highs_scheduler():
+    highspy = pytest.importorskip("highspy")
+    # The oracle requests one thread, while other test modules use HiGHS's
+    # default thread count. HiGHS caches the first count in a global scheduler.
+    highspy.Highs.resetGlobalScheduler(True)
+    yield
+    highspy.Highs.resetGlobalScheduler(True)
+
+
 @pytest.mark.parametrize("family", ["bounded", "degenerate", "scaled", "interruptions", "maximize"])
-def test_fixed_matrix_highs_replay(family):
-    pytest.importorskip("highspy")
+def test_fixed_matrix_highs_replay(family, isolated_highs_scheduler):
     trace = scenario_trace(901, 206, family=family, rows=9, extras=33)
     if family == "interruptions":
         _, reference = run_block(trace.initial, trace.edits, "highs-cold", "aligned")
@@ -121,8 +130,7 @@ def test_fixed_matrix_highs_replay(family):
 
 
 @pytest.mark.parametrize("first_seed", range(2000, 2050, 10))
-def test_growing_matrix_highs_replay(first_seed):
-    pytest.importorskip("highspy")
+def test_growing_matrix_highs_replay(first_seed, isolated_highs_scheduler):
     for seed in range(first_seed, first_seed + 10):
         trace = growing_trace(seed, 20, rows=10, extras=25)
         cuts = [i for i, edit in enumerate(trace.edits) if edit.compact]
