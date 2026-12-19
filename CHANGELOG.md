@@ -13,6 +13,9 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+- Add `lp_ip_craft.perishable` for checked scenario-tree replenishment with
+  shelf lives, delivery delays, pathwise capacities and supplier rebates.
+
 ## [0.40.0] - 2026-12-18
 
 One opt-in Python helper for structured mixed-integer models. The Rust crates
