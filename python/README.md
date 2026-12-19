@@ -52,6 +52,11 @@ set-partitioning covers from Rust construction and repair operations, driven
 directly or by a bounded JSON policy (`compile_heuristic`). See
 [the guide](https://github.com/dietmarwo/LP-IP-craft/blob/main/docs/sessions-and-policies.md).
 
+Since 0.40.0, `lp_ip_craft.neighbourhood.repair_backbone` closes costly
+sites, arcs or setups of a feasible plan and reassigns the flows, with
+`max_stale_slices` as an optional early stop. See the
+[neighbourhood card](https://github.com/dietmarwo/LP-IP-craft/blob/main/docs/agent-cards/neighbourhood.md#repair-a-feasible-site-arc-or-setup-backbone).
+
 Since 0.39.0, `solve_assignment(..., mode="colouring")` colours pure
 conflict graphs with a checked clique lower bound, `SelectionModel` accepts
 `clique_mode="sparse"` for graphs up to two million vertices, and a search

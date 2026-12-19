@@ -13,8 +13,26 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-18
+
+One opt-in Python helper for structured mixed-integer models. The Rust crates
+and the native solver are unchanged apart from the version; existing calls
+give the same results as 0.39.0.
+
+### Added
+
 - Add opt-in Python `neighbourhood.repair_backbone` for bounded site and arc closures, flow reassignment and expanding block exchanges.
   `max_stale_slices=k` (default `None`, off) stops it with `stop_reason="diminishing_returns"` after `k` consecutive non-improving slices.
+
+### Results
+
+Review measurement on generated instances. It describes these instances and
+this host only.
+
+- On 12 generated facility, network-design and lot-sizing cases at 3 seconds,
+  `repair_backbone` matched `fix_and_optimize` on 5, was better on 3 and worse
+  on 4. Compare both on your model before choosing one
+  ([card](docs/agent-cards/neighbourhood.md#repair-a-feasible-site-arc-or-setup-backbone)).
 
 ## [0.39.0] - 2026-12-16
 

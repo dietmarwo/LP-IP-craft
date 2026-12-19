@@ -79,7 +79,7 @@ records both kinds of comparison.
 
 ## Repair a feasible site, arc or setup backbone
 
-The source checkout adds an opt-in Python helper. Supply the full original
+Since 0.40.0 the package has an opt-in Python helper, `repair_backbone`. Supply the full original
 linear MIP including flow conservation, capacity links and the original
 objective offset. Start with a feasible assignment from an open-site plan
 or a connected network. Group binary decisions by region, origin or period

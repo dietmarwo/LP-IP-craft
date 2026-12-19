@@ -49,6 +49,12 @@ problem, and a failed window says nothing about infeasibility. Every
 returned `x` passed `lp.evaluate` on the original model. On the generated
 benchmark it did not beat plain HiGHS at 10, 60 or 300 s, so compare it
 with a full-model solve at the same budget before relying on it.
+Since 0.40.0, `repair_backbone` starts from a feasible plan with binary
+opening decisions (sites, arcs, setups), closes costly ones in turn and
+reassigns the continuous flows, reopening neighbouring blocks up to `radius`.
+It stops after `max_slices` slices, which can be well before the deadline;
+`max_stale_slices=k` stops it after `k` slices without improvement. On 12
+generated cases it was better than `fix_and_optimize` on 3 and worse on 4.
 
 ## Structured binary kernels, session rows and decomposition (since 0.37.0)
 
