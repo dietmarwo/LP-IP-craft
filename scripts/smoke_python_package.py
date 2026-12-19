@@ -125,6 +125,23 @@ def main() -> None:
     assert repaired.status == "feasible" and repaired.objective == 9.0, repaired
     assert repaired.x is not None and evaluate(sites, repaired.x).feasible_candidate, repaired
     summary += f", backbone={repaired.objective}"
+
+    # Since 0.41.0: one-day perishable tree. Two regular packs cross the rebate threshold.
+    from lp_ip_craft import perishable
+
+    tree = {
+        "days": 1, "cold_capacity": 3, "regular_capacity": [2], "express_capacity": [1],
+        "express_days": 1, "express_fee": 2, "suppliers": [{"fee": 1, "threshold": 2, "rebate": 1}],
+        "items": [{"initial": [0, 0], "pack": 1, "volume": 1, "supplier": 0, "lead": 0, "minimum": 1,
+                   "regular": 3, "express": 5, "hold": 1, "expire": 2, "lost": 10}],
+        "demand": [[1], [2]],
+    }
+    # No order loses 1 + 2 units at 10. Two packs cost 2 * (3 - 1) + 1 on each of the two paths;
+    # the low-demand path holds one unit (1) and then discards it (2).
+    assert perishable.evaluate(tree, {"regular": [[0]], "express": [[0]], "objective_value": 30}) == 30
+    policy = perishable.solve(tree, time_limit=1.0, seed=0)
+    assert policy["objective_value"] == 13 and perishable.evaluate(tree, policy) == 13, policy
+    summary += f", perishable={policy['objective_value']}"
     print(f"lp-ip-craft {installed}: {summary}")
 
 
