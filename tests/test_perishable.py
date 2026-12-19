@@ -30,6 +30,76 @@ def test_age_buckets_fefo_and_terminal_expiry():
         perishable.evaluate(data, {**solution, "objective_value": 21})
 
 
+def test_starting_plan_is_copied_and_checked_with_no_search_time():
+    data = _instance(1, [_item()], [[2], [2]])
+    start = {"regular": ((1,),), "express": [[0]], "note": "from another solver"}
+    solution = perishable.solve(data, time_limit=0, starting_plan=start)
+    assert solution == {"regular": [[1]], "express": [[0]], "objective_value": 18}
+    solution["express"][0][0] = 1
+    assert start["express"] == [[0]]
+
+
+@pytest.mark.parametrize("start, message", [
+    ([], "must be a mapping"),
+    ({"regular": [], "express": [[0]]}, "regular must contain"),
+    ({"regular": [[True]], "express": [[0]]}, "must be an integer"),
+    ({"regular": [[3]], "express": [[0]]}, "order capacity"),
+    ({"regular": [[1]], "express": [[0]], "objective_value": 17}, "objective_value"),
+])
+def test_invalid_starting_plan_raises_even_with_no_search_time(start, message):
+    data = _instance(1, [_item()], [[2], [2]])
+    with pytest.raises(ValueError, match=message):
+        perishable.solve(data, time_limit=0, starting_plan=start)
+
+
+def test_search_can_improve_a_starting_plan(monkeypatch):
+    data = _instance(1, [_item()], [[2], [2]])
+    start = {"regular": [[1]], "express": [[0]]}
+    monkeypatch.setattr(perishable, "_exact", lambda *args: None)
+    solution = perishable.solve(data, starting_plan=start)
+    assert solution == {"regular": [[2]], "express": [[0]], "objective_value": 16}
+    assert perishable.evaluate(data, solution) == 16
+    assert start == {"regular": [[1]], "express": [[0]]}
+
+
+def test_search_failure_keeps_starting_plan_after_partial_edits(monkeypatch):
+    data = _instance(1, [_item()], [[2], [2]])
+    start = {"regular": [[1]], "express": [[0]], "objective_value": 18}
+    monkeypatch.setattr(perishable, "_exact", lambda *args: None)
+    attempted = []
+
+    def fail(plan, *_):
+        attempted.append(True)
+        plan.orders[0][0][0] = 99
+        raise RuntimeError("optional improvement failed")
+
+    monkeypatch.setattr(perishable, "_improve", fail)
+    solution = perishable.solve(data, starting_plan=start)
+    assert attempted == [True]
+    assert solution == start
+    assert perishable.evaluate(data, solution) == 18
+
+
+def test_search_failure_keeps_most_recent_checked_improvement(monkeypatch):
+    data = _instance(1, [_item()], [[2], [2]])
+    monkeypatch.setattr(perishable, "_exact", lambda *args: None)
+    attempted = []
+
+    def fail_on_restart(plan, random, variant):
+        attempted.append(variant)
+        if variant:
+            plan.orders[0][0][0] = 99
+            raise RuntimeError("optional restart failed")
+        plan.orders[0][0][0] = 2
+        plan.objective = 16
+
+    monkeypatch.setattr(perishable, "_improve", fail_on_restart)
+    solution = perishable.solve(data)
+    assert attempted == [0, 1]
+    assert solution == {"regular": [[2]], "express": [[0]], "objective_value": 16}
+    assert perishable.evaluate(data, solution) == 16
+
+
 def test_lead_time_and_branch_specific_orders():
     data = _instance(2, [_item(lead=1, lost=12, express=6)],
                      [[0], [0], [1], [1], [2], [2]])
@@ -166,6 +236,33 @@ def test_solve_matches_an_independent_replay(seed):
     plan = perishable.solve(data, time_limit=0.2, seed=seed)
     assert perishable.evaluate(data, plan) == plan["objective_value"] == _replay(data, plan)
     assert plan["objective_value"] <= baseline
+
+
+@pytest.mark.parametrize("seed", range(10, 18))
+def test_real_search_never_returns_worse_than_a_checked_start(seed):
+    # Restarts from the zero policy are often worse than a good start; the
+    # solver must only replace the start by a checked, strictly better plan.
+    import copy
+    import random
+
+    rng = random.Random(seed)
+    days, width = rng.randint(3, 5), rng.randint(2, 3)
+    items = [_item(initial=[rng.randint(0, 1) for _ in range(rng.randint(1, 3))],
+                   pack=rng.randint(1, 2), lead=rng.randint(0, 2), minimum=rng.randint(0, 2),
+                   regular=rng.randint(1, 5), express=rng.randint(5, 9),
+                   supplier=rng.randint(0, 1), lost=rng.randint(3, 12))
+             for _ in range(width)]
+    demand = [[rng.randint(0, 3) for _ in range(width)] for _ in range(2 * ((1 << days) - 1))]
+    data = _instance(days, items, demand, cold_capacity=12,
+                     regular_capacity=[rng.randint(2, 8) for _ in range(days)],
+                     express_capacity=[rng.randint(0, 3) for _ in range(days)],
+                     suppliers=[{"fee": rng.randint(0, 6), "threshold": rng.randint(1, 4),
+                                 "rebate": rng.randint(0, 2)} for _ in range(2)])
+    start = perishable.solve(data, time_limit=0.2, seed=seed + 100)
+    before = copy.deepcopy((data, start))
+    plan = perishable.solve(data, time_limit=0.2, seed=seed, starting_plan=start)
+    assert (data, start) == before
+    assert perishable.evaluate(data, plan) == plan["objective_value"] <= start["objective_value"]
 
 
 @pytest.mark.parametrize("change, message", [

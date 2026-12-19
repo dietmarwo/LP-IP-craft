@@ -222,9 +222,12 @@ def evaluate(instance, solution):
     a supplied objective_value that differs from the recomputed cost. This
     validates policy contents and accepts extra mapping keys.
     """
+    return _checked_orders(_Problem(instance), solution)[1]
+
+
+def _checked_orders(problem, solution):
     if not isinstance(solution, Mapping):
         raise ValueError("solution must be a mapping")
-    problem = _Problem(instance)
     orders = []
     for mode in ("regular", "express"):
         matrix = solution.get(mode)
@@ -234,14 +237,14 @@ def evaluate(instance, solution):
         for row in matrix:
             if not isinstance(row, (list, tuple)):
                 raise ValueError(f"{mode} rows must be sequences of integers")
-            rows.append(_vector(row, problem.width, mode))
+            rows.append(list(_vector(row, problem.width, mode)))
         orders.append(rows)
     objective = _evaluate(problem, orders)
     if "objective_value" in solution:
         supplied = solution["objective_value"]
         if type(supplied) is not int or supplied != objective:
             raise ValueError(f"objective_value must equal {objective}")
-    return objective
+    return orders, objective
 
 
 def _solution(orders, objective):
@@ -661,11 +664,17 @@ def _restart(problem, incumbent, variant, random):
     return orders
 
 
-def solve(instance, time_limit=1.0, seed=0):
+def solve(instance, time_limit=1.0, seed=0, *, starting_plan=None):
     """Return a checked order policy and integer total path cost.
 
-    The time limit is cooperative. Parsing and checking the zero-order
-    fallback and the final candidate can extend the elapsed time.
+    An optional starting_plan follows the evaluate format. It is checked
+    even at time_limit=0. An invalid plan raises ValueError. The returned
+    policy is no more expensive than the starting plan, or the zero-order
+    policy when no start is provided. Optional search failures retain the
+    last checked incumbent.
+
+    The time limit is cooperative. Parsing and checking policies can
+    extend the elapsed time.
     """
     if isinstance(time_limit, bool) or not isinstance(time_limit, (int, float)):
         raise TypeError("time_limit must be a number of seconds")
@@ -675,8 +684,11 @@ def solve(instance, time_limit=1.0, seed=0):
     problem = _Problem(instance)
     if problem.unbounded:
         raise ValueError("zero-volume item has a negative rebated price")
-    orders = _zero(problem)
-    objective = _evaluate(problem, orders)
+    if starting_plan is None:
+        best_orders = _zero(problem)
+        best_cost = _evaluate(problem, best_orders)
+    else:
+        best_orders, best_cost = _checked_orders(problem, starting_plan)
     # Each accepted candidate is rechecked with a full, uninterruptible
     # simulation; keep room for one such check before the limit.
     check = monotonic() - start
@@ -684,39 +696,52 @@ def solve(instance, time_limit=1.0, seed=0):
                   1.2 * check)
     deadline = start + time_limit - reserve
     if not problem.nodes or not problem.width or monotonic() >= deadline:
-        return _solution(orders, objective)
+        return _solution(best_orders, best_cost)
     random = Random(seed)
 
-    if problem.nodes <= 15 and problem.width <= 5:
-        exact = _exact(problem, min(deadline, start + time_limit * 0.3))
-        if exact is not None:
-            try:
-                return _solution(exact, _evaluate(problem, exact))
-            except ValueError:
-                pass
+    # Only this optional search is guarded. Instance and starting-plan
+    # validation above remain visible to callers.
+    try:
+        if problem.nodes <= 15 and problem.width <= 5:
+            exact = _exact(problem, min(deadline, start + time_limit * 0.3))
+            if exact is not None:
+                try:
+                    exact_cost = _evaluate(problem, exact)
+                except ValueError:
+                    pass
+                else:
+                    if exact_cost <= best_cost:
+                        return _solution(exact, exact_cost)
 
-    best_orders, best_cost = _zero(problem), objective
-    startup = monotonic() - start
-    for variant in range(12):
-        remaining = deadline - monotonic()
-        if remaining <= 0 or (variant and remaining < max(0.02, 2 * startup)):
-            break
-        if variant:
-            orders = _restart(problem, best_orders, variant, random)
+        startup = monotonic() - start
+        for variant in range(12):
+            remaining = deadline - monotonic()
+            if remaining <= 0 or (variant and remaining < max(0.02, 2 * startup)):
+                break
+            if variant:
+                orders = _restart(problem, best_orders, variant, random)
+                try:
+                    objective = _evaluate(problem, orders)
+                except ValueError:
+                    continue
+            else:
+                # The local search mutates orders. Keep its working copy
+                # separate from the checked fallback.
+                orders = [[row.copy() for row in matrix] for matrix in best_orders]
+                objective = best_cost
             try:
-                objective = _evaluate(problem, orders)
-            except ValueError:
-                continue
-        try:
-            plan = _Incumbent(problem, orders, objective, deadline)
-        except _SearchLimit:
-            break
-        _improve(plan, random, variant)
-        if plan.objective < best_cost:
-            try:
-                checked = _evaluate(problem, orders)
-            except ValueError:
-                continue
-            if checked == plan.objective:
-                best_orders, best_cost = orders, checked
+                plan = _Incumbent(problem, orders, objective, deadline)
+            except _SearchLimit:
+                break
+            _improve(plan, random, variant)
+            if plan.objective < best_cost:
+                try:
+                    checked = _evaluate(problem, orders)
+                except ValueError:
+                    continue
+                if checked == plan.objective:
+                    best_orders, best_cost = orders, checked
+    except Exception:
+        # A failed improvement cannot invalidate a previously checked policy.
+        pass
     return _solution(best_orders, best_cost)
