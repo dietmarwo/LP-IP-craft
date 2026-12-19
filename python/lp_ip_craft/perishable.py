@@ -49,8 +49,33 @@ class _Supplier:
     rebate: int
 
 
+_INSTANCE_KEYS = ("days", "cold_capacity", "regular_capacity", "express_capacity",
+                  "express_days", "express_fee", "suppliers", "items", "demand")
+_SUPPLIER_KEYS = ("fee", "threshold", "rebate")
+_ITEM_KEYS = ("initial", "pack", "volume", "supplier", "lead", "minimum",
+              "regular", "express", "hold", "expire", "lost")
+
+
+def _record(value, keys, name):
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{name} must be a mapping")
+    missing = [key for key in keys if key not in value]
+    if missing:
+        raise ValueError(f"{name} is missing {', '.join(missing)}")
+    return value
+
+
+def _rows(values, name):
+    if isinstance(values, (str, bytes)) or not hasattr(values, "__len__"):
+        raise ValueError(f"{name} must be a sequence")
+    return values
+
+
 class _Problem:
     def __init__(self, data):
+        data = _record(data, _INSTANCE_KEYS, "instance")
+        for name in ("regular_capacity", "express_capacity", "suppliers", "items", "demand"):
+            _rows(data[name], name)
         self.days = _integer(data["days"], "days")
         self.nodes = (1 << self.days) - 1
         self.first_final = self.nodes // 2
@@ -59,12 +84,14 @@ class _Problem:
         self.express_fee = _integer(data["express_fee"], "express_fee")
         self.caps = tuple(_vector(data[name], self.days, name)
                           for name in ("regular_capacity", "express_capacity"))
-        self.suppliers = tuple(_Supplier(*(_integer(s[key], key) for key in
-                                           ("fee", "threshold", "rebate")))
-                               for s in data["suppliers"])
+        self.suppliers = tuple(_Supplier(*(_integer(s[key], key) for key in _SUPPLIER_KEYS))
+                               for s in (_record(s, _SUPPLIER_KEYS, "supplier")
+                                         for s in data["suppliers"]))
         items = []
+        self.unbounded = False
         for row in data["items"]:
-            initial = tuple(row["initial"])
+            row = _record(row, _ITEM_KEYS, "item")
+            initial = tuple(_rows(row["initial"], "initial"))
             if not initial:
                 raise ValueError("initial must contain at least one age bucket")
             item = _Item(_vector(initial, len(initial), "initial"),
@@ -75,13 +102,15 @@ class _Problem:
             if item.supplier >= len(self.suppliers):
                 raise ValueError("unknown supplier")
             if not item.volume and item.regular < self.suppliers[item.supplier].rebate:
-                raise ValueError("zero-volume item has a negative rebated price")
+                # Well defined for evaluate; solve rejects it (unbounded rebate).
+                self.unbounded = True
             items.append(item)
         self.items = tuple(items)
         self.width = len(items)
         if len(data["demand"]) != 2 * self.nodes:
             raise ValueError("demand must have two rows per decision node")
-        self.demand = tuple(_vector(d, self.width, "demand") for d in data["demand"])
+        self.demand = tuple(_vector(_rows(d, "demand"), self.width, "demand")
+                            for d in data["demand"])
         self.groups = [[] for _ in self.suppliers]
         for i, item in enumerate(items):
             self.groups[item.supplier].append(i)
@@ -638,14 +667,22 @@ def solve(instance, time_limit=1.0, seed=0):
     The time limit is cooperative. Parsing and checking the zero-order
     fallback and the final candidate can extend the elapsed time.
     """
+    if isinstance(time_limit, bool) or not isinstance(time_limit, (int, float)):
+        raise TypeError("time_limit must be a number of seconds")
     if not isfinite(time_limit) or time_limit < 0:
         raise ValueError("time_limit must be finite and nonnegative")
     start = monotonic()
     problem = _Problem(instance)
-    reserve = min(0.1, 0.02 * time_limit) if problem.nodes * problem.width >= 100 else 0.0
-    deadline = start + time_limit - reserve
+    if problem.unbounded:
+        raise ValueError("zero-volume item has a negative rebated price")
     orders = _zero(problem)
     objective = _evaluate(problem, orders)
+    # Each accepted candidate is rechecked with a full, uninterruptible
+    # simulation; keep room for one such check before the limit.
+    check = monotonic() - start
+    reserve = max(min(0.1, 0.02 * time_limit) if problem.nodes * problem.width >= 100 else 0.0,
+                  1.2 * check)
+    deadline = start + time_limit - reserve
     if not problem.nodes or not problem.width or monotonic() >= deadline:
         return _solution(orders, objective)
     random = Random(seed)
@@ -653,7 +690,10 @@ def solve(instance, time_limit=1.0, seed=0):
     if problem.nodes <= 15 and problem.width <= 5:
         exact = _exact(problem, min(deadline, start + time_limit * 0.3))
         if exact is not None:
-            return _solution(exact, _evaluate(problem, exact))
+            try:
+                return _solution(exact, _evaluate(problem, exact))
+            except ValueError:
+                pass
 
     best_orders, best_cost = _zero(problem), objective
     startup = monotonic() - start

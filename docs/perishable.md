@@ -40,15 +40,17 @@ weight.
 | `cold_capacity` | Volume limit on morning inventory at each node, including arrivals. |
 | `express_days`, `express_fee` | Maximum number of express ordering days per path, and fee for each node with an express order. |
 | `suppliers` | Each entry defines an activation `fee` for a positive regular order and a per-pack `rebate` on all regular packs once their total reaches `threshold`. |
-| `items[].initial` | On-hand units by remaining shelf life, from earliest to latest expiry. The length is the number of age buckets. |
+| `items[].initial` | On-hand units by remaining shelf life, from earliest to latest expiry: `initial[k]` can be sold on days `0..k` and expires after the sales of day `k`. The length `L` is the shelf life: units received on day `d` can be sold on days `d..d+L-1`. |
 | `items[].pack`, `items[].volume` | Units per pack and volume per unit. |
 | `items[].supplier`, `items[].lead`, `items[].minimum` | Zero-based supplier index, regular delivery delay in days, and minimum nonzero regular order in packs. A regular order must arrive within the horizon. A delay of zero means same-day delivery. |
 | `items[].regular`, `items[].express` | Purchase costs per pack. Express deliveries arrive the same day. |
-| `items[].hold`, `items[].expire`, `items[].lost` | Per-unit costs for carryable stock remaining after demand, units expiring, and unmet demand. On the terminal day all remaining stock also expires. |
+| `items[].hold`, `items[].expire`, `items[].lost` | Per-unit costs for carryable stock remaining after demand, units expiring, and unmet demand. On the terminal day the remaining stock pays the holding cost and then also expires. |
 
-Use nonnegative integers for quantities, capacities and costs, and a positive
-pack size. Zero-volume items are supported when the regular price covers any
-per-pack rebate.
+Use nonnegative Python integers for quantities, capacities and costs (not
+`bool`, floats or NumPy scalars), and a positive pack size. Malformed input
+raises `ValueError` naming the field. Zero-volume items are supported by
+`solve` only when the regular price covers any per-pack rebate; `evaluate`
+accepts them either way.
 
 The result is a dictionary containing `regular`, `express`, and
 `objective_value`. Both order matrices have one row per decision node and
@@ -77,5 +79,13 @@ joint changes to a supplier's regular order, which can cross fee and rebate
 thresholds. With time remaining, the search explores different visiting
 orders and rebuilds selected orders, including express decisions and supplier
 bundles. The solver checks the returned candidate and provides no bound or
-optimality status. The time limit is in seconds and cooperative. Input
-preparation and full policy checks can extend elapsed time.
+optimality status, and it does not accept a starting policy: keep your own
+incumbent and compare it with the returned `objective_value`. The time limit
+is in seconds and cooperative. Input preparation and the first full policy
+check cannot be interrupted; their cost grows with `2**days` times the number
+of items (about 0.1 s at 12 days and 1.5 s at 16 days with ten items in
+CPython), so a hard deadline still needs an outer supervisor. Searches that
+stop before the limit return early; the result does not report why.
+
+The module is not imported by `import lp_ip_craft`; use
+`from lp_ip_craft import perishable`.

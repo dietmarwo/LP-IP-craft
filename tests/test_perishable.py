@@ -74,3 +74,107 @@ def test_order_counts_must_be_nonnegative_integers(quantity):
     data = _instance(1, [_item()], [[0], [0]])
     with pytest.raises(ValueError, match="integer"):
         perishable.evaluate(data, {"regular": [[quantity]], "express": [[0]]})
+
+
+def test_regular_minimum_and_order_capacities_are_checked():
+    data = _instance(2, [_item(minimum=2)], [[0]] * 6, regular_capacity=[2, 1],
+                     express_capacity=[1, 1], cold_capacity=9)
+    zero = [[0], [0], [0]]
+    with pytest.raises(ValueError, match="illegal regular order"):
+        perishable.evaluate(data, {"regular": [[1], [0], [0]], "express": zero})
+    with pytest.raises(ValueError, match="order capacity"):
+        perishable.evaluate(data, {"regular": [[3], [0], [0]], "express": zero})
+    with pytest.raises(ValueError, match="order capacity"):
+        perishable.evaluate(data, {"regular": zero, "express": [[2], [0], [0]]})
+    assert perishable.evaluate(data, {"regular": [[2], [0], [0]], "express": zero}) > 0
+
+
+def test_rebate_needs_the_supplier_threshold():
+    # One pack: fee only. Two packs of two items: fee minus a rebate on both.
+    data = _instance(1, [_item(), _item()], [[0, 0], [0, 0]], cold_capacity=9,
+                     suppliers=[{"fee": 7, "threshold": 2, "rebate": 3}])
+    one = perishable.evaluate(data, {"regular": [[1, 0]], "express": [[0, 0]]})
+    two = perishable.evaluate(data, {"regular": [[1, 1]], "express": [[0, 0]]})
+    # Each leaf: purchase 4 (+4), fee 7, rebate -6 on two packs; one unit
+    # (two units) held and expired at 1 + 5 per unit.
+    assert one == 2 * (4 + 7 + 6)
+    assert two == 2 * (8 + 7 - 6 + 12)
+
+
+def _replay(data, plan):
+    """Independent path-by-path replay with absolute expiry days."""
+    days, items = data["days"], data["items"]
+    total = 0
+    for leaf in range(1 << days):
+        lots = [{age: units for age, units in enumerate(it["initial"])} for it in items]
+        arriving, node, express_days = {}, 0, 0
+        for day in range(days):
+            regular, express = plan["regular"][node], plan["express"][node]
+            packs = {}
+            for j, it in enumerate(items):
+                total += regular[j] * it["regular"] + express[j] * it["express"]
+                if regular[j]:
+                    key = (day + it["lead"], j)
+                    arriving[key] = arriving.get(key, 0) + regular[j] * it["pack"]
+                    packs[it["supplier"]] = packs.get(it["supplier"], 0) + regular[j]
+            for s, count in packs.items():
+                terms = data["suppliers"][s]
+                total += terms["fee"] - (count * terms["rebate"] if count >= terms["threshold"] else 0)
+            if any(express):
+                total += data["express_fee"]
+                express_days += 1
+            assert express_days <= data["express_days"]
+            bit = (leaf >> (days - 1 - day)) & 1
+            for j, it in enumerate(items):
+                fresh = arriving.pop((day, j), 0) + express[j] * it["pack"]
+                end = day + len(it["initial"]) - 1
+                lots[j][end] = lots[j].get(end, 0) + fresh
+            assert sum(sum(l.values()) * it["volume"] for l, it in zip(lots, items)) <= data["cold_capacity"]
+            for j, it in enumerate(items):
+                need = data["demand"][2 * node + bit][j]
+                for end in sorted(lots[j]):
+                    sold = min(need, lots[j][end])
+                    need -= sold
+                    lots[j][end] -= sold
+                total += need * it["lost"] + lots[j].pop(day, 0) * it["expire"]
+                left = sum(lots[j].values())
+                total += left * (it["hold"] + (it["expire"] if day == days - 1 else 0))
+            node = 2 * node + bit + 1
+    return total
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_solve_matches_an_independent_replay(seed):
+    import random
+
+    rng = random.Random(seed)
+    days, width = rng.randint(1, 4), rng.randint(1, 3)
+    items = [_item(initial=[rng.randint(0, 1) for _ in range(rng.randint(1, 3))],
+                   pack=rng.randint(1, 2), lead=rng.randint(0, 2), minimum=rng.randint(0, 2),
+                   regular=rng.randint(1, 5), express=rng.randint(5, 9),
+                   supplier=rng.randint(0, 1), lost=rng.randint(3, 12))
+             for _ in range(width)]
+    demand = [[rng.randint(0, 3) for _ in range(width)] for _ in range(2 * ((1 << days) - 1))]
+    data = _instance(days, items, demand, cold_capacity=12,
+                     regular_capacity=[rng.randint(2, 8) for _ in range(days)],
+                     express_capacity=[rng.randint(0, 3) for _ in range(days)],
+                     suppliers=[{"fee": rng.randint(0, 6), "threshold": rng.randint(1, 4),
+                                 "rebate": rng.randint(0, 2)} for _ in range(2)])
+    zero = [[0] * width for _ in range((1 << days) - 1)]
+    baseline = perishable.evaluate(data, {"regular": zero, "express": zero})
+    assert baseline == _replay(data, {"regular": zero, "express": zero})
+    plan = perishable.solve(data, time_limit=0.2, seed=seed)
+    assert perishable.evaluate(data, plan) == plan["objective_value"] == _replay(data, plan)
+    assert plan["objective_value"] <= baseline
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda d: d.pop("days"), "missing days"),
+    (lambda d: d["items"][0].pop("lost"), "missing lost"),
+    (lambda d: d.__setitem__("demand", 3), "demand must be a sequence"),
+])
+def test_malformed_instances_raise_value_error(change, message):
+    data = _instance(1, [_item()], [[0], [0]])
+    change(data)
+    with pytest.raises(ValueError, match=message):
+        perishable.solve(data, time_limit=0)
