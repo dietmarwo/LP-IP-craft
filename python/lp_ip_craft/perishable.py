@@ -681,7 +681,6 @@ def solve(instance, time_limit=1.0, seed=0, *, starting_plan=None):
     if not isfinite(time_limit) or time_limit < 0:
         raise ValueError("time_limit must be finite and nonnegative")
     start = monotonic()
-    random = Random(seed)
     problem = _Problem(instance)
     if problem.unbounded:
         raise ValueError("zero-volume item has a negative rebated price")
@@ -698,6 +697,7 @@ def solve(instance, time_limit=1.0, seed=0, *, starting_plan=None):
     deadline = start + time_limit - reserve
     if not problem.nodes or not problem.width or monotonic() >= deadline:
         return _solution(best_orders, best_cost)
+    random = Random(seed)
 
     # Only this optional search is guarded. Instance and starting-plan
     # validation above remain visible to callers.

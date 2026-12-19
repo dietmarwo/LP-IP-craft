@@ -238,6 +238,33 @@ def test_solve_matches_an_independent_replay(seed):
     assert plan["objective_value"] <= baseline
 
 
+@pytest.mark.parametrize("seed", range(10, 18))
+def test_real_search_never_returns_worse_than_a_checked_start(seed):
+    # Restarts from the zero policy are often worse than a good start; the
+    # solver must only replace the start by a checked, strictly better plan.
+    import copy
+    import random
+
+    rng = random.Random(seed)
+    days, width = rng.randint(3, 5), rng.randint(2, 3)
+    items = [_item(initial=[rng.randint(0, 1) for _ in range(rng.randint(1, 3))],
+                   pack=rng.randint(1, 2), lead=rng.randint(0, 2), minimum=rng.randint(0, 2),
+                   regular=rng.randint(1, 5), express=rng.randint(5, 9),
+                   supplier=rng.randint(0, 1), lost=rng.randint(3, 12))
+             for _ in range(width)]
+    demand = [[rng.randint(0, 3) for _ in range(width)] for _ in range(2 * ((1 << days) - 1))]
+    data = _instance(days, items, demand, cold_capacity=12,
+                     regular_capacity=[rng.randint(2, 8) for _ in range(days)],
+                     express_capacity=[rng.randint(0, 3) for _ in range(days)],
+                     suppliers=[{"fee": rng.randint(0, 6), "threshold": rng.randint(1, 4),
+                                 "rebate": rng.randint(0, 2)} for _ in range(2)])
+    start = perishable.solve(data, time_limit=0.2, seed=seed + 100)
+    before = copy.deepcopy((data, start))
+    plan = perishable.solve(data, time_limit=0.2, seed=seed, starting_plan=start)
+    assert (data, start) == before
+    assert perishable.evaluate(data, plan) == plan["objective_value"] <= start["objective_value"]
+
+
 @pytest.mark.parametrize("change, message", [
     (lambda d: d.pop("days"), "missing days"),
     (lambda d: d["items"][0].pop("lost"), "missing lost"),

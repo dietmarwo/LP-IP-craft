@@ -66,11 +66,13 @@ perishable`. The instance is a dictionary with a complete binary demand tree
 capacities. `evaluate(instance, policy)` replays the regular and express order
 matrices on every path and returns the exact integer cost, or raises
 `ValueError` on an illegal order. `solve(instance, time_limit, seed,
-starting_plan=plan)` accepts an optional evaluate-format policy and returns
+starting_plan=plan)` (keyword added after 0.41.0, unreleased; 0.41.0 has no
+starting policy) accepts an optional evaluate-format policy and returns
 a checked policy with `objective_value` no higher than the initial cost. It
 retains the best checked policy if an optional improvement fails. It gives
 no bound or stop reason and can stop before its limit. Use an outer deadline
-when needed because preparation and full checks cannot be interrupted.
+when needed because preparation and full checks cannot be interrupted;
+the call can overrun `time_limit` by about one `evaluate` call.
 
 ## Structured binary kernels, session rows and decomposition (since 0.37.0)
 

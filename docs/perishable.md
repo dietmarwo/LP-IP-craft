@@ -68,12 +68,13 @@ mismatches. Extra keys in the policy mapping are allowed.
 
 ## Search limits
 
-The solver first checks the zero-order policy or the policy passed via
-`starting_plan`. The start uses the same format as `evaluate`. Include both
-order matrices, and optionally include their `objective_value`. The solver
-raises `ValueError` for an invalid start even when `time_limit=0`, and it never
-mutates the caller's plan. An instance with initial stock above cold capacity
-has no feasible policy and also raises `ValueError`.
+The solver first checks the zero-order policy or the policy passed via the
+keyword-only `starting_plan` (added after 0.41.0, not yet released; 0.41.0
+raises `TypeError` for it). The start uses the same format as `evaluate`.
+Include both order matrices, and optionally include their `objective_value`.
+The solver raises `ValueError` for an invalid start even when `time_limit=0`,
+and it never mutates the caller's plan. An instance with initial stock above
+cold capacity has no feasible policy and also raises `ValueError`.
 
 ```python
 improved = perishable.solve(instance, time_limit=1.0, seed=1, starting_plan=plan)
@@ -91,10 +92,17 @@ or an optional improvement step fails. At `time_limit=0` it returns the
 checked initial policy. It provides no bound or optimality status.
 
 The time limit is in seconds and cooperative. Input preparation and full
-policy checks cannot be interrupted. Their cost grows with `2**days` times
-the number of items (about 0.1 s at 12 days and 1.5 s at 16 days with ten
-items in CPython), so use an outer supervisor for a hard deadline. Searches
-can return early. The result does not report a stop reason.
+policy checks cannot be interrupted. Their cost grows with `2**days` times the
+number of items (about 0.1 s at 12 days and 1.5 s at 16 days with ten items in
+CPython), so use an outer supervisor for a hard deadline. The solver keeps 1.2
+times its first check as a reserve for the final check of an improved policy,
+but that check can take longer, and a call with a limit shorter than
+preparation plus the first check ends only after both. Expect overruns of up
+to about one `evaluate` call on the instance, more on a loaded machine, and
+reserve that much outer time (in one review run on a shared two-core machine,
+11 days and ten items: about 50 ms per check, worst overrun 52 ms at
+`time_limit=0.2` and 81 ms at `time_limit=0.05`). Searches can return early.
+The result does not report a stop reason.
 
 The module is not imported by `import lp_ip_craft`; use
 `from lp_ip_craft import perishable`.
