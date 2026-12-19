@@ -56,6 +56,21 @@ It stops after `max_slices` slices, which can be well before the deadline;
 `max_stale_slices=k` stops it after `k` slices without improvement. On 12
 generated cases it was better than `fix_and_optimize` on 3 and worse on 4.
 
+## Perishable inventory on a scenario tree (since 0.41.0)
+
+Read [the guide](docs/perishable.md) first. `lp_ip_craft.perishable` is an
+opt-in, pure-Python module; import it with `from lp_ip_craft import
+perishable`. The instance is a dictionary with a complete binary demand tree
+(`days`, `demand`), item records (shelf life from `initial`, `pack`, `lead`,
+`minimum`, prices and costs), supplier fees and rebates, and daily and cold
+capacities. `evaluate(instance, policy)` replays the regular and express order
+matrices on every path and returns the exact integer cost, or raises
+`ValueError` on an illegal order. `solve(instance, time_limit, seed)` returns
+a checked policy with `objective_value`. It is a heuristic above tiny trees:
+it gives no bound and no stop reason, takes no starting policy and can stop
+before its limit. Keep your own incumbent, compare costs, and keep an outer
+deadline, because preparation and the first check cannot be interrupted.
+
 ## Structured binary kernels, session rows and decomposition (since 0.37.0)
 
 Read [Structured binary kernels and decomposition helpers](docs/kernels.md)

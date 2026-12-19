@@ -46,9 +46,11 @@ and iteration limits, and rejects unknown names. `solve_batch` solves
 independent models with up to 16 workers. `evaluate` and `lp_residuals`
 check points and duals from any solver.
 
-The opt-in `lp_ip_craft.perishable` module builds and checks contingent
-replenishment policies with shelf lives, delivery delays and supplier rebates.
-See the [perishable inventory guide](https://github.com/dietmarwo/LP-IP-craft/blob/main/docs/perishable.md).
+Since 0.41.0, the opt-in `lp_ip_craft.perishable` module builds and checks
+contingent replenishment policies on a demand scenario tree, with shelf lives,
+delivery delays and supplier rebates. Import it explicitly with
+`from lp_ip_craft import perishable`. See the
+[perishable inventory guide](https://github.com/dietmarwo/LP-IP-craft/blob/main/docs/perishable.md).
 
 Since 0.36.0, `LpSession` keeps the simplex state across revision-checked
 edits of a continuous LP, and `solve_partition` returns checked

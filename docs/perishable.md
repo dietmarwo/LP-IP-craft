@@ -1,7 +1,7 @@
 # Perishable inventory on a scenario tree
 
-The opt-in Python module `lp_ip_craft.perishable` builds contingent regular and
-express replenishment orders for perishable items. It uses integer simulation
+The opt-in Python module `lp_ip_craft.perishable`, new in 0.41.0, builds
+contingent regular and express replenishment orders for perishable items. It uses integer simulation
 and search with the Python standard library.
 
 ```python

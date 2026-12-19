@@ -13,8 +13,39 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-19
+
+One opt-in, pure-Python module for perishable inventory on a demand scenario
+tree. The Rust crates and the native solver are unchanged apart from the
+version; existing calls give the same results as 0.40.0.
+
+### Added
+
 - Add `lp_ip_craft.perishable` for checked scenario-tree replenishment with
   shelf lives, delivery delays, pathwise capacities and supplier rebates.
+  `evaluate` replays a contingent order policy on every path and returns its
+  exact integer cost; `solve` enumerates small trees and searches larger ones
+  from the zero-order policy. It needs no solver package. See
+  [the guide](docs/perishable.md).
+
+### Results
+
+Review measurements on generated instances. They describe these instances and
+this host only.
+
+- `evaluate` agreed with a separate path-by-path evaluator on 12,800 random
+  policies, 3,361 of them feasible.
+- `solve` matched exhaustive enumeration on 100 of 100 tiny instances. In 399
+  random runs every returned policy passed both evaluators and none was worse
+  than the zero-order policy.
+
+### Known limits
+
+- The result is a heuristic policy without a bound or a stop reason, and
+  `solve` takes no starting policy. The search can stop well before its limit.
+- The time limit is cooperative. Input preparation and the first full check
+  cannot be interrupted and grow with `2**days` times the number of items:
+  about 1.5 s at 16 days with ten items, where memory reaches about 170 MB.
 
 ## [0.40.0] - 2026-12-18
 
