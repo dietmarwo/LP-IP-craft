@@ -110,6 +110,21 @@ def main() -> None:
     clique = solve_selection(triangle, limits=SelectionLimits(time_limit_seconds=None, max_work=100_000))
     assert clique.objective == 3.0 and sorted(clique.selected_ids) == [0, 1, 2], clique
     summary += f", colours={coloured.objective}, clique={clique.objective}"
+
+    # Since 0.40.0: close the costly site of a feasible two-site plan.
+    inf = float("inf")
+    sites = Model(sense="minimize", objective=[10.0, 2.0, 0.0, 0.0], objective_offset=7.0,
+                  lower=[0.0] * 4, upper=[1.0] * 4, kinds=["binary", "binary", "continuous", "continuous"],
+                  row_lower=[-inf, -inf, 1.0], row_upper=[0.0, 0.0, 1.0],
+                  indptr=[0, 2, 4, 6], indices=[0, 2, 1, 3, 2, 3], values=[-1.0, 1.0, -1.0, 1.0, 1.0, 1.0])
+    repaired = neighbourhood.repair_backbone(
+        sites, neighbourhood.Blocks(sites, [(0,), (1,)]), start=(1, 0, 1, 0), backend="native",
+        deadline=time.monotonic() + 5.0, radius=1,
+    )
+    # Site 0 alone cannot close; with its neighbour released, site 1 serves the demand for 7 + 2.
+    assert repaired.status == "feasible" and repaired.objective == 9.0, repaired
+    assert repaired.x is not None and evaluate(sites, repaired.x).feasible_candidate, repaired
+    summary += f", backbone={repaired.objective}"
     print(f"lp-ip-craft {installed}: {summary}")
 
 
