@@ -11,6 +11,7 @@
 - [Rust crate: model and checks](crates/core/README.md)
 - [Rust crate: native solver](crates/native/README.md)
 - [Python package](python/README.md)
+- [Perishable inventory on a scenario tree](docs/perishable.md)
 - [Conservative dual bounds](docs/safe-dual-bounds.md)
 - [Dependencies](docs/dependencies.md)
 - [Optional structure-aware starts](tools/structure-primal/README.md)
