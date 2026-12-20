@@ -190,3 +190,70 @@ def test_standalone_scalar_module_retains_python_fallback():
     plan = {"regular": [[1]], "express": [[0]]}
     assert module["_native"] is None
     assert module["evaluate_batch"](data, [plan]) == [perishable.evaluate(data, plan)]
+
+
+def test_python_sparse_replay_rejects_out_of_range_edits(monkeypatch):
+    monkeypatch.setattr(_native, "_PerishableBatch", None, raising=False)
+    data = _instance(2, [_item()], [[1]] * 6)
+    problem = perishable._Problem(data)
+    replay = perishable._BatchReplay(problem)
+    assert replay.native is None
+    base = perishable._zero(problem)
+    candidates = [[(0, -1, 0, 1)], [(0, 3, 0, 1)], [(1, 0, -1, 1)], [(2, 0, 0, 1)],
+                  [(0, 0, 0, -1)], [(1, 2, 0, 1)]]
+    changed = perishable._zero(problem)
+    changed[1][2][0] = 1
+    expected = perishable.evaluate(data, {"regular": changed[0], "express": changed[1]})
+    assert replay.evaluate_replacements(base, candidates) == [None] * 5 + [expected]
+
+
+def test_native_and_scalar_replay_agree_on_feasibility_of_generated_policies():
+    # Native results are trusted for both costs and rejections when infeasible
+    # policies are allowed, so every rule must match scalar replay.
+    rng = Random(90210)
+    checked = rejected = 0
+    for _ in range(40):
+        days = rng.randint(1, 3)
+        nodes = (1 << days) - 1
+        items = [_item(initial=[rng.randrange(3) for _ in range(rng.randint(1, 3))],
+                       pack=rng.randint(1, 2), volume=rng.randint(0, 2),
+                       supplier=rng.randrange(2), lead=rng.randint(0, days),
+                       minimum=rng.randint(0, 3), lost=rng.randint(0, 9))
+                 for _ in range(rng.randint(1, 3))]
+        data = _instance(days, items, [[rng.randrange(4) for _ in items] for _ in range(2 * nodes)],
+                         cold_capacity=rng.randint(2, 12),
+                         regular_capacity=[rng.randint(2, 8) for _ in range(days)],
+                         express_capacity=[rng.randint(1, 6) for _ in range(days)],
+                         express_days=rng.randint(0, 2),
+                         suppliers=[{"fee": rng.randrange(4), "threshold": rng.randrange(4),
+                                     "rebate": rng.randrange(6)} for _ in range(2)])
+        policies = [{"regular": [[rng.choice((0, 0, 1, 2, 3)) for _ in items] for _ in range(nodes)],
+                     "express": [[rng.choice((0, 0, 0, 1)) for _ in items] for _ in range(nodes)]}
+                    for _ in range(12)]
+        expected = []
+        for policy in policies:
+            try:
+                expected.append(perishable.evaluate(data, policy))
+            except ValueError:
+                expected.append(None)
+        replay = perishable._BatchReplay(perishable._Problem(data))
+        assert replay.native is not None
+        assert replay.evaluate(policies, workers=2, allow_infeasible=True) == expected
+        checked += len(policies)
+        rejected += expected.count(None)
+    assert 0 < rejected < checked
+
+
+def test_native_overflow_retries_in_python_for_every_batch_path():
+    u64_max = (1 << 64) - 1
+    data = _instance(1, [_item(volume=0, regular=0, expire=0, hold=0)], [[0], [0]],
+                     suppliers=[{"fee": 0, "threshold": 2, "rebate": u64_max}])
+    policies = [{"regular": [[q]], "express": [[0]]} for q in (u64_max, 2)]
+    expected = [perishable.evaluate(data, policy) for policy in policies]
+    assert expected[0] < -(1 << 127)
+    replay = perishable._BatchReplay(perishable._Problem(data))
+    assert replay.native is not None
+    assert replay.evaluate(policies, workers=2, allow_infeasible=True) == expected
+    base = perishable._zero(replay.problem)
+    assert replay.evaluate_replacements(base, [[(0, 0, 0, u64_max)], [(0, 0, 0, 2)]],
+                                        workers=2) == expected
