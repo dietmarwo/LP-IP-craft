@@ -133,8 +133,9 @@ callback with the same formats as `solve`. When `model` is omitted, it builds
 the full formulation for this instance. Supply a compatible model from
 `perishable_lp.build` to reuse a build or choose the aggregated formulation.
 The LP construction needs positive item volumes. A budget exhausted before
-rounding, an unavailable backend, or a failed solve can leave the checked
-fallback in `LPStartResult.plan`.
+rounding, an unavailable backend, data outside the LP's exact binary64
+integer range, or a failed solve can leave the checked fallback in
+`LPStartResult.plan`, with the reason in `build_error` or the solve entry.
 
 `LPStartResult` reports time spent building the model and a timing entry per
 LP call. Each entry records the requested solver time, effective HiGHS time

@@ -71,6 +71,8 @@ def test_exhaustive_tiny_trees_bound_and_cost_embedding(highs):
             result = model.solve(5, method="dual")
             assert result.status == "optimal" and result.bound <= best_plan["objective_value"]
             assert result.bound == pytest.approx(result.objective)
+        stages = perishable_lp.build_stages(data).solve(5, method="dual")
+        assert stages.status == "optimal" and stages.bound <= best_plan["objective_value"]
 
 
 def test_fixing_activity_and_using_checked_mip_start(highs):
@@ -151,3 +153,20 @@ def test_stage_projection_per_item_branch_order_and_quota(highs):
     a, b = (perishable_lp.build_stages(tree).solve(5) for tree in (base, changed))
     assert a.status == b.status == "optimal"
     assert a.objective == pytest.approx(b.objective)
+
+
+def test_reported_bound_is_the_certified_value_not_the_solver_objective(highs, monkeypatch):
+    from types import SimpleNamespace
+
+    real, certified = perishable_lp.safe_dual_bound, []
+
+    def shifted(model, duals):
+        certified.append(real(model, duals).bound - 0.5)
+        return SimpleNamespace(bound=certified[-1])
+
+    monkeypatch.setattr(perishable_lp, "safe_dual_bound", shifted)
+    data = _tree(2, [_item(initial=[1, 0])], [[1], [2], [0], [1], [2], [1]])
+    for model in (perishable_lp.build(data), perishable_lp.build_stages(data)):
+        result = model.solve(5, method="dual")
+        assert result.status == "optimal"
+        assert result.bound == certified[-1] < result.objective

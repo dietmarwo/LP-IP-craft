@@ -133,6 +133,15 @@ def test_lp_start_keeps_a_checked_plan_on_backend_failure():
     assert perishable.lp_start(data, time_limit=0, model=Model(), starting_plan=starting_plan).plan == out.plan
 
 
+def test_lp_start_keeps_the_fallback_when_the_lp_cannot_represent_the_instance():
+    # A valid instance whose path-weighted fee exceeds the exact binary64
+    # integer range: evaluate and solve accept it, the LP build refuses it.
+    data = _instance(2, [_item()], [[1]] * 6, express_fee=2**52)
+    out = perishable.lp_start(data, 1.0)
+    assert out.plan == perishable.solve(data, time_limit=0)
+    assert out.solves == () and "binary64" in out.build_error
+
+
 def test_subtree_mip_keeps_checked_gain_and_rejects_fractional_orders(monkeypatch):
     import sys
     from types import ModuleType, SimpleNamespace

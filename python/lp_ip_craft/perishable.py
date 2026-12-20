@@ -918,7 +918,9 @@ def lp_start(instance, time_limit=10.0, *, model=None, method="ipm", threshold=0
             from .perishable_lp import build
 
             model = build(instance)
-        except (ImportError, RuntimeError) as error:
+        except (ImportError, RuntimeError, ValueError) as error:
+            # The LP also refuses valid instances whose weighted data leave
+            # the exact binary64 integer range; keep the checked fallback.
             return LPStartResult(_solution(*checked), (), monotonic() - before, str(error))
         build_seconds = monotonic() - before
 
