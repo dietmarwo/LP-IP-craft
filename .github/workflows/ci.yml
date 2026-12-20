@@ -125,6 +125,9 @@ jobs:
       # Open continuous domains (one_sided_mip) with interval, flow-cover and
       # generic cuts against HiGHS on random models.
       - run: python -m pip install "highspy==1.16.1"
+      # The perishable LP relaxations need HiGHS: the python job has none, so
+      # their bound tests skip there. Run them here against enumerated optima.
+      - run: python -m pytest -q -rs tests/test_perishable_lp.py tests/test_perishable.py
       - run: python benchmarks/gurobi-gap/validate_one_sided.py --cases 300 --seed 7 > one-sided-oracle.json
       # Block symmetry rows against HiGHS on exact, perturbed, shuffled and
       # scaled copies of one block.
