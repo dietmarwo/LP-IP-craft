@@ -13,6 +13,14 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-20
+
+Opt-in Python additions to the perishable inventory module: starting plans,
+LP relaxations with certified lower bounds on the optional HiGHS backend, and
+an LP-guided start. The Rust crates and the native solver are unchanged apart
+from the version; calls outside `lp_ip_craft.perishable` give the same results
+as 0.41.0.
+
 ### Added
 
 - `lp_ip_craft.perishable.solve` accepts a checked `starting_plan` and
@@ -21,12 +29,24 @@ such as (#5) are pull requests.
 - `lp_ip_craft.perishable_lp` builds optional HiGHS scenario-tree inventory
   relaxations with independently certified lower bounds. It exposes relaxed
   order and activation values, indicator-fixed LPs and MIPs, and conditional
-  subtree models. A stage projection pools histories for larger trees. See [the inventory guide](docs/perishable.md#lp-relaxation).
+  subtree models. A stage projection pools histories for larger trees. See
+  [the inventory guide](docs/perishable.md#lp-relaxation).
 - `lp_ip_craft.perishable.lp_start` constructs a checked integral starting
   policy with LP-guided rounding and a fixed-activation LP. `solve` and
   `lp_start` can report checked progress through `on_incumbent`.
 - `lp_ip_craft.perishable.lp_fix_and_optimize` improves a checked policy with
   time-sliced MIPs on linked terminal subtrees.
+
+### Known limits
+
+- Solving the relaxations needs the optional `highspy` and NumPy packages;
+  `import lp_ip_craft` and `perishable_lp.build` do not. Without them, or
+  when the build or an LP fails, `lp_start` returns the checked fallback
+  (the starting plan or the zero-order policy) and records the reason.
+- The stage projection's bound is valid but can be weak, and a bound with
+  fixed indicators or a fixed subtree history is conditional on them.
+- All returned policies remain heuristics. Time limits stay cooperative:
+  model building, certification and full replays can overrun them.
 
 ## [0.41.0] - 2026-12-19
 

@@ -65,14 +65,37 @@ perishable`. The instance is a dictionary with a complete binary demand tree
 `minimum`, prices and costs), supplier fees and rebates, and daily and cold
 capacities. `evaluate(instance, policy)` replays the regular and express order
 matrices on every path and returns the exact integer cost, or raises
-`ValueError` on an illegal order. `solve(instance, time_limit, seed,
-starting_plan=plan)` (keyword added after 0.41.0, unreleased; 0.41.0 has no
-starting policy) accepts an optional evaluate-format policy and returns
+`ValueError` on an illegal order. `solve(instance, time_limit=1.0, seed=0, *,
+starting_plan=None, on_incumbent=None)` (both keywords since 0.42.0; 0.41.0
+has no starting policy) accepts an optional evaluate-format policy and returns
 a checked policy with `objective_value` no higher than the initial cost. It
 retains the best checked policy if an optional improvement fails. It gives
 no bound or stop reason and can stop before its limit. Use an outer deadline
 when needed because preparation and full checks cannot be interrupted;
 the call can overrun `time_limit` by about one `evaluate` call.
+
+### LP relaxations and LP-guided start (since 0.42.0)
+
+These need the optional `highspy` and NumPy packages to solve; importing and
+building do not. `from lp_ip_craft import perishable_lp`, then
+`perishable_lp.build(instance, *, formulation="full")` (or `"aggregate"`)
+returns a `ScenarioModel`; `model.solve(time_limit=60.0, *, method="ipm",
+fixed_indicators=None, integer=False, starting_plan=None, certify=True)`
+returns a `SolveResult` whose `bound` is a certified lower bound on the total
+cost of every policy (from `safe_dual_bound`), conditional on any fixed
+indicators. `build_subtree(instance, root, linking_plan, *,
+formulation="full")` gives a conditional subtree model and its start;
+`build_stages(instance)` gives a smaller stage projection whose bound is valid
+but can be weak. `perishable.lp_start(instance, time_limit=10.0, *,
+model=None, method="ipm", threshold=0.5, starting_plan=None,
+on_incumbent=None)` rounds the relaxation and returns `LPStartResult.plan`,
+a replayed policy to pass to `solve`; without HiGHS, or when the build or LP
+fails, it returns the checked fallback and records why.
+`perishable.lp_fix_and_optimize(instance, starting_plan, time_limit=10.0, *,
+seed=0, subtree_days=3, max_subtrees=12, on_incumbent=None)` reoptimizes
+terminal subtrees with MIPs and keeps the best replayed plan. All results are
+heuristic policies; only `SolveResult.bound` is a bound. Time limits are
+cooperative.
 
 ## Structured binary kernels, session rows and decomposition (since 0.37.0)
 

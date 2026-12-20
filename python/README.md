@@ -46,6 +46,13 @@ and iteration limits, and rejects unknown names. `solve_batch` solves
 independent models with up to 16 workers. `evaluate` and `lp_residuals`
 check points and duals from any solver.
 
+Since 0.42.0, `perishable.solve` accepts a checked `starting_plan`, and the
+opt-in `lp_ip_craft.perishable_lp` module builds LP relaxations of the
+scenario tree with certified lower bounds on the optional HiGHS backend
+(`pip install highspy`). The bound from the stage projection is valid but can
+be weak. `perishable.lp_start` turns a relaxation into a checked starting
+policy and returns the checked fallback when the LP is unavailable.
+
 Since 0.41.0, the opt-in `lp_ip_craft.perishable` module builds and checks
 contingent replenishment policies on a demand scenario tree, with shelf lives,
 delivery delays and supplier rebates. Import it explicitly with
