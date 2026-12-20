@@ -142,6 +142,22 @@ def main() -> None:
     policy = perishable.solve(tree, time_limit=1.0, seed=0)
     assert policy["objective_value"] == 13 and perishable.evaluate(tree, policy) == 13, policy
     summary += f", perishable={policy['objective_value']}"
+
+    # Since 0.42.0: a starting plan is never made worse, and the LP module imports without highspy.
+    start = {"regular": [[1]], "express": [[0]]}
+    started = perishable.solve(tree, time_limit=1.0, seed=0, starting_plan=start)
+    assert started["objective_value"] <= perishable.evaluate(tree, start), started
+    assert perishable.evaluate(tree, started) == started["objective_value"], started
+    from lp_ip_craft import perishable_lp
+
+    try:
+        import highspy  # noqa: F401
+    except ImportError:
+        pass
+    else:
+        relaxation = perishable_lp.build(tree).solve(5.0)
+        assert relaxation.bound is not None and relaxation.bound <= 13 + 1e-6, relaxation
+        summary += f", perishable_lp_bound={relaxation.bound:.6g}"
     print(f"lp-ip-craft {installed}: {summary}")
 
 

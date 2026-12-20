@@ -69,8 +69,8 @@ mismatches. Extra keys in the policy mapping are allowed.
 ## Search limits
 
 The solver first checks the zero-order policy or the policy passed via the
-keyword-only `starting_plan` (added after 0.41.0, not yet released; 0.41.0
-raises `TypeError` for it). The start uses the same format as `evaluate`.
+keyword-only `starting_plan` (since 0.42.0; 0.41.0 raises `TypeError` for
+it). The start uses the same format as `evaluate`.
 Include both order matrices, and optionally include their `objective_value`.
 The solver raises `ValueError` for an invalid start even when `time_limit=0`,
 and it never mutates the caller's plan. An instance with initial stock above
@@ -81,7 +81,7 @@ improved = perishable.solve(instance, time_limit=1.0, seed=1, starting_plan=plan
 assert improved["objective_value"] <= plan["objective_value"]
 ```
 
-The optional `on_incumbent(plan)` callback receives the initial checked plan
+The optional `on_incumbent(plan)` callback (since 0.42.0) receives the initial checked plan
 and each strictly better plan as soon as it passes replay. The callback gets
 its own copy of the plan. Use an outer clock to record first-answer and
 last-improvement times.
@@ -111,7 +111,7 @@ The result does not report a stop reason.
 
 ## LP-guided starting plan
 
-`perishable.lp_start` uses the optional `highspy` backend when a model and
+Since 0.42.0, `perishable.lp_start` uses the optional `highspy` backend when a model and
 solve budget are available. It first thresholds the fractional supplier and
 express activations. Cost-guided rounding tries integer order bundles and
 can reopen below-threshold activations when they are profitable in replay.
@@ -166,7 +166,7 @@ result = model.solve(5.0, method="ipm")
 print(model.stats, result.status, result.bound)
 ```
 
-`perishable_lp` uses the same binary tree and instance fields. It requires
+`perishable_lp` (since 0.42.0) uses the same binary tree and instance fields. It requires
 a positive horizon, positive item volumes, and coefficients and bounds in the exact binary64
 integer range. Building uses the standard library and `lp_ip_craft.Model`.
 Solving requires the optional `highspy` and NumPy packages. The solver uses
