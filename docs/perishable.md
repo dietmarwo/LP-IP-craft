@@ -101,12 +101,12 @@ including conversion. Small batches can be faster with one worker.
 Run `python scripts/perishable_batches.py` from the repository with the
 patched wheel installed for a reproducible generated comparison.
 
-The optional quantity search proposes coordinated changes across items
-and order modes in small subtrees. It can move packs under a shared
-capacity or across a supplier's rebate threshold. By default, each node
-retains its original set of active regular suppliers and whether it uses
-express service. Set `preserve_activations=False` to explore a wider
-neighborhood. Every accepted change strictly lowers the full replay
+The optional, experimental quantity search proposes coordinated changes
+across items and order modes in small subtrees. It can move packs under
+a shared capacity or across a supplier's rebate threshold. By default,
+each node retains its original set of active regular suppliers and
+whether it uses express service. Set `preserve_activations=False` to
+explore a wider neighborhood. Every accepted change strictly lowers the full replay
 cost. The input policy is never edited.
 
 Use `time_limit=None` for a fixed iteration budget or a nonnegative
