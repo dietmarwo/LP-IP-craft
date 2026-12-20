@@ -16,6 +16,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyString, PyTuple};
 mod kernels;
 mod partition;
+mod perishable;
 mod rcpsp;
 mod session;
 
@@ -994,5 +995,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     session::register(m)?;
     partition::register(m)?;
     kernels::register(m)?;
+    perishable::register(m)?;
     Ok(())
 }

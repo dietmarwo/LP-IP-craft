@@ -46,6 +46,11 @@ and iteration limits, and rejects unknown names. `solve_batch` solves
 independent models with up to 16 workers. `evaluate` and `lp_residuals`
 check points and duals from any solver.
 
+Since 0.43.0, `perishable.evaluate_batch` replays many policies on one tree
+with a native kernel and returns their costs in input order, and the
+experimental `lp_ip_craft.perishable_quantity.improve` searches joint
+quantity changes across items from a checked plan.
+
 Since 0.42.0, `perishable.solve` accepts a checked `starting_plan`, and the
 opt-in `lp_ip_craft.perishable_lp` module builds LP relaxations of the
 scenario tree with certified lower bounds on the optional HiGHS backend

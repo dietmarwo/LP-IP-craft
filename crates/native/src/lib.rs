@@ -79,6 +79,7 @@ mod parallel_columns;
 mod parallel_rows;
 pub mod partition;
 mod path_cmir;
+pub mod perishable;
 mod postsolve;
 mod presolve;
 mod primal;
