@@ -93,7 +93,9 @@ The native objective uses checked signed 128-bit arithmetic. Rust callers
 must handle overflow explicitly.
 
 Python validates and packs data before releasing the interpreter for
-native evaluation. The default is one worker. Use two only within an
+native evaluation. The default is one worker, and `workers` is an upper
+bound: a call starts at most one thread per policy and per CPU available
+to the process. Use two only within an
 available two-CPU allocation. If running two separate search processes
 on that allocation, leave each at one worker. Limit the number of dense
 policies passed to one call to control memory. Compare total call time

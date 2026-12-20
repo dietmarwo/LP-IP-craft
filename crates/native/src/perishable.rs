@@ -194,7 +194,8 @@ impl Instance {
     }
 
     /// Evaluate each policy independently, preserving input order and errors.
-    /// The worker count includes the calling thread and is an upper bound.
+    /// The worker count includes the calling thread and is an upper bound:
+    /// at most one thread per policy and per CPU available to the process.
     pub fn evaluate_batch(
         &self,
         orders: &[Orders<'_>],
@@ -203,7 +204,7 @@ impl Instance {
         if workers == 0 {
             return Err(Error::InvalidWorkers);
         }
-        let workers = workers.min(orders.len());
+        let workers = batch_threads(workers, orders.len());
         if workers <= 1 {
             return Ok(self.evaluate_chunk(orders));
         }
@@ -461,6 +462,13 @@ fn mul(left: i128, right: i128) -> Result<i128, Error> {
     left.checked_mul(right).ok_or(Error::Overflow)
 }
 
+/// Threads used for a batch: never more than the policies or the CPUs the
+/// process may use, so a large request cannot exhaust a thread limit.
+fn batch_threads(requested: usize, policies: usize) -> usize {
+    let available = thread::available_parallelism().map_or(1, usize::from);
+    requested.min(policies).min(available)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,6 +577,11 @@ mod tests {
             assert_eq!(*costs[4].as_ref().unwrap(), 40);
         }
         assert!(instance.evaluate_batch(&[], 4).unwrap().is_empty());
+        let available = thread::available_parallelism().map_or(1, usize::from);
+        assert_eq!(batch_threads(usize::MAX, 20_000), available.min(20_000));
+        assert_eq!(batch_threads(usize::MAX, 1), 1);
+        assert_eq!(batch_threads(1, 20_000), 1);
+        assert_eq!(batch_threads(4, 0), 0);
         assert!(matches!(
             instance.evaluate_batch(&[], 0),
             Err(Error::InvalidWorkers)
