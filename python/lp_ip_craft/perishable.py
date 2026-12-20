@@ -7,8 +7,14 @@ from math import ceil, floor, isfinite
 from random import Random
 from time import monotonic
 
+# Scalar replay also runs as standalone source in standard-library deployments.
+if __package__:
+    from . import _native
+else:
+    _native = None
+
 __all__ = ["LPStartResult", "LPStartSolve", "LPSubtreeResult", "LPSubtreeSolve",
-           "evaluate", "lp_fix_and_optimize", "lp_start", "solve"]
+           "evaluate", "evaluate_batch", "lp_fix_and_optimize", "lp_start", "solve"]
 
 
 def _integer(value, name, minimum=0):
@@ -226,7 +232,7 @@ def evaluate(instance, solution):
     return _checked_orders(_Problem(instance), solution)[1]
 
 
-def _checked_orders(problem, solution):
+def _parse_orders(problem, solution):
     if not isinstance(solution, Mapping):
         raise ValueError("solution must be a mapping")
     orders = []
@@ -240,12 +246,119 @@ def _checked_orders(problem, solution):
                 raise ValueError(f"{mode} rows must be sequences of integers")
             rows.append(list(_vector(row, problem.width, mode)))
         orders.append(rows)
+    return orders
+
+
+def _check_objective(supplied, objective):
+    if type(supplied) is not int or supplied != objective:
+        raise ValueError(f"objective_value must equal {objective}")
+
+
+def _checked_orders(problem, solution):
+    orders = _parse_orders(problem, solution)
     objective = _evaluate(problem, orders)
     if "objective_value" in solution:
-        supplied = solution["objective_value"]
-        if type(supplied) is not int or supplied != objective:
-            raise ValueError(f"objective_value must equal {objective}")
+        _check_objective(solution["objective_value"], objective)
     return orders, objective
+
+
+def evaluate_batch(instance, solutions, *, workers=1):
+    """Check an iterable of policies and return integer costs in input order.
+
+    Each policy uses the same validation as :func:`evaluate`. The first
+    invalid policy raises its usual exception. Workers must be a positive
+    integer. Policies outside the native integer range use exact Python replay.
+    """
+    workers = _integer(workers, "workers", 1)
+    return _BatchReplay(_Problem(instance)).evaluate(solutions, workers=workers)
+
+
+class _BatchReplay:
+    def __init__(self, problem):
+        self.problem = problem
+        self.native = None
+        native_type = getattr(_native, "_PerishableBatch", None)
+        if native_type is not None:
+            try:
+                self.native = native_type(problem)
+            except (OverflowError, TypeError):
+                # PyO3 wraps field conversion failures in TypeError. The
+                # problem already passed Python's unbounded integer checks.
+                pass
+
+    def evaluate(self, solutions, *, workers=1, allow_infeasible=False):
+        workers = _integer(workers, "workers", 1)
+        prepared = []
+        pending_error = None
+        try:
+            for solution in solutions:
+                try:
+                    orders = _parse_orders(self.problem, solution)
+                    has_claim = "objective_value" in solution
+                    claim = solution["objective_value"] if has_claim else None
+                    prepared.append((orders, has_claim, claim))
+                except ValueError:
+                    if not allow_infeasible:
+                        raise
+                    prepared.append(None)
+        except Exception as error:
+            # Resolve the parsed prefix first so the earliest failure wins.
+            pending_error = error
+
+        native_orders = [tuple(entry[0]) for entry in prepared if entry is not None]
+        if self.native is not None and native_orders:
+            native_results = iter(self.native.evaluate(native_orders, min(workers, len(native_orders))))
+        else:
+            native_results = iter((None, True) for _ in native_orders)
+        results = []
+        for entry in prepared:
+            if entry is None:
+                results.append(None)
+                continue
+            orders, has_claim, claimed = entry
+            cost, retry = next(native_results)
+            try:
+                if retry or (cost is None and not allow_infeasible):
+                    cost = _evaluate(self.problem, orders)
+                if has_claim and cost is not None:
+                    _check_objective(claimed, cost)
+            except ValueError:
+                if not allow_infeasible:
+                    raise
+                cost = None
+            results.append(cost)
+        if pending_error is not None:
+            raise pending_error
+        return results
+
+    def evaluate_replacements(self, base_orders, candidates, *, workers=1):
+        """Check candidates of (mode, node, item, quantity) edits to a checked policy."""
+        workers = _integer(workers, "workers", 1)
+        if not candidates:
+            return []
+        if self.native is None:
+            outcomes = ((None, True) for _ in candidates)
+        else:
+            outcomes = self.native.evaluate_replacements(tuple(base_orders), candidates,
+                                                         min(workers, len(candidates)))
+        return [self._replacement_cost(base_orders, edits) if retry else cost
+                for edits, (cost, retry) in zip(candidates, outcomes)]
+
+    def _replacement_cost(self, base_orders, edits):
+        orders = [list(matrix) for matrix in base_orders]
+        try:
+            for mode, node, item, quantity in edits:
+                if (type(mode) is not int or not 0 <= mode < 2
+                        or type(node) is not int or not 0 <= node < self.problem.nodes
+                        or type(item) is not int or not 0 <= item < self.problem.width):
+                    return None
+                _integer(quantity, "quantity")
+                row = list(orders[mode][node])
+                row[item] = quantity
+                orders[mode][node] = row
+            return _evaluate(self.problem, orders)
+        except (TypeError, ValueError):
+            return None
 
 
 def _solution(orders, objective):

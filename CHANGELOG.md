@@ -13,6 +13,14 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+### Added
+
+- Native FIFO inventory replay and ordered parallel batches, exposed through
+  `lp_ip_craft.perishable.evaluate_batch`. One worker is the default.
+- Optional `lp_ip_craft.perishable_quantity.improve` searches coordinated
+  quantity changes within small subtrees and preserves active suppliers
+  and express nodes by default. See the [inventory guide](docs/perishable.md).
+
 ## [0.42.0] - 2026-12-20
 
 Opt-in Python additions to the perishable inventory module: starting plans,

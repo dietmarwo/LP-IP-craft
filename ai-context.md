@@ -59,7 +59,7 @@ generated cases it was better than `fix_and_optimize` on 3 and worse on 4.
 ## Perishable inventory on a scenario tree (since 0.41.0)
 
 Read [the guide](docs/perishable.md) first. `lp_ip_craft.perishable` is an
-opt-in, pure-Python module; import it with `from lp_ip_craft import
+opt-in inventory module; import it with `from lp_ip_craft import
 perishable`. The instance is a dictionary with a complete binary demand tree
 (`days`, `demand`), item records (shelf life from `initial`, `pack`, `lead`,
 `minimum`, prices and costs), supplier fees and rebates, and daily and cold
@@ -73,6 +73,12 @@ retains the best checked policy if an optional improvement fails. It gives
 no bound or stop reason and can stop before its limit. Use an outer deadline
 when needed because preparation and full checks cannot be interrupted;
 the call can overrun `time_limit` by about one `evaluate` call.
+
+On the development branch, `perishable.evaluate_batch` replays policies
+with an ordered Rust batch kernel. `perishable_quantity.improve` searches
+joint changes across items. Both default to one worker. See the
+[batch guide](docs/perishable.md#batch-evaluation-and-joint-quantities-unreleased)
+for time limits and activation handling. These APIs are absent from 0.42.0.
 
 ### LP relaxations and LP-guided start (since 0.42.0)
 

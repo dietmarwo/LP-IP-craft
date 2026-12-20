@@ -2,7 +2,7 @@
 
 The opt-in Python module `lp_ip_craft.perishable`, new in 0.41.0, builds
 contingent regular and express replenishment orders for perishable items. It uses integer simulation
-and search with the Python standard library.
+and search. The optional batch evaluator uses the native Rust extension.
 
 ```python
 from lp_ip_craft import perishable
@@ -65,6 +65,57 @@ objective. It checks pack counts, shipment and cold capacities, regular lead
 times and minimums, the pathwise express quota, and the reported objective
 if supplied. It raises `ValueError` for infeasible plans and objective
 mismatches. Extra keys in the policy mapping are allowed.
+
+## Batch evaluation and joint quantities (unreleased)
+
+Use `evaluate_batch` to evaluate many policies on the same tree. It returns
+integer costs in input order. Malformed or infeasible policies raise the
+same error as scalar replay. A supplied objective must match. Input and
+objective values beyond the native integer range use Python integer replay.
+
+```python
+from lp_ip_craft import perishable, perishable_quantity
+
+costs = perishable.evaluate_batch(instance, [plan, plan], workers=2)
+assert costs == [plan["objective_value"]] * 2
+candidate = perishable_quantity.improve(
+    instance, plan, time_limit=None, max_iterations=8, window_days=2,
+    batch_size=24, workers=1, preserve_activations=True,
+)
+assert perishable.evaluate(instance, candidate) <= costs[0]
+```
+
+The Rust API lives in `lp_ip_craft_native::perishable`. Prepare an
+`Instance` from `InstanceData` once. Each `Orders` contains two flat,
+row-major slices of unsigned pack quantities. `evaluate_batch` returns
+an ordered result per policy and reports worker setup failures separately.
+The native objective uses checked signed 128-bit arithmetic. Rust callers
+must handle overflow explicitly.
+
+Python validates and packs data before releasing the interpreter for
+native evaluation. The default is one worker. Use two only within an
+available two-CPU allocation. If running two separate search processes
+on that allocation, leave each at one worker. Limit the number of dense
+policies passed to one call to control memory. Compare total call time
+including conversion. Small batches can be faster with one worker.
+Run `python scripts/perishable_batches.py` from the repository with the
+patched wheel installed for a reproducible generated comparison.
+
+The optional quantity search proposes coordinated changes across items
+and order modes in small subtrees. It can move packs under a shared
+capacity or across a supplier's rebate threshold. By default, each node
+retains its original set of active regular suppliers and whether it uses
+express service. Set `preserve_activations=False` to explore a wider
+neighborhood. Every accepted change strictly lowers the full replay
+cost. The input policy is never edited.
+
+Use `time_limit=None` for a fixed iteration budget or a nonnegative
+number of seconds for a cooperative search limit. Initial checks and an
+in-flight batch can overrun that limit. Keep an outer deadline and save
+the checked incumbent via `on_incumbent` for time-sensitive applications.
+`max_batch_bytes` estimates candidate buffers, excluding the base plan,
+instance and evaluator. `window_days` accepts 1 through 4. This is a
+heuristic and produces no bound. Existing `solve` calls do not invoke it.
 
 ## Search limits
 

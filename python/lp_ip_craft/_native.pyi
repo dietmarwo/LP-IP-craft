@@ -265,3 +265,17 @@ def solve_assignment_native(
     cancel: Cancellation | None = None, mode: str = "auto",
 ) -> dict[str, Any]: ...
 def check_assignment_native(model: _AssignmentModel, assignment: list[int | None]) -> float: ...
+
+class _PerishableBatch:
+    def __init__(self, problem: object) -> None: ...
+    def evaluate(
+        self,
+        solutions: list[tuple[list[list[int]], list[list[int]]]],
+        workers: int,
+    ) -> list[tuple[int | None, bool]]: ...
+    def evaluate_replacements(
+        self,
+        base_orders: tuple[list[list[int]], list[list[int]]],
+        candidates: Sequence[Sequence[tuple[int, int, int, int]]],
+        workers: int,
+    ) -> list[tuple[int | None, bool]]: ...
