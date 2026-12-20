@@ -66,7 +66,7 @@ times and minimums, the pathwise express quota, and the reported objective
 if supplied. It raises `ValueError` for infeasible plans and objective
 mismatches. Extra keys in the policy mapping are allowed.
 
-## Single-item dynamic programming
+## Single-item dynamic programming (since 0.44.0)
 
 Use `perishable_dp.improve` to revise a feasible starting policy. This
 example has two days and four paths. All demand is on day two. A single
@@ -102,8 +102,18 @@ time. The time limit is cooperative.
 
 The packed native state supports positive regular leads and shelf lives
 of 1 to 8 days. Zero lead, oversized quantities or unsupported dimensions
-can skip a coordinate. The defaults cap each item at 850,000 states and
-2.75 seconds. Inspect `stats["rounds"]` for individual outcomes.
+can skip a coordinate. Quantities in the state are limited to 255 units,
+including the cold space left to the item by the other items. Trees with
+more than 18,000 node-item pairs (for example ten days with 18 items) or
+more than 120,000 pairs of a node and an item age bucket return the
+checked start with status `unsupported` and no search. The keywords
+`max_states` (default and maximum 850,000) and `item_seconds` (default and
+maximum 2.75) cap each native search. Inspect `stats["rounds"]` for individual outcomes: `complete`,
+`state_limit`, `item_wall_limit`, `unsupported`, `verification_failed`,
+`baseline_mismatch` or `case_wall_limit`. `stats["status"]` is
+`coordinate_optimum`, `no_gain_with_limits`, `sweep_limit` (eight sweeps),
+`case_wall_limit`, `unsupported` or `native_unavailable`. An exception
+raised by `on_incumbent` propagates to the caller.
 A completed sweep with no improvement only establishes local stability
 under the supported individual item moves. Limited sweeps give no such
 guarantee. Several items changing jointly may still reduce cost.

@@ -85,10 +85,10 @@ default to one worker. See the
 for time limits and activation handling. These functions are absent from
 0.42.0 and earlier.
 
-The opt-in `lp_ip_craft.perishable_dp.improve(instance, starting_plan,
+Since 0.44.0, the opt-in `lp_ip_craft.perishable_dp.improve(instance, starting_plan,
 time_limit=1.0)` returns a checked policy and diagnostics. It reoptimizes
 one item's regular and express decisions across all histories with other
-items fixed. Use the [item DP guide](docs/perishable.md#single-item-dynamic-programming)
+items fixed. Use the [item DP guide](docs/perishable.md#single-item-dynamic-programming-since-0440)
 for representation limits and the interpretation of interrupted sweeps.
 It requires the native extension for improvement and gives no global bound.
 
