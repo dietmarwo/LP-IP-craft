@@ -1,9 +1,11 @@
 //! Python adapter for checked scenario-tree policy replay.
 
-use lp_ip_craft_native::perishable::{Error, Instance, InstanceData, Item, Orders, Supplier};
-use pyo3::exceptions::{PyOverflowError, PyRuntimeError, PyValueError};
+use lp_ip_craft_native::perishable::{
+    Error, Instance, InstanceData, Item, Orders, Supplier, item_dp,
+};
+use pyo3::exceptions::{PyOverflowError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyInt, PyList};
+use pyo3::types::{PyInt, PyList, PyTuple};
 
 #[derive(FromPyObject)]
 struct ItemFields {
@@ -296,6 +298,54 @@ impl PyPerishableBatch {
     }
 }
 
+fn dp_values(input: &Bound<'_, PyAny>, max: usize, field: &str) -> PyResult<Vec<i64>> {
+    let check_length = |length| {
+        if length > max {
+            return Err(PyValueError::new_err(format!(
+                "item DP {field} is too long"
+            )));
+        }
+        Ok(())
+    };
+    let integer = |value: Bound<'_, PyAny>| value.cast_exact::<PyInt>()?.extract();
+    if let Ok(list) = input.cast::<PyList>() {
+        let length = list.len();
+        check_length(length)?;
+        return list.iter().take(length).map(integer).collect();
+    }
+    if let Ok(tuple) = input.cast::<PyTuple>() {
+        check_length(tuple.len())?;
+        return tuple.iter().map(integer).collect();
+    }
+    Err(PyTypeError::new_err(format!(
+        "item DP {field} must be a list or tuple of integers"
+    )))
+}
+
+type ItemDpOutcome = (u8, Option<i64>, usize, Vec<i64>);
+
+#[pyfunction]
+fn perishable_item_dp(
+    py: Python<'_>,
+    settings: &Bound<'_, PyAny>,
+    config: &Bound<'_, PyAny>,
+    prices: &Bound<'_, PyAny>,
+    initial: &Bound<'_, PyAny>,
+) -> PyResult<ItemDpOutcome> {
+    let settings = dp_values(settings, item_dp::SETTINGS_LEN, "settings")?;
+    let config = dp_values(config, item_dp::MAX_CONFIG_LEN, "config")?;
+    let prices = dp_values(prices, item_dp::MAX_PRICES_LEN, "prices")?;
+    let initial = dp_values(initial, item_dp::MAX_LOTS, "initial")?;
+    py.detach(|| item_dp::solve(&settings, &config, &prices, &initial))
+        .map(|result| (result.stop as u8, result.cost, result.states, result.orders))
+        .map_err(|error| match error {
+            item_dp::Error::InvalidInput(_) => PyValueError::new_err(error.to_string()),
+            item_dp::Error::Overflow => PyOverflowError::new_err(error.to_string()),
+            item_dp::Error::Reconstruction => PyRuntimeError::new_err(error.to_string()),
+        })
+}
+
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_class::<PyPerishableBatch>()
+    module.add_class::<PyPerishableBatch>()?;
+    module.add_function(wrap_pyfunction!(perishable_item_dp, module)?)
 }

@@ -168,6 +168,17 @@ def main() -> None:
     improved = perishable_quantity.improve(tree, start, time_limit=None, max_iterations=4)
     assert perishable.evaluate(tree, improved) == improved["objective_value"] <= start_cost, improved
     summary += f", perishable_batch=3, perishable_quantity={improved['objective_value']}"
+    # A single advance order covers all four day-two outcomes.
+    from lp_ip_craft import perishable_dp
+    advance = dict(tree, days=2, regular_capacity=[1, 0], express_capacity=[0, 0],
+                   items=[dict(tree["items"][0], lead=1)], demand=[[0], [0]] + [[1]] * 4)
+    empty = {"regular": [[0], [0], [0]], "express": [[0], [0], [0]]}
+    repaired_plan, details = perishable_dp.improve(advance, empty, time_limit=2.0)
+    assert callable(_native.perishable_item_dp)
+    assert perishable.evaluate(advance, empty) == 40
+    assert perishable.evaluate(advance, repaired_plan) == 16, details
+    assert repaired_plan["regular"] == [[1], [0], [0]]
+    summary += f", advance_order={repaired_plan['objective_value']}"
     print(f"lp-ip-craft {installed}: {summary}")
 
 

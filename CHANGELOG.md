@@ -13,6 +13,15 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-20
+
+### Added
+
+- Opt-in `lp_ip_craft.perishable_dp.improve` with a Rust dynamic program
+  for single-item regular and express decisions on binary demand trees.
+  It preserves a checked policy across time and state limits. Independent
+  replay checks new incumbents. Existing solver entry points are unchanged.
+
 ## [0.43.0] - 2026-12-20
 
 A native replay kernel for the perishable inventory module and an

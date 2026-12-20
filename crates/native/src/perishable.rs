@@ -6,6 +6,8 @@
 
 use std::{fmt, ops::Range, thread};
 
+pub mod item_dp;
+
 /// An item with stock ordered from earliest to latest expiry.
 #[derive(Clone, Debug)]
 pub struct Item {

@@ -66,6 +66,50 @@ times and minimums, the pathwise express quota, and the reported objective
 if supplied. It raises `ValueError` for infeasible plans and objective
 mismatches. Extra keys in the policy mapping are allowed.
 
+## Single-item dynamic programming
+
+Use `perishable_dp.improve` to revise a feasible starting policy. This
+example has two days and four paths. All demand is on day two. A single
+advance purchase replaces four paths of unmet demand.
+
+```python
+from lp_ip_craft import perishable, perishable_dp
+
+data = {
+    "days": 2, "cold_capacity": 3, "regular_capacity": [1, 0],
+    "express_capacity": [0, 0], "express_days": 1, "express_fee": 2,
+    "suppliers": [{"fee": 1, "threshold": 2, "rebate": 1}],
+    "items": [{"initial": [0, 0], "pack": 1, "volume": 1, "supplier": 0,
+               "lead": 1, "minimum": 1, "regular": 3, "express": 5,
+               "hold": 1, "expire": 2, "lost": 10}],
+    "demand": [[0], [0], [1], [1], [1], [1]],
+}
+empty = {"regular": [[0], [0], [0]], "express": [[0], [0], [0]]}
+plan, stats = perishable_dp.improve(data, empty, time_limit=2.0)
+assert perishable.evaluate(data, empty) == 40
+assert perishable.evaluate(data, plan) == 16
+print(stats["status"], stats["accepted"])
+```
+
+The dynamic program chooses orders for one item before demand branches.
+The state carries stock by remaining life, delayed arrivals and the express
+days used along the path. Other items consume capacity and affect supplier
+charges, rebates and express activation. An accepted change updates the
+policy used by the next item. The wrapper independently replays proposed
+improvements. Use a validated starting policy and keep an outer deadline
+for applications with hard limits, since setup, callbacks and replay take
+time. The time limit is cooperative.
+
+The packed native state supports positive regular leads and shelf lives
+of 1 to 8 days. Zero lead, oversized quantities or unsupported dimensions
+can skip a coordinate. The defaults cap each item at 850,000 states and
+2.75 seconds. Inspect `stats["rounds"]` for individual outcomes.
+A completed sweep with no improvement only establishes local stability
+under the supported individual item moves. Limited sweeps give no such
+guarantee. Several items changing jointly may still reduce cost.
+If the native operation is unavailable the wrapper retains the checked
+policy. This operation is separate from `perishable.solve`.
+
 ## Batch evaluation and joint quantities (since 0.43.0)
 
 Use `evaluate_batch` to evaluate many policies on the same tree. It returns
