@@ -514,6 +514,34 @@ mod tests {
     }
 
     #[test]
+    fn stock_left_after_the_last_day_pays_holding_and_expiry() {
+        let item = Item {
+            initial: vec![0, 0, 2],
+            ..item()
+        };
+        let instance = Instance::new(data(1, vec![item], vec![0, 0])).unwrap();
+        assert_eq!(instance.evaluate(orders(&[0], &[0])).unwrap(), 24);
+    }
+
+    #[test]
+    fn regular_orders_below_the_minimum_are_illegal() {
+        let instance = Instance::new(data(
+            1,
+            vec![Item {
+                minimum: 2,
+                ..item()
+            }],
+            vec![0, 0],
+        ))
+        .unwrap();
+        assert!(matches!(
+            instance.evaluate(orders(&[1], &[0])),
+            Err(Error::IllegalRegular { node: 0, item: 0 })
+        ));
+        assert!(instance.evaluate(orders(&[2], &[0])).is_ok());
+    }
+
+    #[test]
     fn batch_reuses_scratch_and_preserves_results_with_bounded_parallelism() {
         let item = Item {
             lead: 1,
