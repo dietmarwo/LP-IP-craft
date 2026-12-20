@@ -13,13 +13,30 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-20
+
+A native replay kernel for the perishable inventory module and an
+experimental joint quantity search. `perishable.evaluate`, `perishable.solve`,
+the LP functions and every call outside `lp_ip_craft.perishable` give the
+same results as 0.42.0.
+
 ### Added
 
-- Native FIFO inventory replay and ordered parallel batches, exposed through
-  `lp_ip_craft.perishable.evaluate_batch`. One worker is the default.
+- Native FIFO inventory replay in `lp_ip_craft_native::perishable` with
+  ordered parallel batches, exposed through
+  `lp_ip_craft.perishable.evaluate_batch(instance, policies, *, workers=1)`.
+  It returns integer costs in input order and raises the same error as
+  `evaluate` for the first invalid policy. Values beyond the native integer
+  range are replayed with exact Python integers. The interpreter is released
+  during native work. `workers` is an upper bound: a call starts at most one
+  thread per policy and per CPU available to the process.
 - Optional, experimental `lp_ip_craft.perishable_quantity.improve`
   searches coordinated quantity changes within small subtrees and
-  preserves active suppliers and express nodes by default. See the
+  preserves active suppliers and express nodes by default. It accepts a
+  change only after an exact replay shows a strictly lower cost, never
+  returns a costlier plan than its start and gives no bound. On saved plans
+  of an existing search it improved small trees by a few tenths of a percent
+  and large ones by less; `solve` does not call it. See the
   [inventory guide](docs/perishable.md).
 
 ## [0.42.0] - 2026-12-20

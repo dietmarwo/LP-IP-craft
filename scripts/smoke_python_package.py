@@ -158,6 +158,16 @@ def main() -> None:
         relaxation = perishable_lp.build(tree).solve(5.0)
         assert relaxation.bound is not None and relaxation.bound <= 13 + 1e-6, relaxation
         summary += f", perishable_lp_bound={relaxation.bound:.6g}"
+
+    # Since 0.43.0: ordered native batch replay and the experimental joint quantity search.
+    from lp_ip_craft import _native, perishable_quantity
+
+    assert hasattr(_native, "_PerishableBatch"), "the wheel lacks the native inventory replay"
+    start_cost = perishable.evaluate(tree, start)
+    assert perishable.evaluate_batch(tree, [policy, start, policy], workers=2) == [13, start_cost, 13]
+    improved = perishable_quantity.improve(tree, start, time_limit=None, max_iterations=4)
+    assert perishable.evaluate(tree, improved) == improved["objective_value"] <= start_cost, improved
+    summary += f", perishable_batch=3, perishable_quantity={improved['objective_value']}"
     print(f"lp-ip-craft {installed}: {summary}")
 
 

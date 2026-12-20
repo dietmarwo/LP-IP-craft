@@ -74,11 +74,16 @@ no bound or stop reason and can stop before its limit. Use an outer deadline
 when needed because preparation and full checks cannot be interrupted;
 the call can overrun `time_limit` by about one `evaluate` call.
 
-On the development branch, `perishable.evaluate_batch` replays policies
-with an ordered Rust batch kernel. `perishable_quantity.improve` searches
-joint changes across items. Both default to one worker. See the
-[batch guide](docs/perishable.md#batch-evaluation-and-joint-quantities-unreleased)
-for time limits and activation handling. These APIs are absent from 0.42.0.
+Since 0.43.0, `perishable.evaluate_batch(instance, policies, *, workers=1)`
+replays policies with an ordered Rust batch kernel and returns their integer
+costs in input order. The experimental
+`perishable_quantity.improve(instance, starting_plan, time_limit=1.0, ...)`
+searches joint changes across items and never returns a costlier plan; it
+is a small local improvement step, not a replacement for `solve`. Both
+default to one worker. See the
+[batch guide](docs/perishable.md#batch-evaluation-and-joint-quantities-since-0430)
+for time limits and activation handling. These functions are absent from
+0.42.0 and earlier.
 
 ### LP relaxations and LP-guided start (since 0.42.0)
 

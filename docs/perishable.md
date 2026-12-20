@@ -66,7 +66,7 @@ times and minimums, the pathwise express quota, and the reported objective
 if supplied. It raises `ValueError` for infeasible plans and objective
 mismatches. Extra keys in the policy mapping are allowed.
 
-## Batch evaluation and joint quantities (unreleased)
+## Batch evaluation and joint quantities (since 0.43.0)
 
 Use `evaluate_batch` to evaluate many policies on the same tree. It returns
 integer costs in input order. Malformed or infeasible policies raise the
@@ -100,8 +100,8 @@ available two-CPU allocation. If running two separate search processes
 on that allocation, leave each at one worker. Limit the number of dense
 policies passed to one call to control memory. Compare total call time
 including conversion. Small batches can be faster with one worker.
-Run `python scripts/perishable_batches.py` from the repository with the
-patched wheel installed for a reproducible generated comparison.
+Run `python scripts/perishable_batches.py` from the repository with
+version 0.43.0 or later installed for a reproducible generated comparison.
 
 The optional, experimental quantity search proposes coordinated changes
 across items and order modes in small subtrees. It can move packs under
