@@ -81,6 +81,11 @@ improved = perishable.solve(instance, time_limit=1.0, seed=1, starting_plan=plan
 assert improved["objective_value"] <= plan["objective_value"]
 ```
 
+The optional `on_incumbent(plan)` callback receives the initial checked plan
+and each strictly better plan as soon as it passes replay. The callback gets
+its own copy of the plan. Use an outer clock to record first-answer and
+last-improvement times.
+
 For trees with at most 15 decision nodes and five items, the solver attempts
 exact enumeration with memoized conditional states and a capped portion of
 the search time. Larger or interrupted searches use coordinate moves and
@@ -104,5 +109,130 @@ reserve that much outer time (in one review run on a shared two-core machine,
 `time_limit=0.2` and 81 ms at `time_limit=0.05`). Searches can return early.
 The result does not report a stop reason.
 
+## LP-guided starting plan
+
+`perishable.lp_start` uses the optional `highspy` backend when a model and
+solve budget are available. It first thresholds the fractional supplier and
+express activations. Cost-guided rounding tries integer order bundles and
+can reopen below-threshold activations when they are profitable in replay.
+A second LP fixes the resulting activations and reoptimizes order quantities.
+The rounding pass for this LP preserves the fixed decisions. The returned
+plan has been replayed and can be passed to `solve`.
+
+```python
+from time import monotonic
+
+deadline = monotonic() + 20.0
+start = perishable.lp_start(instance, time_limit=5.0)
+plan = perishable.solve(instance, time_limit=max(0.0, deadline - monotonic()),
+                        starting_plan=start.plan)
+```
+
+`lp_start` accepts an optional `starting_plan` fallback and `on_incumbent`
+callback with the same formats as `solve`. When `model` is omitted, it builds
+the full formulation for this instance. Supply a compatible model from
+`perishable_lp.build` to reuse a build or choose the aggregated formulation.
+The LP construction needs positive item volumes. A budget exhausted before
+rounding, an unavailable backend, or a failed solve can leave the checked
+fallback in `LPStartResult.plan`.
+
+`LPStartResult` reports time spent building the model and a timing entry per
+LP call. Each entry records the requested solver time, effective HiGHS time
+limit, measured backend solve time, wall time including call overhead, and
+the amount by which wall time exceeded the request. A build or full replay
+can extend the cooperative time limit. Use an outer supervisor when a hard
+process deadline applies.
+
+`perishable.lp_fix_and_optimize(instance, plan, time_limit=5.0)` uses a
+checked `plan` to fix the stock, scheduled deliveries and remaining express
+quota entering short terminal subtrees. It warm-starts a MIP for each
+selected subtree with the orders outside that subtree fixed. Each solve
+requests at most a fifth of the remaining time. The result reports one
+timing entry per solve and retains the best plan after replaying any changed
+orders. Set `subtree_days`, `max_subtrees` or `seed` to control the window
+size and selection. `on_incumbent` uses the same callback as `solve`.
+
 The module is not imported by `import lp_ip_craft`; use
 `from lp_ip_craft import perishable`.
+
+## LP relaxation
+
+```python
+from lp_ip_craft import perishable_lp
+
+model = perishable_lp.build(instance)
+result = model.solve(5.0, method="ipm")
+print(model.stats, result.status, result.bound)
+```
+
+`perishable_lp` uses the same binary tree and instance fields. It requires
+a positive horizon, positive item volumes, and coefficients and bounds in the exact binary64
+integer range. Building uses the standard library and `lp_ip_craft.Model`.
+Solving requires the optional `highspy` and NumPy packages. The solver uses
+one HiGHS thread. `method="ipm"` uses the interior point solver without
+crossover, and `method="dual"` uses dual simplex. Build time, solve call
+time, time inside HiGHS, its requested limit, and model dimensions are
+reported separately. Build and certification time and HiGHS deadline checks
+can cause overruns. Allow time for them when working under an outer deadline.
+
+Every checked policy embeds at its exact cost in the full LP. At each decision
+node the policy fixes regular and express pack counts once, before either
+demand outcome. Both outcomes balance morning stock against issued units,
+shortage and age-specific leftovers. The next node inherits its outcome's
+carry and its own due receipts from the appropriate ancestors. The daily
+volume rows apply at ordering, while the cold-volume row applies before
+sales. Every permitted regular order reaches a descendant whose morning
+stock includes it, so both types of order have finite individual bounds
+from volume and cold capacities. A policy's exact on/off and rebate choices
+satisfy the supplier activation and threshold rows and the pathwise express
+quota. The fee and order costs use the number of paths through the node.
+Shortage, holding, and expiry use the number of paths through each outcome,
+with terminal carrying stock paying both holding and expiry. Using the
+policy's earliest-expiry sales makes every cost agree. The LP may choose
+another issuing order, leave demand unserved, and take fractional orders
+and activations. These freedoms can only reduce its minimum cost.
+
+`result.bound` is the conservative lower bound from `safe_dual_bound` on the
+stored model. It uses available row prices, or zero prices as a fallback.
+`result.objective` is the solver's objective at a returned model point. The
+point includes `regular`, `express`, `supplier_indicators`, and
+`express_indicators`, indexed by node and then item or supplier as applicable.
+An indicator of 1 requires at least one pack. `model.indicators(plan)` returns
+checked indicator values for `solve(..., fixed_indicators=...)`. Leave an
+entry `None` to let the solver choose it. A fixed-indicator bound covers the
+corresponding restriction. `certify=False` skips the bound calculation.
+
+With `integer=True`, pack counts and the activation, minimum-order, and
+discount indicators become integer. A checked policy can be submitted using
+`starting_plan=plan`. Issuing remains relaxed, so evaluate the returned pack
+counts with `perishable.evaluate` before using them. For general MIP tools,
+`model.as_model(integer=True)` exposes the model, `model.stage_integer_columns()`
+groups the integer columns by stage, `model.encode(plan)` embeds a checked
+policy and `model.decode(point)` checks the point's whole-pack orders.
+
+For larger trees, `build(instance, formulation="aggregate")` merges the
+carryable age buckets and allows inherited inventory to expire on any day.
+Fresh units of longer-lived items cannot expire that day. The aggregate
+model preserves the equal-cost embedding and can give a weaker bound.
+`build_subtree(instance, root, linking_plan)` fixes the history at a chosen
+root, including inherited stock, express quota and pending deliveries. It
+returns the model and the localized starting policy. `model.lift(plan)`
+merges and checks a candidate against the full instance. A conditional
+subtree bound applies to its fixed history and outside orders.
+
+### Stage projection for a large tree
+
+Use `model = perishable_lp.build_stages(instance)` and
+`result = model.solve(time_limit=5, method="dual")` for a smaller relaxation.
+The model retains mean orders, express use and inventory by remaining life
+at each depth. For each item it sorts the two sibling demands before
+averaging low and high outcomes separately across histories. Each group
+starts with the same average opening stock. Half the sum of their carry
+becomes next day's opening stock. Delivery lags and the expected express
+quota remain linear. All averages have power-of-two denominators.
+The objective is the sum across leaves, with no rescaling needed.
+
+This pooling loses correlations. The unrestricted bound is valid but can
+be weak. Pass the model to `perishable.lp_start` to round and repair its
+broadcast mean orders. The second solve fixes the frequency of activations
+on each day. A bound with those frequencies fixed is conditional.

@@ -62,6 +62,120 @@ def test_search_can_improve_a_starting_plan(monkeypatch):
     assert start == {"regular": [[1]], "express": [[0]]}
 
 
+def test_incumbent_callback_observes_strictly_better_checked_copies():
+    data = _instance(1, [_item()], [[2], [2]])
+    start = {"regular": [[1]], "express": [[0]]}
+    costs = []
+
+    def record(plan):
+        costs.append(perishable.evaluate(data, plan))
+        plan["regular"][0][0] = 999
+
+    solution = perishable.solve(data, starting_plan=start, on_incumbent=record)
+    assert costs == [18, 16]
+    assert solution["regular"] == [[2]]
+    assert perishable.evaluate(data, solution) == 16
+
+
+def test_lp_start_repairs_rounded_supplier_and_resolves_fixed_indicators():
+    from types import SimpleNamespace
+
+    data = _instance(1, [_item(lost=12), _item(lost=12)], [[2, 2], [2, 2]],
+                     regular_capacity=[3],
+                     suppliers=[{"fee": 7, "threshold": 2, "rebate": 3}])
+    fixed = {"supplier": [[1]], "express": [0]}
+
+    class Model:
+        def solve(self, seconds, *, method, certify, fixed_indicators=None):
+            assert seconds > 0
+            assert method == "ipm"
+            assert not certify
+            if fixed_indicators is not None:
+                assert fixed_indicators == fixed
+            return SimpleNamespace(
+                status="optimal", highs_seconds=0.0, highs_limit=seconds, express=[[0.0, 0.0]],
+                express_indicators=[0.0],
+                regular=[[0.6, 0.6]] if fixed_indicators is None else [[2.0, 1.0]],
+                supplier_indicators=[[0.2 if fixed_indicators is None else 1.0]],
+            )
+
+        def indicators(self, plan):
+            assert plan["regular"] == [[1, 1]]
+            assert plan["objective_value"] == _replay(data, plan)
+            return fixed
+
+    costs = []
+    out = perishable.lp_start(data, model=Model(),
+                              on_incumbent=lambda plan: costs.append(_replay(data, plan)))
+    assert out.plan["regular"] == [[2, 1]]
+    assert [step.stage for step in out.solves] == ["relaxation", "fixed_indicators"]
+    assert all(step.status == "optimal" and step.overrun_seconds >= 0 for step in out.solves)
+    assert all(step.backend_limit_seconds == step.requested_seconds for step in out.solves)
+    assert out.build_seconds == 0
+    assert costs == [96, 66, 44]
+    assert out.plan["objective_value"] == costs[-1] == perishable.evaluate(data, out.plan)
+    assert perishable.solve(data, time_limit=0, starting_plan=out.plan) == out.plan
+
+
+def test_lp_start_keeps_a_checked_plan_on_backend_failure():
+    data = _instance(1, [_item()], [[2], [2]])
+    starting_plan = {"regular": [[1]], "express": [[0]]}
+
+    class Model:
+        def solve(self, *_args, **_kwargs):
+            raise RuntimeError("backend failed")
+
+    out = perishable.lp_start(data, model=Model(), starting_plan=starting_plan)
+    assert out.plan == {**starting_plan, "objective_value": 18}
+    assert out.solves[0].status == "error"
+    assert out.solves[0].error == "backend failed"
+    assert out.solves[0].backend_seconds is None
+    assert perishable.lp_start(data, time_limit=0, model=Model(), starting_plan=starting_plan).plan == out.plan
+
+
+def test_subtree_mip_keeps_checked_gain_and_rejects_fractional_orders(monkeypatch):
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    data = _instance(2, [_item(lost=12)], [[2]] * 6)
+    start = perishable.solve(data, time_limit=0)
+
+    class Subtree:
+        def __init__(self, root, plan):
+            self.root, self.plan = root, plan
+
+        def solve(self, seconds, *, integer, starting_plan, certify):
+            assert 0 < seconds <= 2 / 5
+            assert integer and not certify
+            assert starting_plan["regular"] == [[0]]
+            return SimpleNamespace(status="time_limit", highs_limit=seconds, highs_seconds=0.,
+                                   regular=[[2. if self.root == 2 else 1.5]], express=[[0.]])
+
+        def lift(self, local):
+            lifted = {name: [row.copy() for row in self.plan[name]] for name in local}
+            for name in local:
+                lifted[name][self.root] = local[name][0]
+            lifted["objective_value"] = perishable.evaluate(data, lifted)
+            return lifted
+
+    module = ModuleType("lp_ip_craft.perishable_lp")
+    module.build_subtree = lambda _data, root, plan: (Subtree(root, plan),
+                                                      {"regular": [[0]], "express": [[0]]})
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    costs = []
+    result = perishable.lp_fix_and_optimize(
+        data, start, time_limit=2, subtree_days=1,
+        on_incumbent=lambda plan: costs.append(_replay(data, plan)),
+    )
+    assert [step.root for step in result.solves] == [2, 1]
+    assert [step.improved for step in result.solves] == [True, False]
+    assert "fractional" in result.solves[-1].error
+    assert result.plan["regular"] == [[0], [0], [2]]
+    assert costs == [192, 160]
+    assert perishable.evaluate(data, result.plan) == costs[-1]
+    assert start["regular"] == [[0], [0], [0]]
+
+
 def test_search_failure_keeps_starting_plan_after_partial_edits(monkeypatch):
     data = _instance(1, [_item()], [[2], [2]])
     start = {"regular": [[1]], "express": [[0]], "objective_value": 18}

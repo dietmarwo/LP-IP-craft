@@ -3,11 +3,12 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import combinations
-from math import isfinite
+from math import ceil, floor, isfinite
 from random import Random
 from time import monotonic
 
-__all__ = ["evaluate", "solve"]
+__all__ = ["LPStartResult", "LPStartSolve", "LPSubtreeResult", "LPSubtreeSolve",
+           "evaluate", "lp_fix_and_optimize", "lp_start", "solve"]
 
 
 def _integer(value, name, minimum=0):
@@ -249,6 +250,20 @@ def _checked_orders(problem, solution):
 
 def _solution(orders, objective):
     return {"regular": orders[0], "express": orders[1], "objective_value": objective}
+
+
+def _checked_start(problem, starting_plan):
+    if problem.unbounded:
+        raise ValueError("zero-volume item has a negative rebated price")
+    if starting_plan is not None:
+        return _checked_orders(problem, starting_plan)
+    orders = _zero(problem)
+    return orders, _evaluate(problem, orders)
+
+
+def _report(on_incumbent, orders, objective):
+    if on_incumbent is not None:
+        on_incumbent(_solution([[row.copy() for row in matrix] for matrix in orders], objective))
 
 
 class _SearchLimit(Exception):
@@ -664,14 +679,15 @@ def _restart(problem, incumbent, variant, random):
     return orders
 
 
-def solve(instance, time_limit=1.0, seed=0, *, starting_plan=None):
+def solve(instance, time_limit=1.0, seed=0, *, starting_plan=None, on_incumbent=None):
     """Return a checked order policy and integer total path cost.
 
     An optional starting_plan follows the evaluate format. It is checked
     even at time_limit=0. An invalid plan raises ValueError. The returned
     policy is no more expensive than the starting plan, or the zero-order
     policy when no start is provided. Optional search failures retain the
-    last checked incumbent.
+    last checked incumbent. If supplied, on_incumbent receives a copy of the
+    initial policy and each strictly better checked policy during the search.
 
     The time limit is cooperative. Parsing and checking policies can
     extend the elapsed time.
@@ -682,19 +698,15 @@ def solve(instance, time_limit=1.0, seed=0, *, starting_plan=None):
         raise ValueError("time_limit must be finite and nonnegative")
     start = monotonic()
     problem = _Problem(instance)
-    if problem.unbounded:
-        raise ValueError("zero-volume item has a negative rebated price")
-    if starting_plan is None:
-        best_orders = _zero(problem)
-        best_cost = _evaluate(problem, best_orders)
-    else:
-        best_orders, best_cost = _checked_orders(problem, starting_plan)
+    best_orders, best_cost = _checked_start(problem, starting_plan)
     # Each accepted candidate is rechecked with a full, uninterruptible
     # simulation; keep room for one such check before the limit.
     check = monotonic() - start
     reserve = max(min(0.1, 0.02 * time_limit) if problem.nodes * problem.width >= 100 else 0.0,
                   1.2 * check)
     deadline = start + time_limit - reserve
+    if on_incumbent is not None:
+        _report(on_incumbent, best_orders, best_cost)
     if not problem.nodes or not problem.width or monotonic() >= deadline:
         return _solution(best_orders, best_cost)
     random = Random(seed)
@@ -711,6 +723,9 @@ def solve(instance, time_limit=1.0, seed=0, *, starting_plan=None):
                     pass
                 else:
                     if exact_cost <= best_cost:
+                        if on_incumbent is not None and exact_cost < best_cost:
+                            best_orders, best_cost = exact, exact_cost
+                            _report(on_incumbent, best_orders, best_cost)
                         return _solution(exact, exact_cost)
 
         startup = monotonic() - start
@@ -741,7 +756,337 @@ def solve(instance, time_limit=1.0, seed=0, *, starting_plan=None):
                     continue
                 if checked == plan.objective:
                     best_orders, best_cost = orders, checked
+                    if on_incumbent is not None:
+                        _report(on_incumbent, best_orders, best_cost)
     except Exception:
         # A failed improvement cannot invalidate a previously checked policy.
         pass
     return _solution(best_orders, best_cost)
+
+
+@dataclass(frozen=True)
+class LPStartSolve:
+    """One LP call, with backend time and end-to-end wall time in seconds."""
+
+    stage: str
+    status: str
+    requested_seconds: float
+    backend_seconds: float | None
+    wall_seconds: float
+    overrun_seconds: float
+    backend_limit_seconds: float | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class LPStartResult:
+    """Checked starting plan and timing for the two optional LP calls."""
+
+    plan: dict
+    solves: tuple[LPStartSolve, ...]
+    build_seconds: float
+    build_error: str | None = None
+
+
+def _round_group(plan, node, mode, indices, targets, keep_activation):
+    problem = plan.problem
+    row = plan.orders[mode][node]
+    best = None
+    lower, upper, preferred = [], [], []
+
+    def consider(edits):
+        nonlocal best
+        candidate = plan.assess(mode, node, edits)
+        if candidate is not None and candidate[0] < (best[0] if best else 0):
+            if not keep_activation or any(candidate[2][i] for i in indices) == active:
+                best = candidate
+
+    active = keep_activation and any(row[i] for i in indices)
+
+    def item_cost(edit):
+        item = problem.items[edit.item]
+        price = item.express if mode else item.regular
+        return edit.cost + 2 * problem.edge_weight[node] * price * (edit.quantity - row[edit.item])
+
+    for i in indices:
+        bound = problem.bounds[mode][problem.depth[node]][i]
+        if not bound or not isfinite(targets[i]):
+            continue
+        minimum = 1 if mode else max(1, problem.items[i].minimum)
+        target = min(bound, max(0, targets[i]))
+        low = floor(target + 1e-7)
+        high = ceil(target - 1e-7)
+        low = max(minimum, low) if low else 0
+        high = max(minimum, high) if high else 0
+        edits = {quantity: plan.edit(mode, node, i, quantity)
+                 for quantity in sorted({low, high} - {row[i]})}
+        if not edits:
+            continue
+        for edit in edits.values():
+            consider((edit,))
+        if low in edits:
+            lower.append(edits[low])
+        if high in edits:
+            upper.append(edits[high])
+        preferred.append(min(edits.values(), key=item_cost))
+
+    # Whole bundles and cost-ordered subsets can pay a shared fee, reach a
+    # rebate, or fit storage and shipment limits when the whole bundle does not.
+    for bundle in (lower, upper):
+        if len(bundle) > 1:
+            consider(bundle)
+    preferred.sort(key=item_cost)
+    for size in range(2, len(preferred) + 1):
+        consider(preferred[:size])
+    if best is not None:
+        plan.apply(mode, node, best)
+
+
+def _repair_lp_orders(problem, checked, point, deadline, threshold, *, keep_activation=False):
+    original_orders, original_cost = checked
+    if point.regular is None or point.express is None or monotonic() >= deadline:
+        return checked
+    orders = [[row.copy() for row in matrix] for matrix in original_orders]
+    try:
+        plan = _Incumbent(problem, orders, original_cost, deadline)
+    except _SearchLimit:
+        return checked
+    try:
+        for node in range(problem.nodes):
+            plan.check_time()
+            # Round the activation first. Below-threshold groups can still be
+            # reopened if their rounded order pays for itself in replay.
+            for active in (True, False):
+                for supplier, indices in enumerate(problem.groups):
+                    if bool(point.supplier_indicators[node][supplier] >= threshold) == active:
+                        _round_group(plan, node, 0, indices, point.regular[node], keep_activation)
+            if point.express_indicators[node] >= threshold:
+                _round_group(plan, node, 1, range(problem.width), point.express[node], keep_activation)
+        for node in range(problem.nodes):
+            plan.check_time()
+            if point.express_indicators[node] < threshold:
+                _round_group(plan, node, 1, range(problem.width), point.express[node], keep_activation)
+    except _SearchLimit:
+        pass
+    if plan.objective < original_cost:
+        try:
+            cost = _evaluate(problem, orders)
+        except ValueError:
+            pass
+        else:
+            if cost == plan.objective:
+                return orders, cost
+    return checked
+
+
+def lp_start(instance, time_limit=10.0, *, model=None, method="ipm", threshold=0.5,
+             starting_plan=None, on_incumbent=None):
+    """Build a checked order policy from a relaxation and a fixed-activation LP.
+
+    With no supplied model, build the full relaxation for this instance.
+    A reusable model from perishable_lp.build must belong to the same instance.
+    The optional fallback and callback follow solve's starting_plan and
+    on_incumbent formats. Setup, checker calls and HiGHS can overrun the
+    cooperative time limit. Pass result.plan to solve as its starting_plan.
+    """
+    if isinstance(time_limit, bool) or not isinstance(time_limit, (int, float)):
+        raise TypeError("time_limit must be a number of seconds")
+    if not isfinite(time_limit) or time_limit < 0:
+        raise ValueError("time_limit must be finite and nonnegative")
+    if not 0 < threshold <= 1:
+        raise ValueError("threshold must be in (0, 1]")
+    if method not in ("ipm", "dual"):
+        raise ValueError("method must be ipm or dual")
+
+    started = monotonic()
+    problem = _Problem(instance)
+    fallback = _checked_start(problem, starting_plan)
+    checked = fallback
+    check_seconds = monotonic() - started
+    deadline = started + time_limit - max(0.05, 1.5 * check_seconds)
+    _report(on_incumbent, *checked)
+    if not problem.nodes or not problem.width or monotonic() >= deadline:
+        return LPStartResult(_solution(*checked), (), 0.0)
+
+    build_seconds = 0.0
+    if model is None:
+        if any(not item.volume for item in problem.items):
+            return LPStartResult(_solution(*checked), (), 0.0, "LP needs positive item volumes")
+
+        before = monotonic()
+        try:
+            from .perishable_lp import build
+
+            model = build(instance)
+        except (ImportError, RuntimeError) as error:
+            return LPStartResult(_solution(*checked), (), monotonic() - before, str(error))
+        build_seconds = monotonic() - before
+
+    solves = []
+
+    def run(stage, share, **options):
+        before = monotonic()
+        seconds = share * (deadline - before)
+        if seconds <= 0:
+            return None
+        try:
+            result = model.solve(seconds, method=method, certify=False, **options)
+        except (ImportError, RuntimeError) as error:
+            wall = monotonic() - before
+            solves.append(LPStartSolve(stage, "error", seconds, None, wall,
+                                       max(0.0, wall - seconds), error=str(error)))
+            return None
+        wall = monotonic() - before
+        solves.append(LPStartSolve(stage, result.status, seconds, result.highs_seconds,
+                                   wall, max(0.0, wall - seconds),
+                                   backend_limit_seconds=getattr(result, "highs_limit", None)))
+        return result
+
+    def accept(candidate):
+        nonlocal checked
+        if candidate[1] < checked[1]:
+            checked = candidate
+            _report(on_incumbent, *checked)
+
+    point = run("relaxation", 0.55)
+    if point is not None and point.regular is not None and point.express is not None:
+        before = monotonic()
+        rounded = _repair_lp_orders(problem, fallback, point, (before + deadline) / 2, threshold)
+        accept(rounded)
+        del point
+        if monotonic() < deadline:
+            fixed = model.indicators(_solution(*rounded))
+            point = run("fixed_indicators", 0.65, fixed_indicators=fixed)
+            if point is not None:
+                accept(_repair_lp_orders(problem, rounded, point, deadline, threshold,
+                                         keep_activation=True))
+    return LPStartResult(_solution(*checked), tuple(solves), build_seconds)
+
+
+@dataclass(frozen=True)
+class LPSubtreeSolve:
+    """A fixed-link subtree MIP, with times in seconds and checked cost."""
+
+    root: int
+    status: str
+    requested_seconds: float
+    backend_limit_seconds: float | None
+    backend_seconds: float | None
+    build_seconds: float
+    solve_seconds: float
+    wall_seconds: float
+    overrun_seconds: float
+    checked_objective: int | None
+    improved: bool
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class LPSubtreeResult:
+    """Best checked policy and the trace of optional subtree solves."""
+
+    plan: dict
+    solves: tuple[LPSubtreeSolve, ...]
+    error: str | None = None
+
+
+def _whole_lp_orders(result):
+    def whole(value):
+        if not isfinite(value):
+            raise ValueError("MIP returned a nonfinite order quantity")
+        quantity = round(value)
+        if abs(value - quantity) > 1e-6 or quantity < 0:
+            raise ValueError("MIP returned a fractional or negative order quantity")
+        return int(quantity)
+
+    return {name: [[whole(value) for value in row] for row in matrix]
+            for name, matrix in (("regular", result.regular), ("express", result.express))}
+
+
+def lp_fix_and_optimize(instance, starting_plan, time_limit=10.0, *, seed=0, subtree_days=3,
+                        max_subtrees=12, on_incumbent=None):
+    """Improve a checked policy by reoptimizing disjoint terminal subtrees.
+
+    Only orders within a selected subtree may change. The incumbent fixes
+    the incoming stock, pending receipts, remaining express quota and
+    outside orders. Every MIP is warm-started and receives at most one fifth
+    of the remaining time. Only a strictly better policy that passes exact
+    replay replaces the incumbent. The time limit is cooperative.
+    """
+    if isinstance(time_limit, bool) or not isinstance(time_limit, (int, float)):
+        raise TypeError("time_limit must be a number of seconds")
+    if not isfinite(time_limit) or time_limit < 0:
+        raise ValueError("time_limit must be finite and nonnegative")
+    subtree_days = _integer(subtree_days, "subtree_days", 1)
+    max_subtrees = _integer(max_subtrees, "max_subtrees")
+
+    started = monotonic()
+    problem = _Problem(instance)
+    orders, cost = _checked_orders(problem, starting_plan)
+    incumbent = _solution(orders, cost)
+    check_seconds = monotonic() - started
+    deadline = started + time_limit - max(0.05, 1.5 * check_seconds)
+    _report(on_incumbent, orders, cost)
+    if not problem.nodes or not problem.width or not max_subtrees or monotonic() >= deadline:
+        return LPSubtreeResult(incumbent, ())
+    if any(not item.volume for item in problem.items):
+        return LPSubtreeResult(incumbent, (), "LP needs positive item volumes")
+    try:
+        from .perishable_lp import build_subtree
+    except ImportError as error:
+        return LPSubtreeResult(incumbent, (), str(error))
+
+    depth = max(0, problem.days - subtree_days)
+    roots = range((1 << depth) - 1, (2 << depth) - 1)
+    selected = Random(seed).sample(roots, min(max_subtrees, len(roots)))
+    solves = []
+    build_reserve = check_seconds
+    for root in selected:
+        before = monotonic()
+        if deadline - before <= build_reserve + 5 * max(0.025, check_seconds):
+            break
+        try:
+            model, subtree_start = build_subtree(instance, root, incumbent)
+        except (ImportError, RuntimeError, ValueError) as error:
+            return LPSubtreeResult(incumbent, tuple(solves), str(error))
+        solve_started = monotonic()
+        build_seconds = solve_started - before
+        build_reserve = max(build_reserve, build_seconds)
+        request = (deadline - solve_started) / 5
+        if request <= 0:
+            break
+
+        error_message = None
+        checked = None
+        backend_limit = backend_seconds = None
+        try:
+            result = model.solve(request, integer=True, starting_plan=subtree_start, certify=False)
+        except (ImportError, RuntimeError, ValueError) as error:
+            solve_seconds = monotonic() - solve_started
+            status = "error"
+            error_message = str(error)
+        else:
+            solve_seconds = monotonic() - solve_started
+            status = result.status
+            backend_limit = result.highs_limit
+            backend_seconds = result.highs_seconds
+            if result.regular is not None and result.express is not None:
+                try:
+                    local = _whole_lp_orders(result)
+                    if any(local[mode] != subtree_start[mode] for mode in local):
+                        checked = model.lift(local)
+                except ValueError as error:
+                    error_message = str(error)
+
+        objective = None if checked is None else checked["objective_value"]
+        improved = objective is not None and objective < incumbent["objective_value"]
+        if improved:
+            incumbent = checked
+            _report(on_incumbent, (checked["regular"], checked["express"]), objective)
+        solves.append(LPSubtreeSolve(root, status, request, backend_limit, backend_seconds,
+                                    build_seconds, solve_seconds, monotonic() - before,
+                                    max(0.0, solve_seconds - request), objective, improved,
+                                    error_message))
+        if status == "error":
+            break
+    return LPSubtreeResult(incumbent, tuple(solves))
