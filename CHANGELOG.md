@@ -13,6 +13,38 @@ such as (#5) are pull requests.
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-20
+
+A single-item dynamic program for the perishable inventory module. Every
+existing call gives the same results as 0.43.0. Version 0.43.0 was set on
+main the same day and not published on its own, so this release is also
+the first to carry the additions listed under 0.43.0.
+
+### Added
+
+- Opt-in `lp_ip_craft.perishable_dp.improve(instance, starting_plan, *,
+  time_limit=1.0, seed=0, on_incumbent=None, max_states=850_000,
+  item_seconds=2.75)` with a Rust dynamic program
+  (`lp_ip_craft_native::perishable::item_dp`) for the regular and express
+  orders of one item on a binary demand tree while the other items stay
+  fixed. The state carries stock by remaining life, pending receipts and
+  the express days used on the path; prices account for the other items'
+  supplier fees, rebates and shared express days. A search that completes
+  is exact for that item. The wrapper sweeps the items, replays every
+  proposal with `perishable.evaluate` before accepting it and never
+  returns a costlier plan than its start.
+- Limits: regular leads and shelf lives of 1 to 8 days, horizons up to ten
+  days, state quantities up to 255 units, at most 18,000 node-item pairs.
+  Outside them, or when a state or time cap stops a search, the checked
+  start is kept and the status says so (`unsupported`, `state_limit`,
+  `item_wall_limit`, `case_wall_limit`). A sweep without improvement shows
+  only that no single item can improve alone.
+
+### Fixed
+
+- `benchmarks/Cargo.lock` and `tools/structure-primal/Cargo.lock` follow
+  the workspace version, so the locked builds of both tools work again.
+
 ## [0.43.0] - 2026-12-20
 
 A native replay kernel for the perishable inventory module and an

@@ -46,6 +46,10 @@ and iteration limits, and rejects unknown names. `solve_batch` solves
 independent models with up to 16 workers. `evaluate` and `lp_residuals`
 check points and duals from any solver.
 
+Since 0.44.0, `lp_ip_craft.perishable_dp.improve` re-optimizes one item at a
+time over the whole demand tree with a native dynamic program, starting from
+a checked plan, and never returns a costlier one.
+
 Since 0.43.0, `perishable.evaluate_batch` replays many policies on one tree
 with a native kernel and returns their costs in input order, and the
 experimental `lp_ip_craft.perishable_quantity.improve` searches joint

@@ -66,6 +66,60 @@ times and minimums, the pathwise express quota, and the reported objective
 if supplied. It raises `ValueError` for infeasible plans and objective
 mismatches. Extra keys in the policy mapping are allowed.
 
+## Single-item dynamic programming (since 0.44.0)
+
+Use `perishable_dp.improve` to revise a feasible starting policy. This
+example has two days and four paths. All demand is on day two. A single
+advance purchase replaces four paths of unmet demand.
+
+```python
+from lp_ip_craft import perishable, perishable_dp
+
+data = {
+    "days": 2, "cold_capacity": 3, "regular_capacity": [1, 0],
+    "express_capacity": [0, 0], "express_days": 1, "express_fee": 2,
+    "suppliers": [{"fee": 1, "threshold": 2, "rebate": 1}],
+    "items": [{"initial": [0, 0], "pack": 1, "volume": 1, "supplier": 0,
+               "lead": 1, "minimum": 1, "regular": 3, "express": 5,
+               "hold": 1, "expire": 2, "lost": 10}],
+    "demand": [[0], [0], [1], [1], [1], [1]],
+}
+empty = {"regular": [[0], [0], [0]], "express": [[0], [0], [0]]}
+plan, stats = perishable_dp.improve(data, empty, time_limit=2.0)
+assert perishable.evaluate(data, empty) == 40
+assert perishable.evaluate(data, plan) == 16
+print(stats["status"], stats["accepted"])
+```
+
+The dynamic program chooses orders for one item before demand branches.
+The state carries stock by remaining life, delayed arrivals and the express
+days used along the path. Other items consume capacity and affect supplier
+charges, rebates and express activation. An accepted change updates the
+policy used by the next item. The wrapper independently replays proposed
+improvements. Use a validated starting policy and keep an outer deadline
+for applications with hard limits, since setup, callbacks and replay take
+time. The time limit is cooperative.
+
+The packed native state supports positive regular leads and shelf lives
+of 1 to 8 days. Zero lead, oversized quantities or unsupported dimensions
+can skip a coordinate. Quantities in the state are limited to 255 units,
+including the cold space left to the item by the other items. Trees with
+more than 18,000 node-item pairs (for example ten days with 18 items) or
+more than 120,000 pairs of a node and an item age bucket return the
+checked start with status `unsupported` and no search. The keywords
+`max_states` (default and maximum 850,000) and `item_seconds` (default and
+maximum 2.75) cap each native search. Inspect `stats["rounds"]` for individual outcomes: `complete`,
+`state_limit`, `item_wall_limit`, `unsupported`, `verification_failed`,
+`baseline_mismatch` or `case_wall_limit`. `stats["status"]` is
+`coordinate_optimum`, `no_gain_with_limits`, `sweep_limit` (eight sweeps),
+`case_wall_limit`, `unsupported` or `native_unavailable`. An exception
+raised by `on_incumbent` propagates to the caller.
+A completed sweep with no improvement only establishes local stability
+under the supported individual item moves. Limited sweeps give no such
+guarantee. Several items changing jointly may still reduce cost.
+If the native operation is unavailable the wrapper retains the checked
+policy. This operation is separate from `perishable.solve`.
+
 ## Batch evaluation and joint quantities (since 0.43.0)
 
 Use `evaluate_batch` to evaluate many policies on the same tree. It returns
