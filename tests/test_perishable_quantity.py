@@ -126,3 +126,41 @@ def test_failed_batch_keeps_checked_incumbent(monkeypatch):
     monkeypatch.setattr(perishable, "_BatchReplay", FailedReplay)
     result = perishable_quantity.improve(data, start, None)
     assert result == {**start, "objective_value": perishable.evaluate(data, start)}
+
+
+def test_equal_cost_changes_are_not_accepted():
+    free = {"regular": 0, "express": 0}
+    data = _instance(1, [_item(0, **free)], [[0], [0]],
+                     regular_capacity=[2], cold_capacity=2)
+    start = {"regular": [[1]], "express": [[0]]}
+    with_two = {**start, "regular": [[2]]}
+    assert perishable.evaluate(data, with_two) == perishable.evaluate(data, start) == 0
+    callbacks = []
+    result = perishable_quantity.improve(data, start, None, on_incumbent=callbacks.append)
+    assert result == {**start, "objective_value": 0}
+    assert len(callbacks) == 1
+
+
+def test_batch_costs_are_rechecked_before_acceptance(monkeypatch):
+    data = _instance(1, [_item(8), _item(30)], [[1, 1]] * 2)
+    start = {"regular": [[1, 0]], "express": [[0, 0]]}
+    real = perishable._BatchReplay
+
+    class UnderReportingReplay(real):
+        def evaluate_replacements(self, orders, candidates, **options):
+            costs = super().evaluate_replacements(orders, candidates, **options)
+            return [None if cost is None else cost - 1 for cost in costs]
+
+    assert perishable_quantity.improve(data, start, None)["regular"] != start["regular"]
+    monkeypatch.setattr(perishable, "_BatchReplay", UnderReportingReplay)
+    result = perishable_quantity.improve(data, start, None)
+    assert result == {**start, "objective_value": perishable.evaluate(data, start)}
+
+
+def test_express_days_are_preserved_by_default():
+    data = _instance(1, [_item(0, express=5)], [[0], [0]])
+    start = {"regular": [[0]], "express": [[1]]}
+    assert perishable_quantity.improve(data, start, None)["express"] == [[1]]
+    free = perishable_quantity.improve(data, start, None, preserve_activations=False)
+    assert free["express"] == [[0]]
+    assert free["objective_value"] < perishable.evaluate(data, start)
