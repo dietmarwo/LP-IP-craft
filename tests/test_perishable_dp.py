@@ -1,5 +1,7 @@
 from copy import deepcopy
 from itertools import product
+from random import Random
+from time import monotonic
 
 import pytest
 
@@ -280,3 +282,129 @@ def test_unsupported_coordinate_keeps_exact_checked_start(item):
     assert best == {**start, "objective_value": 8 * item["lost"]}
     assert stats["status"] == "unsupported"
     assert stats["accepted"] == 0
+
+
+def _random_case(rng):
+    days = rng.choice([1, 2, 2, 3, 3])
+    count = rng.randint(1, 3)
+    suppliers = [{"fee": rng.randint(0, 6), "threshold": rng.randint(0, 4),
+                  "rebate": rng.randint(0, 5)} for _ in range(rng.randint(1, 2))]
+    shared = rng.random() < 0.5
+    items = [_item(initial=[rng.choice([0, 0, 1, 2]) for _ in range(rng.randint(1, 3))],
+                   pack=rng.choice([1, 1, 2, 3]), volume=rng.choice([1, 1, 2]),
+                   supplier=0 if shared else rng.randrange(len(suppliers)),
+                   lead=rng.choice([1, 1, 2, 3, 4]), minimum=rng.randint(0, 3),
+                   regular=rng.randint(0, 6), express=rng.randint(0, 8), hold=rng.randint(0, 2),
+                   expire=rng.randint(0, 4), lost=rng.randint(0, 15))
+             for _ in range(count)]
+    demand = [[rng.choice([0, 1, 1, 2, 3]) for _ in range(count)]
+              for _ in range(2 * ((1 << days) - 1))]
+    data = _instance(days, items, demand, cold_capacity=rng.randint(2, 10),
+                     regular_capacity=[rng.randint(0, 5) for _ in range(days)],
+                     express_capacity=[rng.randint(0, 5) for _ in range(days)],
+                     express_days=rng.randint(0, days), express_fee=rng.randint(0, 6),
+                     suppliers=suppliers)
+    try:
+        perishable.evaluate(data, _zero(data))
+    except ValueError:
+        return None, None
+    start = _zero(data)
+    for _ in range(30):
+        mode = rng.choice(("regular", "regular", "express"))
+        node, i = rng.randrange(len(start[mode])), rng.randrange(count)
+        old = start[mode][node][i]
+        start[mode][node][i] += rng.randint(1, 2)
+        try:
+            perishable.evaluate(data, start)
+        except ValueError:
+            start[mode][node][i] = old
+    return data, start
+
+
+def _coordinate_choices(data, index):
+    item = data["items"][index]
+    pack_volume = item["pack"] * item["volume"]
+    choices = []
+    for node in range((1 << data["days"]) - 1):
+        day = (node + 1).bit_length() - 1
+        regular = [0]
+        if day + item["lead"] < data["days"]:
+            limit = min(data["regular_capacity"][day], data["cold_capacity"]) // pack_volume
+            regular.extend(range(max(1, item["minimum"]), limit + 1))
+        limit = min(data["express_capacity"][day], data["cold_capacity"]) // pack_volume
+        choices.append([(r, e) for r in regular for e in range(limit + 1)])
+    return choices
+
+
+def test_random_tiny_sweeps_end_at_exhaustive_coordinate_optima():
+    """Each item of a coordinate optimum is optimal with the others fixed."""
+    rng = Random(20261220)
+    checked = 0
+    while checked < 300:
+        data, start = _random_case(rng)
+        if data is None:
+            continue
+        choices = [_coordinate_choices(data, i) for i in range(len(data["items"]))]
+        sizes = [1] * len(choices)
+        for size_index, rows in enumerate(choices):
+            for row in rows:
+                sizes[size_index] *= len(row)
+        if max(sizes) > 600:
+            continue
+        checked += 1
+        start_cost = perishable.evaluate(data, start)
+        best, stats = perishable_dp.improve(data, start, time_limit=30)
+        cost = perishable.evaluate(data, best)
+        assert cost == best["objective_value"] <= start_cost
+        assert stats["status"] == "coordinate_optimum", (data, start, stats)
+        assert sum(sweep["gain"] for sweep in stats["rounds"]) == start_cost - cost
+        for index, rows in enumerate(choices):
+            candidate = {mode: [list(row) for row in best[mode]] for mode in ("regular", "express")}
+            for orders in product(*rows):
+                for node, (regular, express) in enumerate(orders):
+                    candidate["regular"][node][index] = regular
+                    candidate["express"][node][index] = express
+                try:
+                    other = perishable.evaluate(data, candidate)
+                except ValueError:
+                    continue
+                assert other >= cost, (data, start, index, candidate)
+
+
+def test_equal_cost_native_alternative_is_not_accepted(monkeypatch):
+    # Express at the root costs nothing extra and sells nothing.
+    data = _instance(1, [_item(express=0, lost=0, hold=0, expire=0)], [[0], [0]], express_fee=0)
+    start = {"regular": [[0]], "express": [[0]]}
+    native = _native.perishable_item_dp
+
+    def alternative(*args):
+        code, cost, states, orders = native(*args)
+        assert code == 0 and orders == [0, 0]
+        return code, cost, states, [0, 1]
+
+    monkeypatch.setattr(_native, "perishable_item_dp", alternative)
+    callbacks = []
+    best, stats = perishable_dp.improve(data, start, time_limit=2, on_incumbent=callbacks.append)
+    assert perishable.evaluate(data, {"regular": [[0]], "express": [[1]]}) == 0
+    assert best == {**start, "objective_value": 0}
+    assert callbacks == [best]
+    assert stats["accepted"] == 0
+    assert stats["status"] == "coordinate_optimum"
+
+
+def test_native_search_stops_at_its_millisecond_limit():
+    rng = Random(7)
+    days, config, prices = 10, [], []
+    for node in range((1 << days) - 1):
+        day = (node + 1).bit_length() - 1
+        regular_cap = 12 if day + 2 < days else 0
+        config += [1 << (days - day), 200, rng.randint(0, 25), rng.randint(0, 25),
+                   regular_cap, 6, 0, 0, 0, 0]
+        prices += [3 * q for q in range(regular_cap + 1)]
+    settings = [1, 850_000, 5, 2, 1, 0, days, 5, 3, 20, 1, 1]
+    started = monotonic()
+    code, cost, states, orders = _native.perishable_item_dp(settings, config, prices, [3, 0, 0, 0, 0])
+    assert monotonic() - started < 0.5
+    assert code == 2
+    assert 0 < states < 850_000
+    assert cost is None and orders == []
