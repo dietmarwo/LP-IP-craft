@@ -18,6 +18,15 @@ such as (#5) are pull requests.
 - `lp_ip_craft.perishable.solve` accepts a checked `starting_plan` and
   returns a plan with objective no higher than the start. The solver retains
   the best checked policy if an optional search step fails.
+- `lp_ip_craft.perishable_lp` builds optional HiGHS scenario-tree inventory
+  relaxations with independently certified lower bounds. It exposes relaxed
+  order and activation values, indicator-fixed LPs and MIPs, and conditional
+  subtree models. A stage projection pools histories for larger trees. See [the inventory guide](docs/perishable.md#lp-relaxation).
+- `lp_ip_craft.perishable.lp_start` constructs a checked integral starting
+  policy with LP-guided rounding and a fixed-activation LP. `solve` and
+  `lp_start` can report checked progress through `on_incumbent`.
+- `lp_ip_craft.perishable.lp_fix_and_optimize` improves a checked policy with
+  time-sliced MIPs on linked terminal subtrees.
 
 ## [0.41.0] - 2026-12-19
 
