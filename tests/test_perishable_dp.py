@@ -408,3 +408,24 @@ def test_native_search_stops_at_its_millisecond_limit():
     assert code == 2
     assert 0 < states < 850_000
     assert cost is None and orders == []
+
+
+def test_improvement_found_at_case_deadline_is_replayed_in_reserve(monkeypatch):
+    data = _lead_one()
+    start = _zero(data)
+    clock = [0.0]
+    monkeypatch.setattr(perishable_dp, "monotonic", lambda: clock[0])
+    native = _native.perishable_item_dp
+
+    def search_until_limit(settings, *args):
+        code, cost, states, orders = native(settings, *args)
+        assert code == 0
+        clock[0] += settings[0] / 1000
+        return 2, cost, states, orders
+
+    monkeypatch.setattr(_native, "perishable_item_dp", search_until_limit)
+    best, stats = perishable_dp.improve(data, start, time_limit=1.0)
+    assert perishable.evaluate(data, best) < perishable.evaluate(data, start)
+    assert stats["accepted"] == 1
+    assert _coordinates(stats)[0]["status"] == "item_wall_limit"
+    assert stats["status"] == "case_wall_limit"

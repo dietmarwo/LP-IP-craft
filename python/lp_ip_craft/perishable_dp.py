@@ -288,7 +288,9 @@ def improve(instance, starting_plan, *, time_limit=1.0, seed=0, on_incumbent=Non
                                     and output[2 * node + 1] == express[index]
                                     for node, (regular, express) in enumerate(orders)):
                     continue
-                if monotonic() >= verification_deadline:
+                # The native search may use time up to verification_deadline;
+                # the reserve after it is for this replay.
+                if monotonic() >= deadline:
                     entry["status"] = "case_wall_limit"
                     raise _DeadlineReached
                 candidate = _proposal(plan, index, output, objective - gain)
